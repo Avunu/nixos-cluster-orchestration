@@ -745,6 +745,7 @@ The attribute key under `nodes` is the machine name everywhere: the directory it
 | `publicIp4`, `publicGw4` | Public address (configured as a /32) and its on-link gateway. The initrd uses them too. |
 | `public6Prefix`, `publicIp6`, `publicPrefix6`, `publicGw6` | The node's routed IPv6 prefix, the host's address in it (never the bare `::`), and its on-link gateway. |
 | `wanInterface`, `vrackInterface` | NIC names: the WAN port and the private VLAN trunk. |
+| `wanMac` | The WAN NIC's MAC, which `br-wan` takes: without it networkd makes one up, and a provider that filters by source MAC (OVH does) drops every frame from the node. `avc boot install` refuses a node without it, or a machine with no NIC that has it. |
 | `controlIp`, `storageIp` | Addresses on the control and storage VLANs. |
 | `appBridgeIp`, `appSubnet` | `br-app`'s address and the containers' subnet. |
 | `appDhcpPoolOffset`, `appDhcpPoolSize` | The containers' DHCP pool. Addresses below the offset are free for static use, such as `attic.hostOctet`. |
