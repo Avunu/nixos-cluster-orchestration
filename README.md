@@ -308,7 +308,7 @@ You, at your workstation, in `nix develop`. The node doesn't exist yet.
 age-plugin-yubikey --generate                 # once per YubiKey: a key in a PIV slot
 age-plugin-yubikey --identity > secrets/master/yubikey-1.pub   # its identity file: no private key, committed
 $EDITOR flake.nix                             # masterIdentities (both YubiKeys), admins
-$EDITOR topology.nix                          # mesh, nodes.<n>.{initrdNicModules,disks}
+$EDITOR topology.nix                          # mesh, nodes.<n>.{initrdNicModules,disks,wanMac}
 git add -A                                    # flakes only see tracked files
 avc secrets provision                         # every machine, placeholders too, so their mesh keys exist
 avc secrets check
@@ -319,12 +319,15 @@ avc boot preflight <node>
 
 If it fails, nothing has touched a machine: fix and repeat.
 
+`wanMac` is the WAN NIC's MAC, read in the rescue system (`ip -br link`, or `BOOTMAC=` on its kernel command line). `br-wan` takes it. Without it networkd gives the bridge a MAC made from the machine-id, a provider that filters by source MAC (OVH does) drops every frame from it, and the node boots with no network at all. `avc boot install` refuses a node without one, and a machine with no NIC that has it.
+
 ### S1. Firmware
 
 At the provider's BMC console:
 
 - Enable the TPM and the IOMMU. CSM off.
 - Clear the Secure Boot keys, so the firmware is in Setup Mode.
+- Put the disks ("UEFI OS") ahead of network boot in the boot order. OVH's servers network-boot first, into its iPXE, which then boots the disk while staying resident; it answers the kernel's request for its initrd with an empty one, and the first boot panics (`VFS: Unable to mount root fs`). Its rescue system is network boot too: from now on reach it with the one-time boot menu, and once the node's own keys are enrolled (S4), the firmware refuses it anyway.
 - Write down the BMC version and the TPM's state. Clear the TPM if the firmware offers it. If it can't be cleared, go on and write that down. This is the last time it may be cleared: from S2 on it holds the node's keys.
 
 ### S2. Install
@@ -742,6 +745,7 @@ The attribute key under `nodes` is the machine name everywhere: the directory it
 | `publicIp4`, `publicGw4` | Public address (configured as a /32) and its on-link gateway. The initrd uses them too. |
 | `public6Prefix`, `publicIp6`, `publicPrefix6`, `publicGw6` | The node's routed IPv6 prefix, the host's address in it (never the bare `::`), and its on-link gateway. |
 | `wanInterface`, `vrackInterface` | NIC names: the WAN port and the private VLAN trunk. |
+| `wanMac` | The WAN NIC's MAC, which `br-wan` takes: without it networkd makes one up, and a provider that filters by source MAC (OVH does) drops every frame from the node. `avc boot install` refuses a node without it, or a machine with no NIC that has it. |
 | `controlIp`, `storageIp` | Addresses on the control and storage VLANs. |
 | `appBridgeIp`, `appSubnet` | `br-app`'s address and the containers' subnet. |
 | `appDhcpPoolOffset`, `appDhcpPoolSize` | The containers' DHCP pool. Addresses below the offset are free for static use, such as `attic.hostOctet`. |
