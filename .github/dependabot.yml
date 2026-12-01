@@ -75,17 +75,6 @@ updates:
       cluster-watchdog-npm:
         patterns: ["*"]
 
-  # tools/avc has a pyproject.toml and no uv.lock, so pip covers its dependencies.
-  - package-ecosystem: pip
-    directory: /tools/avc
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    labels:
-      - dependencies
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      avc-pip:
-        patterns: ["*"]
+# No pip entry: tools/avc's dependencies are nixpkgs' Python packages (lib/avc.nix), and
+# its pyproject.toml names them without versions, so there is nothing for pip to bump.
+# They move with the nix entry's flake.lock.
