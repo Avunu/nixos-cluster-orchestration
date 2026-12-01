@@ -15,6 +15,7 @@ INDEX = {
             "fqdn": "node1.example.com",
             "tags": ["nomad-server"],
             "deployHost": "192.0.2.1",
+            "wanMac": "02:00:00:00:00:01",
             "nomad": {
                 "addr": "https://10.10.0.1:4646",
                 "caCert": "/run/secrets/shared/nomad-ca/ca.crt",

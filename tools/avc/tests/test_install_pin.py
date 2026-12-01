@@ -79,6 +79,8 @@ with open(os.path.join(state, "reached"), "a") as f:
     f.write(" ".join(far) + "\\n")
 if "ssh_host_ed25519_key" in sys.argv[-1]:
     print(*{carried!r}, "root@rescue")
+    print("nic eth0 9c:6b:00:ad:0d:bf")
+    print("nic eth1 9c:6b:00:ad:18:9a")
 """
 
 # The installer, as nixos-anywhere runs ssh: its own host key options first, and a wait
@@ -389,3 +391,24 @@ def test_the_shim_passes_on_stdin_stdout_and_the_exit_status(world, tmp_path):
     before = len(world.ran("ssh"))
     p = subprocess.run([str(ssh), f"root@{HOST}", "true"], capture_output=True, text=True)
     assert p.returncode == 255 and "refused earlier" in p.stderr and len(world.ran("ssh")) == before
+
+
+def test_the_wan_mac_is_one_of_the_machines_nics(world):
+    # Upper case in the topology is the same MAC.
+    world.install(fingerprint=FP, wan_mac="9C:6B:00:AD:0D:BF")
+    assert world.ran("installer")
+
+
+def test_a_wan_mac_the_machine_does_not_have_refuses_before_anything_is_sent(world):
+    # br-wan takes it: with a MAC the provider does not know, the node boots off the network.
+    with pytest.raises(AvcError, match="has no NIC with it") as refused:
+        world.install(fingerprint=FP, wan_mac="9c:6b:00:66:f0:58")
+    # What the machine does have, and that nothing was done.
+    assert "eth0 9c:6b:00:ad:0d:bf" in str(refused.value) and "Nothing was sent" in str(refused.value)
+    assert not world.ran("installer")
+
+
+def test_nic_lines_are_not_keys():
+    out = f"{' '.join(CARRIED)} root@rescue\nnic eth0 9C:6B:00:AD:0D:BF\n"
+    assert hostpin.parse_keys(out, hosted=False) == [CARRIED]
+    assert boot.parse_nics(out) == {"9c:6b:00:ad:0d:bf": "eth0"}

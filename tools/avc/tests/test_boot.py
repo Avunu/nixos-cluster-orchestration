@@ -252,7 +252,7 @@ def installer_runs(ctx, monkeypatch):
 
     def fake_ssh(argv, **k):
         state["ssh"].append(list(argv))
-        return subprocess.CompletedProcess(argv, 0, " ".join(RESCUE_KEY) + " root@rescue\n", "")
+        return subprocess.CompletedProcess(argv, 0, " ".join(RESCUE_KEY) + " root@rescue\nnic eth0 02:00:00:00:00:01\n", "")
 
     def fake_installer(argv, cwd, env, pin):
         state["runs"].append((list(argv), dict(env or {}), cwd))
@@ -264,6 +264,14 @@ def installer_runs(ctx, monkeypatch):
     monkeypatch.setattr(boot_flow.ship, "ship", lambda ctx, message, **k: state["shipped"].append((message, k.get("paths"))) or True)
     monkeypatch.delenv(boot_flow.INSTALL_ARGS_ENV, raising=False)
     return state
+
+
+def test_install_refuses_a_node_without_a_wan_mac(ctx, installer_runs, monkeypatch):
+    # br-wan would take a MAC made from the machine-id, and OVH drops every frame from it.
+    monkeypatch.delitem(ctx.index.nodes["node1"], "wanMac")
+    with pytest.raises(AvcError, match="no wanMac"):
+        run(ctx, "boot", "install", node="node1", target="192.0.2.9")
+    assert installer_runs["scans"] == [] and installer_runs["runs"] == []
 
 
 def test_install_asks_then_runs_the_sites_installer_and_ships_the_identity(ctx, installer_runs):
@@ -669,3 +677,39 @@ def test_wait_back_fails_when_the_same_boot_answers_again():
 def test_wait_back_survives_a_probe_that_times_out_while_going_down():
     n = FakeNode([AvcError("timed out after 10s"), "new"])
     boot_flow._wait_back(n, "old", down_for=5, back_in=5, every=0)
+
+
+class StatusNode:
+    name, host = "node1", "192.0.2.1"
+
+    def __init__(self, rc, out="", err=""):
+        self.p = subprocess.CompletedProcess([], rc, out, err)
+
+    def run(self, command, check=True, timeout=60):
+        assert "cluster-boot-seal status" in command
+        return self.p
+
+
+class StatusCtx:
+    def __init__(self, n):
+        self.n = n
+
+    def node(self, name):
+        return self.n
+
+
+def test_status_says_when_ssh_failed():
+    # It printed nothing and exited 0, which read as a node with nothing to report.
+    n = StatusNode(255, err="ssh: connect to host 192.0.2.1 port 22: Connection timed out\n")
+    with pytest.raises(AvcError, match="no SSH connection to node1.*Connection timed out"):
+        boot_flow.status(StatusCtx(n), "node1")
+
+
+def test_status_refuses_an_empty_answer():
+    with pytest.raises(AvcError, match="gave nothing"):
+        boot_flow.status(StatusCtx(StatusNode(0)), "node1")
+
+
+def test_status_prints_what_the_node_says(capsys):
+    boot_flow.status(StatusCtx(StatusNode(0, out="Secure Boot: setup mode\n")), "node1")
+    assert "setup mode" in capsys.readouterr().out

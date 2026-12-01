@@ -188,6 +188,11 @@
 
       wanInterface = "eth0";
       vrackInterface = "eth1"; # the private VLAN trunk
+      # The WAN NIC's MAC (the rescue system's `ip link`, or its kernel command line's
+      # BOOTMAC). br-wan takes it: a provider that filters by source MAC drops every
+      # frame from any other, and the node is off the network. `avc boot install`
+      # refuses a machine without it.
+      wanMac = "02:00:00:00:00:01";
 
       # Kernel modules for the WAN NIC in the initrd. Hardware-specific and not
       # detectable at evaluation, so this node refuses to evaluate until you fill it
