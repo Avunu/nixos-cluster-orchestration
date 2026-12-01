@@ -22,7 +22,6 @@ let
   # The kinds an app can be (modules/kinds/); each is a nullable namespace.
   kinds = [
     "wordpress"
-    "wpdb"
     "odoo"
     "frappe"
     "freeipa"
@@ -51,6 +50,9 @@ in
     in
     {
       inherit (node) fqdn tags deployHost;
+      # The WAN NIC's MAC, which br-wan takes (modules/overlay-network.nix): `avc boot
+      # install` refuses a machine whose NICs do not have it.
+      wanMac = node.wanMac or null;
       # Paths on the node: avc runs the CLI there over SSH. The certificate is that
       # node's own CLI one; the API refuses a handshake without one. The token is the
       # node's `avc` login (modules/nomad-acl.nix): status, logs and restarts in the

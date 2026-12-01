@@ -259,14 +259,43 @@ def verify_host_key(host: str, keys: list[hostpin.HostKey], expected: str | None
 CARRIED_HOST_KEYS = (
     's=; [ "$(id -u)" = 0 ] || s="sudo -n"; k=/etc/ssh/ssh_host_ed25519_key; '
     'if ! $s test -s "$k"; then { $s mkdir -p /etc/ssh && $s ssh-keygen -q -t ed25519 -N "" -f "$k"; } </dev/null >/dev/null 2>&1 || true; fi; '
-    'for t in ed25519 rsa; do k=/etc/ssh/ssh_host_${t}_key; if $s test -s "$k"; then $s ssh-keygen -y -f "$k" 2>/dev/null || true; fi; done'
+    'for t in ed25519 rsa; do k=/etc/ssh/ssh_host_${t}_key; if $s test -s "$k"; then $s ssh-keygen -y -f "$k" 2>/dev/null || true; fi; done; '
+    # And the machine's NICs, `nic <name> <mac>` a line: not a key, so parse_keys passes over them.
+    'for d in /sys/class/net/*; do if [ -e "$d/device" ]; then printf "nic %s %s\\n" "${d##*/}" "$(cat "$d/address")"; fi; done; true'
 )
 
 
-def carry_host_key(pin: hostpin.Pin, target: str, identity: str | None = None, port: int | None = None) -> list[hostpin.HostKey]:
+def parse_nics(text: str) -> dict[str, str]:
+    """The `nic <name> <mac>` lines of CARRIED_HOST_KEYS' output: MAC (lower case) to name."""
+    nics: dict[str, str] = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[0] == "nic":
+            nics[fields[2].lower()] = fields[1]
+    return nics
+
+
+def check_wan_mac(target: str, want: str, nics: dict[str, str]) -> None:
+    """br-wan takes the topology's wanMac (modules/overlay-network.nix), and a provider that
+    filters by source MAC drops every frame from any other: a node installed with the wrong
+    one boots and is never on the network. Refused here, before anything is sent."""
+    if want.lower() in nics:
+        return
+    seen = ", ".join(f"{name} {mac}" for mac, name in sorted(nics.items(), key=lambda i: i[1])) or "none read"
+    raise AvcError(
+        f"the topology's wanMac for this node is {want}, and {target} has no NIC with it (its NICs: {seen}). "
+        f"br-wan takes that MAC, and a node whose bridge has a MAC its provider does not know is off the network "
+        f"once installed: set wanMac to the WAN NIC's (the one the default route goes out of in the rescue system). {NOTHING_SENT}"
+    )
+
+
+def carry_host_key(
+    pin: hostpin.Pin, target: str, identity: str | None = None, port: int | None = None, wan_mac: str | None = None
+) -> list[hostpin.HostKey]:
     """The first authenticated connection of an install: reads, over it, the host keys the
     installer will present after the kexec, and pins them. No key is trusted that did not
-    come over a connection the pin had already checked."""
+    come over a connection the pin had already checked. With `wan_mac`, the machine must
+    have a NIC with it (check_wan_mac), read over the same connection."""
     cmd = ["ssh", *pin.options(), "-o", "ConnectTimeout=15", *(["-i", identity] if identity else []), *(["-p", str(port)] if port else [])]
     # ssh's own words go to the terminal: a password or a touch may be asked for there.
     p = subprocess.run([*cmd, target, CARRIED_HOST_KEYS], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
@@ -276,6 +305,8 @@ def carry_host_key(pin: hostpin.Pin, target: str, identity: str | None = None, p
             f"answers now is not the one whose key was just verified; if the connection was reset, its sshd may be holding off an "
             f"address that has just made several connections without logging in (wait a minute, and run this again). {NOTHING_SENT}"
         )
+    if wan_mac is not None:
+        check_wan_mac(target, wan_mac, parse_nics(p.stdout))
     keys = hostpin.parse_keys(p.stdout, hosted=False)
     for key in keys:
         pin.trust(key)
@@ -319,6 +350,7 @@ def install_pinned(
     fingerprint: str | None = None,
     port: int | None = None,
     ask: Any = None,
+    wan_mac: str | None = None,
 ) -> None:
     """Everything of an install that reaches the machine, under one pinned host key: the
     key verified, `ask` (the question about the disks), the keys the kexec carries, then the
@@ -332,7 +364,7 @@ def install_pinned(
         pin.trust(verify_host_key(host, keys, fingerprint))
         if ask is not None:
             ask()
-        carry_host_key(pin, target, identity, port)
+        carry_host_key(pin, target, identity, port, wan_mac)
         env = dict(os.environ)
         env["IH_ASSUME_YES"] = "1"  # asked above
         env[SELF_ENV] = os.path.abspath(sys.argv[0])
@@ -365,6 +397,13 @@ def install_pinned(
 )
 def install(ctx: Ctx, node: str, target: str, identity: str | None = None, host_key_fingerprint: str | None = None) -> None:
     opted_out = _opted_out(ctx, node)
+    wan_mac = ctx.index.nodes[node].get("wanMac")
+    if not wan_mac:
+        raise AvcError(
+            f"{node} has no wanMac in the topology: br-wan takes the WAN NIC's MAC, and without it the installed node "
+            "is off the network wherever the provider filters by source MAC (OVH does). Set it to the MAC of the "
+            "rescue system's NIC with the default route (`ip -br link`, or BOOTMAC= in /proc/cmdline)."
+        )
     if opted_out:
         # Plain disks and no Secure Boot, by the topology's own word. Its secrets are still
         # its TPM's to decrypt, so the rest of an install is the same.
@@ -387,6 +426,7 @@ def install(ctx: Ctx, node: str, target: str, identity: str | None = None, host_
         fingerprint=host_key_fingerprint,
         port=install_port(shlex.split(extra)),
         ask=ask,
+        wan_mac=wan_mac,
     )
     ui.ok(f"{node} is installed and rebooting: its first boot unlocks from its TPM, and nobody types")
     ctx.forget()
@@ -683,8 +723,17 @@ def _metrics(text: str) -> dict[str, str]:
 @action("boot", "status", "Secure Boot, bindings, identity and the boot report", Arg("node", "Node", choices=_nodes))
 def status(ctx: Ctx, node: str) -> None:
     n = ctx.node(node)
-    ui.out(n.run("cluster-boot-seal status 2>&1", check=False).stdout)
-    ui.out(n.run(f"cat {TEXTFILES}/boot_report.prom {TEXTFILES}/boot_audit.prom 2>/dev/null", check=False).stdout)
+    p = n.run(f"cluster-boot-seal status 2>&1; cat {TEXTFILES}/boot_report.prom {TEXTFILES}/boot_audit.prom 2>/dev/null; true", check=False)
+    if p.returncode == 255:
+        # ssh's own failure, not the node's: say so, where it used to print nothing.
+        msg = (p.stderr or "").strip().splitlines()
+        raise AvcError(
+            f"no SSH connection to {node} ({n.host}): {msg[-1] if msg else 'ssh exited 255'}. If it is still in its initrd, "
+            f"`avc boot unlock {node}` reaches that; if it has booted and does not answer, its console says why."
+        )
+    if p.returncode != 0 or not p.stdout.strip():
+        raise AvcError(f"{node} answered, but `cluster-boot-seal status` gave nothing (exit {p.returncode}): {(p.stderr or '').strip()}")
+    ui.out(p.stdout)
 
 
 @action("boot", "enroll", "Enroll the node's own Secure Boot keys (firmware in Setup Mode)", Arg("node", "Node", choices=_nodes))

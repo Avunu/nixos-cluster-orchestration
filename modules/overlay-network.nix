@@ -374,7 +374,7 @@ let
         # IPv4 only, and only for the private container subnet: IPv6 egress is
         # bridged and unNATted, which is the point of giving containers a GUA.
         # IPv4 stays because it is still needed for v4-only destinations —
-        # wordpress.org publishes no AAAA, and this plane owns plugin installs.
+        # github.com and wordpress.org publish no AAAA.
         ip saddr ${node.appSubnet} oifname "br-wan" masquerade
       }
     }
@@ -418,10 +418,19 @@ in
         # as OVH's gateway and take addresses from the node's routed /64 — the
         # arrangement already proven on this provider under Proxmox/LXC. Plain
         # networkd; nothing here needs Open vSwitch.
+        #
+        # Its MAC is the WAN NIC's. A provider that filters by source MAC (OVH does: a
+        # frame from any MAC but the server's own is dropped) sees the bridge as that
+        # NIC, as it saw the NIC before. Left to networkd, a bridge takes a MAC made
+        # from the machine-id, and the node boots with no network at all; left to the
+        # kernel, it takes the lowest of its ports', and a container's veth would move
+        # it. The topology says it (wanMac), since the NIC's own is not known at
+        # evaluation; `avc boot install` checks it against the machine before it wipes.
         "05-br-wan".netdevConfig = {
           Name = "br-wan";
           Kind = "bridge";
-        };
+        }
+        // lib.optionalAttrs ((node.wanMac or null) != null) { MACAddress = lib.toLower node.wanMac; };
         "10-br-app".netdevConfig = {
           Name = "br-app";
           Kind = "bridge";
