@@ -6,7 +6,7 @@ A private flake on top of [nixos-cluster-orchestration](https://github.com/Avunu
 
 | Path | What it holds |
 | --- | --- |
-| `flake.nix` | The pinned library, your project flakes, and the `mkCluster` call with the operators' keys |
+| `flake.nix` | The library at its `release` branch, your project flakes, and the `mkCluster` call with the operators' keys |
 | `topology.nix` | Nodes, roles, VLANs, object storage, backup target, alert addresses |
 | `apps/<name>.nix` or `.json` | One file per app |
 | `hosts/<node>.nix` | Optional per-node hardware quirks |
@@ -20,7 +20,7 @@ Keep this repository private: it names your addresses and customers, and it hold
 
 ## First steps
 
-1. Set the `cluster` input in `flake.nix` to a real commit of the library, then run `nix flake lock`.
+1. Run `nix flake lock`: it pins the library's newest release, which the `cluster` input follows ("Updating the library", below).
 2. The operators' keys are two YubiKeys. On each: `age-plugin-yubikey --generate` once, then `age-plugin-yubikey --identity > secrets/master/yubikey-<n>.pub`. That file holds no private key and is committed. Name both in `masterIdentities` in `flake.nix`: every secret is encrypted to both, and either reads them.
 3. Put your SSH public keys in `admins` in `flake.nix`. `ed25519-sk` keys (on the same YubiKeys) work everywhere, the initrd included.
 4. Replace every example value in `topology.nix`: `deploy.flakeUrl` to this repository's URL, `backup.repoSalt` (`openssl rand -hex 16`), and per node `initrdNicModules`. A node refuses to evaluate until its boot fields are real.
@@ -81,7 +81,9 @@ One GitHub App and its Worker (`workers/cluster-ci` in the library) are all of t
 
 ## Updating the library
 
-Change the `cluster` input's revision and bump nothing else in the same commit. It goes by pull request like every other change (`avc deploy ship` opens one), because nodes apply `main` within minutes: the merge gate below has to pass on it first.
+The `cluster` input follows the library's `release` branch, which moves only to a release that passed the library's own CI. `flake.lock` pins the release this site runs, and `.github/workflows/flake-update.yml` proposes each new one as a pull request of its own, `flake-update/cluster`, with nothing else in it: weekly, and at once when the cluster-ci Worker sees `release` move. It merges only once the merge gate below passes on it, because nodes apply `main` within minutes, and then the canary takes it first. A release this site cannot take, a new major whose migration it has not done included, stays a red pull request; the workflow opens an issue and proposes holding `cluster`.
+
+To stay on a release, hold `cluster` in `.github/flake-update-hold`. To go back to one, set the input to its tag (`github:Avunu/nixos-cluster-orchestration/v1.2.3`), lock, and merge that by pull request; set it back to `/release` to follow again. Read the library's `CHANGELOG.md` before you merge a major: its BREAKING CHANGE notes say what this repository has to change.
 
 ## Merging safely
 

@@ -2,8 +2,11 @@
 # passed on it. It never pushes to `main`: with branch protection as merge-gate.yml
 # describes, a lock the boot tests fail on is never merged, and no node ever sees it.
 #
-# The `cluster` input is pinned by revision in flake.nix, so this moves only what
-# follows a branch (your project flakes). Bump the library by hand, alone.
+# Every input that follows a branch moves here: your project flakes together, on
+# flake-auto-update, and the library alone, on flake-update/cluster. The `cluster` input
+# follows the library's `release` branch, which moves only to a release that passed the
+# library's own CI; its pull request is one reviewable bump that the merge gate, and
+# then the canary, judge by themselves. An input pinned by revision is left alone.
 #
 # Run weekly, and by the cluster-ci Worker the moment a project's branch moves (the
 # library's README, "Previews and continuous deployment"). Every run updates EVERY input

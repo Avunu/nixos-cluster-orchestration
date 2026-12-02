@@ -4,7 +4,8 @@
 # and a local remote).
 #
 #   flake-update.sh update            every branch-following input but the held ones,
-#                                     on flake-auto-update, as one pull request
+#                                     on flake-auto-update, as one pull request; the
+#                                     library alone, on flake-update/cluster
 #   flake-update.sh split BRANCH URL  merge-gate failed on BRANCH (run URL): one pull
 #                                     request per input that moved there, each on
 #                                     flake-update/<input> (git cannot hold a branch
@@ -19,7 +20,8 @@
 #
 # `.github/flake-update-hold` holds inputs out of the update: one name per line, each
 # with a comment saying why (`site-acme  # fails the merge gate: <url>`). Remove the
-# line once the input's branch is fixed.
+# line once the input's branch is fixed. The library holds the same way: `cluster` there
+# keeps this site on the release it has.
 #
 # Run from the repository's root, with git configured to push, GH_TOKEN set, and nix
 # and gh on PATH.
@@ -27,6 +29,10 @@ set -euo pipefail
 
 HOLD=.github/flake-update-hold
 BASE=${BASE:-main}
+# The library's input, which follows its `release` branch. It never joins the batch: a
+# release changes every node's boot stack, so it is one reviewable pull request of its
+# own, which the merge gate and then the canary judge by themselves.
+LIBRARY=${LIBRARY:-cluster}
 CURRENT=0
 
 die() {
@@ -42,7 +48,7 @@ held() {
 
 # The root inputs a lock moves on update: each with a node of its own, following a
 # branch. An input that follows another (nixpkgs.follows = "cluster/nixpkgs") is a path,
-# not a node; one pinned by revision (`cluster`) is bumped by hand, alone.
+# not a node; one pinned by revision is bumped by hand.
 own_inputs() {
   jq -r '.nodes as $n | $n[.root].inputs | to_entries[]
     | select((.value | type == "string") and ($n[.value].original.rev == null)) | .key' "$1" | sort
@@ -67,19 +73,34 @@ open_pr() { # branch, title, body
 }
 
 cmd_update() {
-  local inputs=() name
+  local inputs=() library=0 name
   local -A hold=()
   for name in $(held); do hold[$name]=1; done
   for name in $(own_inputs flake.lock); do
     if [ -n "${hold[$name]:-}" ]; then
       echo "held: $name ($HOLD)"
+    elif [ "$name" = "$LIBRARY" ]; then
+      library=1
     else
       inputs+=("$name")
     fi
   done
-  [ "${#inputs[@]}" -gt 0 ] || { echo "every input is held; nothing to update"; return 0; }
+  if [ "${#inputs[@]}" -gt 0 ]; then
+    batch_update "${inputs[@]}"
+  else
+    echo "no project input to update"
+  fi
+  if [ "$library" = 1 ]; then
+    input_pr "$LIBRARY" \
+      "The library's \`release\` branch moved. Merged by auto-merge once merge-gate passes."
+    [ "$CURRENT" = 0 ] || echo "$LIBRARY: $BASE already has its release"
+  fi
+}
+
+# The project inputs, together on flake-auto-update, made from the commit checked out.
+batch_update() {
   git switch -C flake-auto-update
-  nix flake update "${inputs[@]}"
+  nix flake update "$@"
   if git diff --quiet -- flake.lock; then
     echo "flake.lock is current"
     return 0
@@ -101,6 +122,16 @@ input_pr() { # name, body
   nix flake update "$name"
   if git diff --quiet -- flake.lock; then
     CURRENT=1
+    return 0
+  fi
+  # The same update already waiting on its branch, made on this main: pushing it again
+  # would only start its merge gate over, and the Worker starts a run for every push to
+  # any input's branch.
+  if git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null \
+    && [ "$(git rev-parse "origin/$branch~1")" = "$(git rev-parse "origin/$BASE")" ] \
+    && git diff --quiet "origin/$branch" -- flake.lock; then
+    echo "$branch already proposes this update"
+    git checkout -q -- flake.lock
     return 0
   fi
   git commit -m "chore: update flake input $name" -- flake.lock

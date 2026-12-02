@@ -146,8 +146,8 @@ pkgs.runCommand "ci-workflows-checks"
     # $NEW_REV, and a stub gh that records what it is asked and has no pull request or
     # issue, unless $GH_ISSUE names an issue, $GH_OPEN_PRS the open pull requests' head
     # branches, or $GH_HOLD_OPEN an input with an open hold pull request. The lock:
-    # `cluster` pinned by rev, `nixpkgs` following it, and three project inputs on
-    # branches.
+    # `cluster` following the library's `release`, `nixpkgs` following it, three project
+    # inputs on branches, and `tool` pinned by rev.
     fu="$template/flake-update.sh"
     shellcheck "$fu" || fail "shellcheck flake-update.sh"
     ok "shellcheck passes the template's flake-update.sh"
@@ -184,8 +184,9 @@ pkgs.runCommand "ci-workflows-checks"
     jq -n --argjson p "$(node)" '{
       root: "root", version: 7,
       nodes: {
-        root: {inputs: {cluster: "cluster", nixpkgs: ["cluster", "nixpkgs"], "site-a": "site-a", "site-b": "site-b", "site-c": "site-c"}},
-        cluster: {locked: {rev: "0"}, original: {rev: "0"}},
+        root: {inputs: {cluster: "cluster", nixpkgs: ["cluster", "nixpkgs"], "site-a": "site-a", "site-b": "site-b", "site-c": "site-c", tool: "tool"}},
+        cluster: {locked: {rev: "0"}, original: {ref: "release"}},
+        tool: {locked: {rev: "0"}, original: {rev: "0"}},
         "site-a": $p, "site-b": $p, "site-c": $p
       }}' >work/flake.lock
     mkdir -p work/.github
@@ -203,12 +204,38 @@ pkgs.runCommand "ci-workflows-checks"
 
     NEW_REV=1 fu_run update
     [ "$rc" = 0 ] || fail "flake-update.sh update: rc $rc: $(cat err)"
-    grep -qx 'flake update site-a site-b' "$CALLS" || fail "update: not every non-held branch input, or more: $(cat "$CALLS")"
-    [ "$(rev flake-auto-update site-a)$(rev flake-auto-update site-b)$(rev flake-auto-update site-c)$(rev flake-auto-update cluster)" = 1100 ] \
-      || fail "update: the branch's lock is not what was asked"
-    [ "$(rev main site-a)" = 0 ] || fail "update: main moved"
+    grep -qx 'flake update site-a site-b' "$CALLS" || fail "update: not every non-held project input, or more: $(cat "$CALLS")"
+    [ "$(rev flake-auto-update site-a)$(rev flake-auto-update site-b)$(rev flake-auto-update site-c)$(rev flake-auto-update cluster)$(rev flake-auto-update tool)" = 11000 ] \
+      || fail "update: the batch's lock is not what was asked"
+    [ "$(rev main site-a)$(rev main cluster)" = 00 ] || fail "update: main moved"
     grep -q '^pr merge flake-auto-update --auto --squash' "$GHCALLS" || fail "update: no auto-merge asked: $(cat "$GHCALLS")"
-    ok "flake-update.sh update: every branch input but the held one and the pinned library, on its branch, auto-merged"
+    ok "flake-update.sh update: every project input but the held one, on its branch, auto-merged; the pinned one left alone"
+
+    grep -qx 'flake update cluster' "$CALLS" || fail "update: the library was not updated on its own: $(cat "$CALLS")"
+    [ "$(rev flake-update/cluster cluster)$(rev flake-update/cluster site-a)$(rev flake-update/cluster tool)" = 100 ] \
+      || fail "update: flake-update/cluster is not main with the library alone moved"
+    [ "$(git -C work rev-parse origin/flake-update/cluster~1)" = "$(sha main)" ] || fail "update: flake-update/cluster is not one commit on main"
+    grep -q '^pr merge flake-update/cluster --auto --squash' "$GHCALLS" || fail "update: the library's pull request is not auto-merged: $(cat "$GHCALLS")"
+    ok "flake-update.sh update: the library, following its release branch, alone on flake-update/cluster"
+
+    c_before=$(sha flake-update/cluster)
+    NEW_REV=1 fu_run update
+    [ "$rc" = 0 ] && [ "$(sha flake-update/cluster)" = "$c_before" ] \
+      || fail "update: the same library update was pushed again, which restarts its gate: rc $rc $(cat err)"
+    ok "flake-update.sh update: an update already waiting on its branch is not pushed again"
+
+    git -C work checkout -q -f -B main origin/main
+    printf 'cluster  # stay on this release\n' >>work/.github/flake-update-hold
+    git -C work commit -qam "chore: hold the library"
+    git -C work push -q origin main
+    NEW_REV=2 fu_run update
+    [ "$rc" = 0 ] && ! grep -qx 'flake update cluster' "$CALLS" && [ "$(sha flake-update/cluster)" = "$c_before" ] \
+      || fail "update: a held library moved: $(cat "$CALLS")"
+    git -C work checkout -q -f -B main origin/main
+    sed -i '/^cluster /d' work/.github/flake-update-hold
+    git -C work commit -qam "chore: release the library"
+    git -C work push -q origin main
+    ok "flake-update.sh update: the hold file holds the library too"
 
     # Meanwhile a person bumped the held site-c on main. The batch's branch did not move
     # it: what a branch moved is against the commit it was made from, not main now.

@@ -10,7 +10,7 @@ This repository holds no site's details. You keep your topology, apps and encryp
 nix flake init -t github:Avunu/nixos-cluster-orchestration
 ```
 
-**Contents.** [Architecture](#architecture) · [The interface](#the-interface) · [Encryption](#encryption) · [Installing a node](#installing-a-node) · [Recovery](#recovery) · [Real hardware checklist](#real-hardware-checklist) · [Residual risks](#residual-risks) · [Topology schema](#topology-schema) · [Kinds](#kinds) · [Operations](#operations) · [Upgrading a running cluster](#upgrading-a-running-cluster) · [Testing](#testing) · [Defaults awaiting a decision](#defaults-awaiting-a-decision) · [Known limitations](#known-limitations) · [License](#license)
+**Contents.** [Architecture](#architecture) · [The interface](#the-interface) · [Encryption](#encryption) · [Installing a node](#installing-a-node) · [Recovery](#recovery) · [Real hardware checklist](#real-hardware-checklist) · [Residual risks](#residual-risks) · [Topology schema](#topology-schema) · [Kinds](#kinds) · [Operations](#operations) · [Upgrading a running cluster](#upgrading-a-running-cluster) · [Releases](#releases) · [Testing](#testing) · [Defaults awaiting a decision](#defaults-awaiting-a-decision) · [Known limitations](#known-limitations) · [License](#license)
 
 ## Architecture
 
@@ -132,7 +132,7 @@ The library's flake exports `lib.mkCluster`, which returns the site's machines a
 ```nix
 {
   inputs = {
-    cluster.url = "github:Avunu/nixos-cluster-orchestration/<rev>";
+    cluster.url = "github:Avunu/nixos-cluster-orchestration/release"; # see Releases
     nixpkgs.follows = "cluster/nixpkgs";
     # Your own project flakes, which app files see as inputs.<name>.
     my-odoo-project.url = "git+https://github.com/OWNER/my-odoo-project.git?ref=main&submodules=1";
@@ -879,7 +879,7 @@ site-acme = {
   Forty sites at that size are about 56 GB of reservations, which must fit on two of three nodes while one is down.
 - **Backups.** The nightly backup takes MariaDB's dump and the uploads, as for any app, and rehearses the restore against an options table. After it, on the same node, with deploys no longer held, the host copies the site's R2 bucket into the fleet's versioned media mirror (`rclone copy`, never `sync`: R2 keeps no versions, so this copy is what brings back a deleted file), and uploads the dump, gzipped, to the dev-restore bucket for a developer's `wp restore`. The two buckets are named like the apps' JuiceFS buckets (`<prefix>-wordpress-media`, `<prefix>-wordpress-dev-restore`), so no app's JuiceFS volume may be called `wordpress-media` or `wordpress-dev-restore`; the node fails to evaluate if one is. `cluster-restore <name> --db-only` puts back a database a migration broke.
 - **Previews.** `preview.slots` works as for the other kinds: a slot gets production's salts and database copy, `WP_ENV=staging` (no mail, no indexing, production-only plugins off), no cron, its home and its theme and plugin URLs from the request, and the bucket's name without a key, so it serves production's media and cannot change it.
-- **Releases.** The nodes build every site with the library's wordpress-nix, whatever the site's own lock says. A wordpress-nix release reaches the library's lock first, then the site's cluster `rev`, whose merge gate builds every site and boots one (`wordpress-site-smoke`), and only then the sites' own locks. `project-inputs-follow` refuses a site input that does not follow the library's payload flake.
+- **Releases.** The nodes build every site with the library's wordpress-nix, whatever the site's own lock says. A wordpress-nix release reaches the library's lock first, then a library release and the site's `cluster` input, whose merge gate builds every site and boots one (`wordpress-site-smoke`), and only then the sites' own locks. `project-inputs-follow` refuses a site input that does not follow the library's payload flake.
 
 The site is not created here: `wordpress-nix site import` loads its converted database after the first start, and every deploy after that migrates it (`wp core update-db`).
 
@@ -1068,7 +1068,7 @@ All of a cluster's GitHub access is one GitHub App. It is how the nodes read the
 
 **A merge deploys at once.** Three pushes matter, and GitHub tells the Worker of each:
 
-1. A push to a branch one of your flake inputs follows (a project's `main`). The Worker reads your site's `flake.lock`, finds the inputs that follow that branch, and starts the site's `flake-update.yml` for those inputs alone. Updating a lock takes Nix, so the workflow does it, on a branch, as a pull request with auto-merge: the [merge gate](templates/cluster/README.md) still decides.
+1. A push to a branch one of your flake inputs follows (a project's `main`, or the library's `release`). The Worker reads your site's `flake.lock`, finds the inputs that follow that branch, and starts the site's `flake-update.yml` for those inputs alone. Updating a lock takes Nix, so the workflow does it, on a branch, as a pull request with auto-merge: the [merge gate](templates/cluster/README.md) still decides.
 2. The merge of that pull request, or of any other, into the branch `deploy.flakeUrl` names. The Worker answers every node's held request, and each starts `cluster-upgrade.service`: the same tick as the timer's, with every gate above.
 3. Nothing else. The timer stays, so a push the Worker never heard of deploys within `deploy.pullInterval` as before.
 
@@ -1443,6 +1443,41 @@ This version is written for fresh installs. A cluster running an earlier version
 - **The database archive is gone.** `archive.*` on an app, `objectStorage.dbArchiveBucket` and the `<app>-db-archive*` vars no longer exist: remove them, and the archive bucket and its keys at the provider when its last week is no longer wanted. What replaces it is replication between the nodes and, off them, `backup.state`.
 - **The `metrics` tag does nothing now, and the autoscaler is gone.** Every node runs Prometheus, Loki and Alertmanager. The node that had the tag keeps its history; the others start empty and fill from then on, and each needs `rpool/loki` (above). Remove the tag or leave it. The Nomad autoscaler ran on that node and never acted, since no job carries a scaling policy; its `autoscaler` login role went with it, so `avc secrets provision` reissues each node's `nomad-login`.
 
+## Releases
+
+The library is released with [release-please](https://github.com/googleapis/release-please), as python-devops-nix, frappe-nix and odoo-nix are. A release is a `vX.Y.Z` tag on `main`, a GitHub release, and an entry in `CHANGELOG.md`. The `release` branch carries every release, and nothing else: it is what a site follows.
+
+### How a release is cut
+
+`.github/workflows/release.yml` runs on every push to `main`. release-please keeps one release pull request open, `chore(main): release X.Y.Z`, which moves `version.txt`, `.release-please-manifest.json` and `CHANGELOG.md`. The release pull request is pushed with `GITHUB_TOKEN`, and a push made with it starts no workflow, so `release.yml` dispatches `ci.yml` on it whenever its head has no `ci-gate` yet. It merges on `ci-gate`, like any other pull request. Run `mutants.yml` on its branch first (`gh workflow run mutants.yml --ref <the release branch>`) when the release changes a control a mutant guards: it is about four hours of VM time, too slow to require.
+
+Merging it tags `vX.Y.Z` on the merged commit. `release.yml` then moves `release` to that tag, whatever its major, but only once `ci-gate` has passed on the tag's own commit: a squash merge is a new commit, and sites take exactly what `release` points at, so the commit they take is one the whole of `ci.yml` ran on. The `ci.yml` run of the merge to `main` is usually that run. If a newer push to `main` cancelled it before it started, `release.yml` dispatches one on the tag. It never waits inside a job: every `ci.yml` run that finishes starts it again, and so does a daily cron. The move is a fast-forward (`force=false`), or the branch's creation on the first release, and it never moves `release` any other way: not backwards, not to a commit that is not on `main`, and not to a tag whose `ci-gate` failed. A failed one leaves `release` where it was, and the next release, or a re-run of the failed jobs, moves it on.
+
+The version comes from the commits merged since the last release, by their conventional-commit titles (the squash merge takes the pull request's):
+
+- `fix:` makes a patch release, and `feat:` a minor one.
+- A breaking change makes a major one: `!` after the type, and a `BREAKING CHANGE:` footer that says what a site does about it.
+- `docs:`, `ci:`, `chore:`, `refactor:`, `test:` and `style:` release nothing by themselves. Dependabot's nix entry is `fix(deps)`, because a site's nixpkgs follows the library's and so a bump of the lock reaches every node; its other entries are `chore(deps)`.
+- A `Release-As: X.Y.Z` footer sets the version outright.
+
+The first release is `v1.0.0`, set by the `Release-As: 1.0.0` footer of the commit that added releases. The library already runs in production and has had breaking changes (`feat!:`), so a `0.x` line, where a breaking change rides in a minor, would say less than the version should.
+
+### What a breaking change is
+
+Anything a site has to change to keep evaluating or keep running as it did: a topology field or an app option renamed or removed, a `lib.mkCluster` argument, a secret's generator or path, a `kind`'s parameters, a hard cut like those in [Upgrading a running cluster](#upgrading-a-running-cluster), or a check a site's merge gate re-exports. Its `BREAKING CHANGE:` footer is the site's migration note, and becomes its changelog entry.
+
+### Following a release
+
+A site follows the `release` branch, never a commit of `main`:
+
+```nix
+cluster.url = "github:Avunu/nixos-cluster-orchestration/release";
+```
+
+Its `flake.lock` pins the release it runs, and it moves only by pull request. The template's `flake-update.yml` updates `cluster` alone, on `flake-update/cluster`, whenever it runs: weekly, and at once when the [cluster-ci Worker](#previews-and-continuous-deployment) sees `release` move, since `cluster` is then an input that follows a branch. That pull request auto-merges only once the site's merge gate passes on it, at the site's own lock, a new major included: a release the site cannot evaluate or boot stays a red pull request, with an issue and a proposed hold, and never reaches a node. Once merged it is a new boot stack, so the canary takes it first ([Deploying](#deploying)).
+
+A site that wants to stay on a release holds `cluster` in `.github/flake-update-hold`, or pins its tag (`/v1.2.3`); one pinned by revision is never moved. Going back is the site's own: pin an earlier release's tag and merge that, as a pull request through the gate. Tags are never moved or deleted, and a bad release is fixed by the next one.
+
 ## Testing
 
 Everything runs against the **fixture cluster** in [`tests/fixtures`](tests/fixtures), which is built through `mkCluster` the way a consumer's is. Its public addresses are documentation-only (RFC 5737, RFC 3849) and its names are under `example.com` and `example.net`. Its internal VLANs are RFC 1918, because the documentation ranges have no /16 to split into per-node subnets. It has `node1` with every role, placeholders `node2` and `node3`, and neutral apps of every kind, with stub packages for Odoo and Frappe. Every fixture node opts out of boot security, because a VM test of a cluster has no TPM; the `boot-*` checks install and boot the encrypted layout themselves, and `tests/fixtures/secure` is node1 with boot security on, evaluated by `security-policy` and `boot-closure`.
@@ -1518,7 +1553,7 @@ The VM tests take the real machine modules and change only what a VM cannot have
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` is the merge gate: every check in `checks.x86_64-linux`, the `boot-*` VM tests included, each in its own job. Make **`ci-gate`** the required status check on `main`; it fails unless every job succeeded, a skipped one included. `mutants.yml` builds every named mutant, each in its own job, by hand before a release (about four hours of VM time).
+`.github/workflows/ci.yml` is the merge gate: every check in `checks.x86_64-linux`, the `boot-*` VM tests included, each in its own job. Make **`ci-gate`** the required status check on `main`; it fails unless every job succeeded, a skipped one included. `mutants.yml` builds every named mutant, each in its own job, by hand before a release (about four hours of VM time; [Releases](#releases)).
 
 It needs a self-hosted runner, labelled `self-hosted, linux, x64, kvm`, because the boot tests boot VMs from encrypted disks under OVMF and hosted runners cannot fit them: Nix with flakes and a nix-daemon with `system-features = kvm nixos-test` (the daemon runs the VMs, so the runner's own user needs no `/dev/kvm`; nested virtualisation, if the host is a VM), at least 16 GB of RAM, and about 100 GB of disk. `tools/ci/preflight.sh` runs at the start of every job that builds, on whichever runner took it, and refuses a runner without Nix, both system-features, 16 GB of `MemTotal` or 50 GB free under `/nix/store`. All the checks one after another take about two hours on one runner; more runners take jobs in parallel.
 

@@ -166,6 +166,47 @@ check(
     and list(mutants[True]) == ["workflow_dispatch"],
 )
 
+# The release: sites follow `release`, so it moves only forward, and only to a tag whose
+# own commit passed ci-gate. Nothing in it runs Nix, so it never waits for a kvm runner.
+release = load(lib_dir / "release.yml")
+rjobs = release["jobs"]
+promote = runs(rjobs["promote"])
+check("release.yml: no token by default", release.get("permissions") == {}, release.get("permissions"))
+check(
+    "release.yml: no workflow-level concurrency, so a run whose jobs skip cancels nothing",
+    "concurrency" not in release
+    and all(rjobs[j]["concurrency"]["cancel-in-progress"] is False for j in ("release-please", "promote")),
+)
+check(
+    "release.yml: every job on the hosted runner, with a timeout",
+    all(labels(j) == ["ubuntu-latest"] and isinstance(j.get("timeout-minutes"), int) for j in rjobs.values()),
+    {k: labels(v) for k, v in rjobs.items()},
+)
+check(
+    "release.yml: runs again whenever ci.yml finishes, and never promotes for a pull request's run",
+    release[True]["workflow_run"] == {"workflows": ["ci"], "types": ["completed"]}
+    and "github.event.workflow_run.event != 'pull_request'" in rjobs["promote"]["if"]
+    and "github.event_name != 'workflow_run'" in rjobs["release-please"]["if"],
+)
+check(
+    "release.yml: promote moves release only by fast-forward, to a tag on main, after GitHub Actions' ci-gate passed on it",
+    '-F force=false' in promote
+    and "force=true" not in promote
+    and "check_name=ci-gate" in promote
+    and 'select(.app.slug == "github-actions")' in promote
+    and 'select(.conclusion == "success")' in promote
+    and 'compare/$sha...main' in promote
+    and 'compare/$current...$sha' in promote
+    and 'gh workflow run ci.yml -R "$REPO" --ref "$tag"' in promote
+    and '"$now" != "$sha"' in promote,
+)
+check(
+    "release.yml: the release pull request gets ci.yml, keyed on ci-gate",
+    "check_name=ci-gate" in runs(rjobs["dispatch-ci"])
+    and 'gh workflow run ci.yml -R "$REPO" --ref "$branch"' in runs(rjobs["dispatch-ci"])
+    and "workflow_dispatch" in ci[True],
+)
+
 # The template: the boot tests at the site's lock, and a gate over everything.
 gjobs = gate["jobs"]
 for name in ("boot-install", "boot-fallback"):
