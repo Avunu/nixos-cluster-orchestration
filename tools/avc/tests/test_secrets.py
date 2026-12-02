@@ -191,6 +191,48 @@ def test_provision_does_not_make_what_opens_existing_data_through_another_machin
     assert generated == [([("node2", "wg-ctrl")], False)]
 
 
+def _app_volume_key(fleet, monkeypatch, committed: bool):
+    """blog-jfs, shared and missing everywhere, node1 installed; its file once in git when
+    `committed` (then lost), never otherwise."""
+    import subprocess
+
+    stored = "secrets/shared/blog-jfs/rsa.pem.age"
+    gen = GeneratorInfo("blog-jfs", True, (SecretFile("rsa.pem", True, True, "services", stored),), (), ())
+    gens = {m: [*secretstore.generators(fleet.root, m), gen] for m in ("node1", "node2", "node3")}
+    monkeypatch.setattr(secretstore, "generators", lambda root, machine: gens[machine])
+    monkeypatch.setattr(secretstore, "status", lambda root, m: Summary(["blog-jfs/rsa.pem"], [], []))
+    git = lambda *a: subprocess.run(["git", *a], cwd=fleet.root, check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start")
+    if committed:
+        (fleet.root / stored).parent.mkdir(parents=True)
+        (fleet.root / stored).write_text("ciphertext")
+        git("add", stored)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "the key")
+        git("rm", "-q", stored)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "lost")
+
+
+def test_provision_makes_a_new_apps_volume_key_on_an_installed_fleet(fleet, generated, monkeypatch):
+    # An app added to a running cluster: its volume key has never existed, so nothing has
+    # formatted its volume, and it is made like any other (once, through node1).
+    _app_volume_key(fleet, monkeypatch, committed=False)
+    with ui.scripted([True]):
+        actions.find("secrets", "provision").run(fleet, {})
+    assert len(generated) == 1, generated
+    assert {g for _, g in generated[0][0]} == {"blog-jfs"}, generated
+
+
+def test_provision_does_not_make_an_apps_volume_key_git_once_held(fleet, generated, monkeypatch):
+    # Lost, not new: git has it, the volume was formatted with it, and a new one reads none
+    # of the app's files.
+    _app_volume_key(fleet, monkeypatch, committed=True)
+    # Nothing is left to make, so nothing is asked.
+    with ui.scripted([]), pytest.raises(AvcError, match="not provisioned on node1"):
+        actions.find("secrets", "provision").run(fleet, {})
+    assert generated == []
+
+
 def test_provision_makes_what_reads_a_missing_generator_too(fleet, generated, monkeypatch):
     # nomad-tls is issued by nomad-ca: a new CA with the old certificates is a cluster that
     # refuses itself. And luks reading a missing generator on an installed node is held.
