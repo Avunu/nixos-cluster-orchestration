@@ -305,7 +305,8 @@ let
             Delay = s 15;
             Mode = "fail";
           }
-        && stateful.RestartPolicy.Mode == "delay"
+        # Not "delay": a start refused where it is (its state elsewhere) has to move.
+        && stateful.RestartPolicy.Mode == "fail"
         && stateful.RestartPolicy.Delay > s (import ../lib/nomad.nix).stopOnClientAfterSeconds
         && stateful.ReschedulePolicy.Unlimited
         # startTimeout's default, 30min

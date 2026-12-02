@@ -309,32 +309,28 @@ let
   # restarts or reschedules by these policies, written down rather than left to Nomad's
   # defaults, which a Nomad upgrade may change.
   #
-  # A stateful app stays where its state is: Mode = "delay" waits out the interval after
-  # its attempts instead of failing the allocation, so a container that keeps failing is
-  # not moved, state and all, to fail on the next node too. A node that is lost or
-  # drained still moves it: that is not a restart. And each restart waits longer than
-  # stopOnClientAfter: a node cut off from the servers, whose copy another node's acquire
-  # has just stopped (modules/app-state.nix), would otherwise start it again, stop the
-  # new copy in turn, and hand the app back and forth until its own allocation is
-  # stopped. With the delay its allocation is stopped first.
+  # Both modes are "fail": after two restarts in 30 minutes the allocation fails, and
+  # the reschedule policy places it again, on another node if one will take it. For a
+  # stateful app too, whose state then moves with it (modules/app-state.nix). A start
+  # refused because of where it is has nowhere else to go but another node: the
+  # acquire of an app whose state is a legacy directory on another node, or one with no
+  # copy here and a peer that cannot be asked. Mode = "delay" would keep such an
+  # allocation restarting, for good, on the node that refuses it.
   #
-  # A stateless app is cheap to move: Nomad's defaults, two restarts in 30 minutes and
-  # then a new placement, which escapes a fault of the node's own.
-  restartPolicy =
-    if stateful then
-      {
-        Attempts = 2;
-        Interval = minutes 30;
-        Delay = seconds (stopOnClientAfterSeconds + 30);
-        Mode = "delay";
-      }
-    else
-      {
-        Attempts = 2;
-        Interval = minutes 30;
-        Delay = seconds 15;
-        Mode = "fail";
-      };
+  # A stateful app's restarts wait longer than stopOnClientAfter. A node cut off from
+  # the servers, whose copy another node's acquire has just stopped, would otherwise
+  # start it again, stop the new copy in turn, and hand the app back and forth until its
+  # own allocation is stopped; with the delay its allocation is stopped first. The cost
+  # is that every failure of a stateful app, a crash or an OOM kill too, is down for
+  # that long before its restart: Nomad applies one delay to every exit.
+  #
+  # A stateless app is cheap to move: Nomad's defaults, two restarts 15 s apart.
+  restartPolicy = {
+    Attempts = 2;
+    Interval = minutes 30;
+    Delay = if stateful then seconds (stopOnClientAfterSeconds + 30) else seconds 15;
+    Mode = "fail";
+  };
   # Nomad's own for a service, written down: again and again, 30 s apart and doubling
   # to an hour.
   reschedulePolicy = {
