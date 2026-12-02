@@ -1113,6 +1113,7 @@ Setting it up, once per site:
    avc ci tokens             | wrangler secret put AGENT_TOKENS             # one touch per node
    wrangler secret put CF_API_TOKEN          # Cloudflare Tunnel: Edit, and DNS: Edit on the preview zone
    ```
+   A secret put after the first deploy needs `wrangler deploy` again: the Worker's one Durable Object reads its secrets when it starts, and the nodes' agents keep it from ever idling out, so until a deploy restarts it, it goes on using the old value.
    In the App's settings, point its webhook at the Worker's `/webhook/github` and paste the webhook secret (`avc ci app webhook-secret`).
 4. Install the App on the site's repository and on each private repository the site uses, then `avc ci installations`: it lists who has installed the App and, for every repository the site uses, whether an installation covers it (one touch: it signs in as the App with the private key, on your machine, and only reads).
 5. Add `preview` to an app and ship it. The slots exist once the nodes have deployed.

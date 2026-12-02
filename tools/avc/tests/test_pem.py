@@ -12,7 +12,7 @@ def key(*body: str, end: str = "-----END RSA PRIVATE KEY-----") -> str:
 
 
 def test_a_key_as_github_hands_it_out_is_clean():
-    assert pem.problem(key(BODY, BODY[:20] + "==")) is None
+    assert pem.problem(key(BODY, BODY[:22] + "==")) is None
     assert pem.problem(key(BODY).replace("\n", "\r\n")) is None  # saved on Windows
     assert pem.problem("-----BEGIN PRIVATE KEY-----\n" + BODY + "\n-----END PRIVATE KEY-----") is None
 
@@ -30,3 +30,5 @@ def test_a_key_cut_short_or_with_something_after_it_is_refused():
     assert "does not end" in (pem.problem(key(BODY) + "and then some\n") or "")
     assert "does not start" in (pem.problem("ssh-ed25519 AAAA") or "")
     assert "no key between" in (pem.problem(key()) or "")
+    # What a paste that lost a character leaves: the Worker's atob refuses it too.
+    assert "63 characters" in (pem.problem(key(BODY[1:])) or "")

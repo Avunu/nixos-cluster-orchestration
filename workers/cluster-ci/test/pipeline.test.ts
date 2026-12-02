@@ -223,6 +223,7 @@ test("a key with a stray character is refused by name and line, none of the key 
   });
   assert.throws(() => pemToPkcs8(pem(`${body}"`)), /line 2 has a character that is not base64 \(U\+0022\)/);
   assert.throws(() => pemToPkcs8("-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----"), /no key between/);
+  assert.throws(() => pemToPkcs8(pem(body.slice(1))), /63 characters of base64 are not a whole number of groups of 4/);
 });
 
 test("the App signs in with the key as GitHub hands it out, and keeps the token", async () => {

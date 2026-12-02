@@ -37,6 +37,9 @@ def problem(text: str) -> str | None:
         m = _BASE64.match(line)
         if m and m.end() < len(line):
             return f"line {n} has {_named(line[m.end()])}"
-    if not "".join(body):
+    joined = "".join(body)
+    if not joined:
         return "it has no key between its BEGIN and END lines"
+    if len(joined) % 4:
+        return f"its {len(joined)} characters of base64 are not a whole number of groups of 4 (one lost in a paste?)"
     return None

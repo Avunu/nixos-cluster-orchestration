@@ -84,6 +84,7 @@ export function pemToPkcs8(pem: string): Uint8Array<ArrayBuffer> {
   // where, without echoing any of the key.
   const bad = /[^A-Za-z0-9+/=]/.exec(body);
   if (bad || !body) throw new Error(pemProblem(text, bad?.[0]));
+  if (body.length % 4) throw new Error(pemProblem(text, undefined, body.length));
   const der = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
   if (!/BEGIN RSA PRIVATE KEY/.test(text)) return der;
   // INTEGER 0, then AlgorithmIdentifier { rsaEncryption, NULL }.
@@ -93,9 +94,11 @@ export function pemToPkcs8(pem: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from([0x30, ...derLength(inner), ...head, ...octets, ...der]);
 }
 
-function pemProblem(text: string, ch: string | undefined): string {
+function pemProblem(text: string, ch: string | undefined, length?: number): string {
   const fix =
-    "store the .pem again (`avc secrets set github-app/private-key`, from a file), then `avc ci app private-key | wrangler secret put GITHUB_APP_PRIVATE_KEY`";
+    "store the .pem again (`avc secrets set github-app/private-key`, from a file), then `avc ci app private-key | wrangler secret put GITHUB_APP_PRIVATE_KEY` and `wrangler deploy`, which restarts the Durable Object that holds the old one";
+  if (length !== undefined)
+    return `GITHUB_APP_PRIVATE_KEY is not a PEM key: its ${length} characters of base64 are not a whole number of groups of 4 (one lost in a paste?); ${fix}`;
   if (ch === undefined) return `GITHUB_APP_PRIVATE_KEY has no key between its BEGIN and END lines; ${fix}`;
   const code = ch.charCodeAt(0);
   const line = text.split("\n").findIndex((l) => !/^-----[^-]+-----$/.test(l.trim()) && l.includes(ch)) + 1;
