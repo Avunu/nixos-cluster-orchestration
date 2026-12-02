@@ -130,7 +130,7 @@ pkgs.writeShellApplication {
     fi
 
     ${lib.optionalString (follower != null) ''
-      # The staged rollout (design D22). A new boot stack (what the canary's next boot runs
+      # The staged rollout (design D22). A new boot stack (what the nodes' next boots run
       # that a switch does not, cluster.deploy.bootStack, lib/boot-stack.nix) is in every
       # node's next closure at once, and its kernel, initrd and unlock path first run at a
       # reboot. So a stack that cannot boot would pass every build gate here, activate

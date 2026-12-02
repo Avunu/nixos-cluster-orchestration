@@ -87,16 +87,23 @@ let
     };
   };
 
-  # The canary's system (topology.nodes.<n>.canary), whose boot every node names as its
-  # boot stack (modules/pull-deploy.nix, lib/boot-stack.nix). From nixosConfigurations and
-  # not from a machine module, so a VM test that boots these machines with a harness on
-  # top still renders the same stack on every node. Lazy: a site with no canary, and a
-  # check that never reads a stack, never evaluates it twice.
-  canaryBoot =
-    let
-      canaries = lib.attrNames (lib.filterAttrs (_: n: n.canary or false) topology.nodes);
-    in
-    if canaries == [ ] then null else nixosConfigurations.${lib.head canaries}.config;
+  # What every node names as its boot stack (modules/pull-deploy.nix, lib/boot-stack.nix):
+  # every provisioned node's system, and the library's agenix by its lock's narHash. From
+  # nixosConfigurations and not from a machine module, so a VM test that boots these
+  # machines with a harness on top still renders the same stack on every node. Lazy: a
+  # check that never reads a stack never evaluates another node's system.
+  #
+  # The narHash, never `outPath`: with lazy trees (Determinate Nix's default) an input's
+  # outPath is a virtual store path that differs on every evaluation, so no follower would
+  # match the canary's key.
+  clusterBoot = {
+    agenix =
+      libraryInputs.agenix.narHash
+        or (throw "mkCluster: the library input agenix has no narHash, so it cannot name a boot stack the same way on every node.");
+    systems = lib.mapAttrs (n: _: nixosConfigurations.${n}.config) (
+      lib.filterAttrs (_: n: n.provisioned or true) topology.nodes
+    );
+  };
 
   # A machine as a module, so a test can boot it with what a VM needs on top
   # (tests/lib/cluster-harness.nix). nixosConfigurations.<name> is this and nothing else.
@@ -105,7 +112,7 @@ let
     { ... }:
     {
       _module.args = {
-        inherit node canaryBoot;
+        inherit node clusterBoot;
         nodeName = name;
       };
       imports = clusterModules ++ hostModule name ++ extraModules;

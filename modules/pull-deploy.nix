@@ -41,7 +41,7 @@
   node,
   nodeName,
   clusterLib,
-  canaryBoot,
+  clusterBoot,
   ...
 }:
 let
@@ -112,18 +112,15 @@ in
     }
   ];
 
-  # The boot stack (lib/boot-stack.nix says what is in it and why): the canary's boot, on
-  # every node of a site with one, so the key a follower looks for is the one the canary
-  # publishes. Without a canary nothing compares it, and each node names its own.
-  #
-  # `canaryBoot` is the canary's evaluated configuration, from mkCluster, and is read only
-  # here. The canary names it too, rather than its own `config`: they are the same system
-  # on a node, but not in a VM test that adds a harness on top, where every node must still
-  # render the same file. On a follower this evaluates the canary's kernel, initrd and
-  # bootloader as far as their store paths, not its toplevel.
-  cluster.deploy.bootStack = import ../lib/boot-stack.nix { inherit lib; } (
-    if role == "none" then config else canaryBoot
-  );
+  # The boot stack (lib/boot-stack.nix says what is in it and why): every provisioned
+  # node's boot, the same file on every node, so the key a follower looks for is the one
+  # the canary publishes, and a change that reaches only a follower's boot still holds the
+  # followers. `clusterBoot` comes from mkCluster and is read only here. This node's own
+  # entry is nixosConfigurations' system, not `config`: they are the same on a node, but
+  # not in a VM test that adds a harness on top, where every node must still render the
+  # same file. A node's build evaluates the others as far as their kernel, initrd,
+  # bootloader and boot units' store paths, not their toplevels.
+  cluster.deploy.bootStack = (import ../lib/boot-stack.nix { inherit lib; }).stack clusterBoot;
 
   cluster.deploy.canary = {
     inherit role;

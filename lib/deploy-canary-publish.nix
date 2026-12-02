@@ -4,8 +4,8 @@
 # boot stack. lib/cluster-upgrade.nix is the other half.
 #
 # What it publishes is one file per boot stack, named by the sha256 of the closure's
-# `boot-stack` file, which every node of a site renders identically (the canary's kernel,
-# initrd, bootloader and mounts, lib/boot-stack.nix). A follower hashes its candidate's
+# `boot-stack` file, which every node of a site renders identically (every node's kernel,
+# initrd, bootloader, mounts and boot units, lib/boot-stack.nix). A follower hashes its candidate's
 # file the same way and looks for that name.
 #
 # Only a boot counts. The stack is read from /run/booted-system, never from
