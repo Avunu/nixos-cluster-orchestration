@@ -201,10 +201,19 @@ check(
     and '"$now" != "$sha"' in promote,
 )
 check(
-    "release.yml: the release pull request gets ci.yml, keyed on ci-gate",
-    "check_name=ci-gate" in runs(rjobs["dispatch-ci"])
-    and 'gh workflow run ci.yml -R "$REPO" --ref "$branch"' in runs(rjobs["dispatch-ci"])
-    and "workflow_dispatch" in ci[True],
+    "release.yml: the release pull request gets every workflow main requires a check of, keyed on that check",
+    "for pair in ci-gate=ci.yml lockfile=actions-lock.yml; do" in runs(rjobs["dispatch-ci"])
+    and 'check_name=$check' in runs(rjobs["dispatch-ci"])
+    and 'gh workflow run "$workflow" -R "$REPO" --ref "$branch"' in runs(rjobs["dispatch-ci"])
+    and "workflow_dispatch" in ci[True]
+    and "workflow_dispatch" in load(lib_dir / "actions-lock.yml")[True]
+    and "lockfile" in load(lib_dir / "actions-lock.yml")["jobs"],
+)
+check(
+    "ci.yml: a newer head cancels the run on a pull request or the release pull request's branch, never on main or a tag",
+    ci["concurrency"]["cancel-in-progress"]
+    == "${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release-please--') }}",
+    ci["concurrency"],
 )
 
 # The template: the boot tests at the site's lock, and a gate over everything.
@@ -244,11 +253,14 @@ check(
     and 'bash .github/flake-update.sh split "$BRANCH" "$RUN_URL"' in stext
     and "git push --force origin flake-auto-update" in script
     and not re.search(r"push[^\n]*(\bmain\b|\$BASE\b)", script + utext + stext + runs(update["jobs"]["refresh"]))
-    and "gh pr merge flake-auto-update --auto" in script
+    # One merge, by auto-merge, behind the check that main requires merge-gate; the
+    # stub-gh tests below show it is asked for the update branches and not otherwise.
+    and re.findall(r"^\s*(gh pr merge[^\n]*)", script, re.M) == ['gh pr merge "$1" --auto --squash']
+    and "auto_merge flake-auto-update" in script
     and 'local name=$1 branch="flake-update/$1"' in script
-    and 'gh pr merge "$branch" --auto' in script
+    and 'auto_merge "$branch"' in script
     # A hold is a person's decision: its pull request is never auto-merged.
-    and "gh pr merge \"flake-update-hold" not in script,
+    and "auto_merge \"flake-update-hold" not in script,
     utext + stext,
 )
 check(

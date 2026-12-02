@@ -143,9 +143,12 @@ pkgs.runCommand "ci-workflows-checks"
 
     # ── the template's flake-update.sh, against a local remote ──────────────
     # A stub nix whose `flake update <names>` moves exactly those inputs' revs to
-    # $NEW_REV, and a stub gh that records what it is asked and has no pull request or
-    # issue, unless $GH_ISSUE names an issue, $GH_OPEN_PRS the open pull requests' head
-    # branches, or $GH_HOLD_OPEN an input with an open hold pull request. The lock:
+    # $NEW_REV, or fails when $NIX_FAIL is one of them, and a stub gh that records what
+    # it is asked and has no pull request or issue, unless $GH_ISSUE names an issue,
+    # $GH_OPEN_PRS the open pull requests' head branches, or $GH_HOLD_OPEN an input with
+    # an open hold pull request. main's rules require merge-gate, unless $GH_RULES is
+    # `none` (no rules) or `forbidden` (the API refuses, as for a private repository on a
+    # plan without rulesets). The lock:
     # `cluster` following the library's `release`, `nixpkgs` following it, three project
     # inputs on branches, and `tool` pinned by rev.
     fu="$template/flake-update.sh"
@@ -157,7 +160,18 @@ pkgs.runCommand "ci-workflows-checks"
     case "$1 $2" in
       "pr view")
         [ -n "''${GH_HOLD_OPEN:-}" ] && [ "$3" = "flake-update-hold/$GH_HOLD_OPEN" ] && { echo OPEN; exit 0; }
+        for b in ''${GH_OPEN_PRS:-}; do [ "$3" = "$b" ] && { echo OPEN; exit 0; }; done
         exit 1 ;;
+      "api "*/rules/branches/main)
+        case "''${GH_RULES:-gate}" in
+          gate) echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"merge-gate"}]}}]' ;;
+          none) echo '[]' ;;
+          *) echo '{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature."}'; exit 1 ;;
+        esac
+        exit 0 ;;
+      "api "*/branches/main)
+        [ "''${GH_RULES:-gate}" = forbidden ] && exit 1
+        echo '{"name":"main","protected":false}'; exit 0 ;;
       "pr list") printf '%s\n' ''${GH_OPEN_PRS:-}; exit 0 ;;
       "issue list") [ -n "''${GH_ISSUE:-}" ] && echo "$GH_ISSUE"; exit 0 ;;
     esac
@@ -169,6 +183,9 @@ pkgs.runCommand "ci-workflows-checks"
     echo "$*" >>"$CALLS"
     [ "$1 $2" = "flake update" ] || exit 1
     shift 2
+    for i in "$@"; do
+      [ "$i" = "''${NIX_FAIL:-}" ] && { echo "error: stub: cannot fetch $i" >&2; exit 1; }
+    done
     for i in "$@"; do
       jq --arg i "$i" --arg r "$NEW_REV" '.nodes[$i].locked.rev = $r' flake.lock >flake.lock.new
       mv flake.lock.new flake.lock
@@ -219,10 +236,30 @@ pkgs.runCommand "ci-workflows-checks"
     ok "flake-update.sh update: the library, following its release branch, alone on flake-update/cluster"
 
     c_before=$(sha flake-update/cluster)
+    GH_OPEN_PRS=flake-update/cluster NEW_REV=1 fu_run update
+    [ "$rc" = 0 ] && [ "$(sha flake-update/cluster)" = "$c_before" ] \
+      && ! grep -q '^pr \(create\|merge\) .*flake-update/cluster' "$GHCALLS" \
+      || fail "update: the same library update was pushed or proposed again, which restarts its gate: rc $rc $(cat err) $(cat "$GHCALLS")"
+    ok "flake-update.sh update: an update already waiting on its branch is not pushed again"
+
+    # The same update on its branch, but its pull request not open (its creation failed
+    # after the push, or a person closed it): proposed again, not pushed again.
     NEW_REV=1 fu_run update
     [ "$rc" = 0 ] && [ "$(sha flake-update/cluster)" = "$c_before" ] \
-      || fail "update: the same library update was pushed again, which restarts its gate: rc $rc $(cat err)"
-    ok "flake-update.sh update: an update already waiting on its branch is not pushed again"
+      && grep -q '^pr create --base main --head flake-update/cluster ' "$GHCALLS" \
+      && grep -q '^pr merge flake-update/cluster --auto --squash' "$GHCALLS" \
+      || fail "update: an update on its branch with no open pull request was not proposed: rc $rc $(cat "$GHCALLS")"
+    ok "flake-update.sh update: an update waiting on its branch with no open pull request gets one"
+
+    # Where main does not require merge-gate, `gh pr merge --auto` would merge at once.
+    for rules in none forbidden; do
+      GH_RULES=$rules NEW_REV=1 fu_run update
+      [ "$rc" = 0 ] && ! grep -q '^pr merge' "$GHCALLS" \
+        && grep -q 'flake-update/cluster: merge-gate is not a required check on main' out \
+        && grep -q 'flake-auto-update: merge-gate is not a required check on main' out \
+        || fail "update: auto-merge asked where main does not require merge-gate ($rules): rc $rc $(cat "$GHCALLS")"
+    done
+    ok "flake-update.sh update: no auto-merge where main does not require merge-gate, so nothing merges untested"
 
     git -C work checkout -q -f -B main origin/main
     printf 'cluster  # stay on this release\n' >>work/.github/flake-update-hold
@@ -236,6 +273,18 @@ pkgs.runCommand "ci-workflows-checks"
     git -C work commit -qam "chore: release the library"
     git -C work push -q origin main
     ok "flake-update.sh update: the hold file holds the library too"
+
+    # One part failing does not stop the other: the library is proposed although a
+    # project input cannot be fetched, and the other way round; the run still fails.
+    NIX_FAIL=site-a NEW_REV=2 fu_run update
+    [ "$rc" != 0 ] && [ "$(rev flake-update/cluster cluster)" = 2 ] \
+      && grep -q '^pr merge flake-update/cluster --auto --squash' "$GHCALLS" \
+      || fail "update: a failing project input stopped the library, or passed: rc $rc $(cat err)"
+    NIX_FAIL=cluster NEW_REV=3 fu_run update
+    [ "$rc" != 0 ] && [ "$(rev flake-auto-update site-a)$(rev flake-auto-update cluster)" = 30 ] \
+      && grep -q '^pr merge flake-auto-update --auto --squash' "$GHCALLS" \
+      || fail "update: a failing library update stopped the project inputs, or passed: rc $rc $(cat err)"
+    ok "flake-update.sh update: a failing project batch or library update holds up neither the other nor the run's failure"
 
     # Meanwhile a person bumped the held site-c on main. The batch's branch did not move
     # it: what a branch moved is against the commit it was made from, not main now.

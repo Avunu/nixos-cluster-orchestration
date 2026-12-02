@@ -67,13 +67,46 @@ node_of() {
   jq -cS --arg n "$2" '(.nodes[.root].inputs[$n]) as $k | if $k == null then null else .nodes[$k].locked end' "$1"
 }
 
+# An open pull request from the branch. Not merely one: `gh pr view` also finds one that
+# was closed or merged, and a branch whose pull request a person closed would then never
+# get another.
+pr_open() {
+  [ "$(gh pr view "$1" --json state --jq .state 2>/dev/null)" = OPEN ]
+}
+
 open_pr() { # branch, title, body
-  gh pr view "$1" >/dev/null 2>&1 \
-    || gh pr create --base "$BASE" --head "$1" --title "$2" --body "$3"
+  pr_open "$1" || gh pr create --base "$BASE" --head "$1" --title "$2" --body "$3"
+}
+
+# Auto-merge, but only where it waits for the gate. `gh pr merge --auto` merges at once a
+# pull request that nothing required is pending on, so in a repository that does not
+# require merge-gate on main (no rules, or a plan that offers none for a private
+# repository) it would put an untested lock on main, and every node would apply it. There
+# the pull request stays open, for a person to merge once merge-gate is green
+# (README.md, "Merging safely"). The requirement is read from the branch's rules, and
+# from its classic protection as GitHub reports it to a reader.
+GATE=""
+gate_required() {
+  gh api "repos/{owner}/{repo}/rules/branches/$BASE" 2>/dev/null \
+    | jq -e 'any(.[]; .type == "required_status_checks"
+        and any(.parameters.required_status_checks[]?; .context == "merge-gate"))' >/dev/null \
+    || gh api "repos/{owner}/{repo}/branches/$BASE" 2>/dev/null \
+    | jq -e '.protection.required_status_checks.contexts // [] | index("merge-gate") != null' >/dev/null
+}
+auto_merge() { # branch
+  if [ -z "$GATE" ]; then
+    GATE=no
+    if gate_required; then GATE=yes; fi
+  fi
+  if [ "$GATE" = yes ]; then
+    gh pr merge "$1" --auto --squash
+  else
+    echo "$1: merge-gate is not a required check on $BASE, so auto-merge would not wait for it; left for a person to merge once merge-gate passes"
+  fi
 }
 
 cmd_update() {
-  local inputs=() library=0 name
+  local inputs=() library=0 name start
   local -A hold=()
   for name in $(held); do hold[$name]=1; done
   for name in $(own_inputs flake.lock); do
@@ -85,16 +118,47 @@ cmd_update() {
       inputs+=("$name")
     fi
   done
+  # The batch and the library each in a subshell of their own, so that one failing (a
+  # private input it cannot fetch, a push or a pull request refused) still lets the
+  # other be proposed; the run fails at the end if either did.
+  start=$(git rev-parse HEAD)
+  if [ "$library" = 1 ]; then
+    part library_update
+  fi
   if [ "${#inputs[@]}" -gt 0 ]; then
-    batch_update "${inputs[@]}"
+    git switch -q --detach "$start"
+    part batch_update "${inputs[@]}"
   else
     echo "no project input to update"
   fi
-  if [ "$library" = 1 ]; then
-    input_pr "$LIBRARY" \
-      "The library's \`release\` branch moved. Merged by auto-merge once merge-gate passes."
-    [ "$CURRENT" = 0 ] || echo "$LIBRARY: $BASE already has its release"
+  [ "$FAILED" = 0 ] || die "update: a part failed (above); the other was still proposed"
+}
+
+# A step under `set -e`, whose failure sets FAILED instead of ending the run. Never call
+# it from `||` or `if`: bash ignores `set -e` in everything such a call runs, the
+# subshell's own `set -e` included, so a failed push would pass. The lock is put back,
+# so the next step starts clean.
+FAILED=0
+part() {
+  local rc
+  set +e
+  (
+    set -e
+    "$@"
+  )
+  rc=$?
+  set -e
+  if [ "$rc" != 0 ]; then
+    echo "flake-update: $1 failed ($rc)" >&2
+    git checkout -q -- flake.lock 2>/dev/null || true
+    FAILED=1
   fi
+}
+
+library_update() {
+  input_pr "$LIBRARY" \
+    "The library's \`release\` branch moved. Merged once merge-gate passes on it."
+  [ "$CURRENT" = 0 ] || echo "$LIBRARY: $BASE already has its release"
 }
 
 # The project inputs, together on flake-auto-update, made from the commit checked out.
@@ -108,8 +172,8 @@ batch_update() {
   git commit -m "chore: update flake lock" -- flake.lock
   git push --force origin flake-auto-update
   open_pr flake-auto-update "chore: update flake lock" \
-    "Merged by auto-merge once merge-gate passes. Nothing merges on a red run."
-  gh pr merge flake-auto-update --auto --squash
+    "Merged once merge-gate passes. Nothing merges on a red run."
+  auto_merge flake-auto-update
 }
 
 # One input, on a branch of its own made from main: commit, push, pull request,
@@ -126,18 +190,23 @@ input_pr() { # name, body
   fi
   # The same update already waiting on its branch, made on this main: pushing it again
   # would only start its merge gate over, and the Worker starts a run for every push to
-  # any input's branch.
+  # any input's branch. It is still proposed if its pull request is not open (one whose
+  # creation failed after the push, or that a person closed without deleting the branch).
   if git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null \
     && [ "$(git rev-parse "origin/$branch~1")" = "$(git rev-parse "origin/$BASE")" ] \
     && git diff --quiet "origin/$branch" -- flake.lock; then
-    echo "$branch already proposes this update"
     git checkout -q -- flake.lock
-    return 0
+    if pr_open "$branch"; then
+      echo "$branch already proposes this update"
+      return 0
+    fi
+    echo "$branch holds this update, but no pull request is open from it: opening one"
+  else
+    git commit -m "chore: update flake input $name" -- flake.lock
+    git push --force origin "$branch"
   fi
-  git commit -m "chore: update flake input $name" -- flake.lock
-  git push --force origin "$branch"
   open_pr "$branch" "chore: update flake input $name" "$2"
-  gh pr merge "$branch" --auto --squash
+  auto_merge "$branch"
 }
 
 cmd_split() {
@@ -183,7 +252,7 @@ cmd_split() {
       # on their own gate, and the bad one comes back here alone.
       for name in "${inputs[@]}"; do
         input_pr "$name" \
-          "Split from $branch, which failed merge-gate ($url). Merged by auto-merge once merge-gate passes."
+          "Split from $branch, which failed merge-gate ($url). Merged once merge-gate passes on it."
         [ "$CURRENT" = 0 ] || echo "$name: $BASE already has it"
       done
       gh pr close "$branch" --comment "merge-gate failed ($url): split into one pull request per input (${inputs[*]})." \
@@ -214,7 +283,7 @@ cmd_refresh() {
       echo "$name: a hold is proposed; left for a person"
       continue
     fi
-    input_pr "$name" "Made again on $BASE after it moved. Merged by auto-merge once merge-gate passes."
+    input_pr "$name" "Made again on $BASE after it moved. Merged once merge-gate passes on it."
     [ "$CURRENT" = 0 ] || gh pr close "$ref" --comment "$BASE already has this update." || true
   done
 }

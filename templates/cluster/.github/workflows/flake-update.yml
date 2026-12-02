@@ -1,6 +1,8 @@
 # Updates flake.lock on a branch and asks GitHub to merge it once merge-gate.yml has
 # passed on it. It never pushes to `main`: with branch protection as merge-gate.yml
 # describes, a lock the boot tests fail on is never merged, and no node ever sees it.
+# Without that protection auto-merge would not wait (`gh pr merge --auto` merges at once
+# what nothing required is pending on), so then it asks for none and a person merges.
 #
 # Every input that follows a branch moves here: your project flakes together, on
 # flake-auto-update, and the library alone, on flake-update/cluster. The `cluster` input
@@ -15,7 +17,9 @@
 # started for would lose the others of a burst. Updating a lock takes Nix, which is why
 # the Worker asks this workflow and does not write the lock itself.
 #
-# One broken input must not hold up the others. `.github/flake-update-hold` lists inputs
+# One broken input must not hold up the others. The library and the project batch are
+# proposed independently, so a project input that cannot be fetched does not stop a
+# release, nor the other way round. `.github/flake-update-hold` lists inputs
 # this leaves alone, one per line with a comment saying why. And when merge-gate fails
 # on flake-auto-update, `split` below opens one pull request per input that moved
 # (flake-update/<input>), so

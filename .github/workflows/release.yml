@@ -5,10 +5,13 @@
 #                   vX.Y.Z (version.txt, CHANGELOG.md, release-please-config.json). `fix:`
 #                   is a patch, `feat:` a minor, and a breaking change (`!` and a BREAKING
 #                   CHANGE footer) a major.
-#   dispatch-ci     a GITHUB_TOKEN push starts no workflow, so this dispatches ci.yml on the
-#                   release pull request's branch while its head has no `ci-gate` and no
-#                   ci.yml run in flight. The release pull request then merges on the same
-#                   gate as any other.
+#   dispatch-ci     a GITHUB_TOKEN push starts no workflow, so this dispatches, on the
+#                   release pull request's branch, each workflow whose check main requires
+#                   (ci.yml for `ci-gate`, actions-lock.yml for `lockfile`) while its head
+#                   has neither that check nor a run of it in flight. The release pull
+#                   request then merges on the same checks as any other. Each push to main
+#                   rewrites that branch, and ci.yml cancels the run dispatched on its
+#                   older head, so the release pull request costs one ci.yml run at a time.
 #   promote         moves the `release` branch to the newest vX.Y.Z tag, whatever its major,
 #                   once that tag's own commit has passed `ci-gate`. Sites follow `release`,
 #                   so it carries only a commit the whole of ci.yml passed on, not merely a
@@ -77,7 +80,7 @@ jobs:
       checks: read # whether ci-gate already reported on the release pull request's head
       pull-requests: read # the open release pull request
     steps:
-      - name: Run ci.yml on the release pull request
+      - name: Run the required checks' workflows on the release pull request
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -90,15 +93,19 @@ jobs:
             exit 0
           fi
           read -r branch sha <<<"$pr"
-          gates=$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=ci-gate" -q .total_count)
-          flying=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=100" \
-            -q '[.workflow_runs[] | select(.status != "completed")] | length')
-          if [ "$gates" = 0 ] && [ "$flying" = 0 ]; then
-            echo "dispatching ci.yml on $branch ($sha)"
-            gh workflow run ci.yml -R "$REPO" --ref "$branch"
-          else
-            echo "ci.yml already ran or is running on $sha"
-          fi
+          # Each check main's ruleset requires, and the workflow that reports it.
+          for pair in ci-gate=ci.yml lockfile=actions-lock.yml; do
+            check=${pair%%=*} workflow=${pair#*=}
+            reported=$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=$check" -q .total_count)
+            flying=$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$sha&per_page=100" \
+              -q '[.workflow_runs[] | select(.status != "completed")] | length')
+            if [ "$reported" = 0 ] && [ "$flying" = 0 ]; then
+              echo "dispatching $workflow on $branch ($sha) for $check"
+              gh workflow run "$workflow" -R "$REPO" --ref "$branch"
+            else
+              echo "$workflow already ran or is running on $sha ($check)"
+            fi
+          done
 
   promote:
     needs: release-please
