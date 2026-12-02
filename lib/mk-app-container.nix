@@ -620,8 +620,11 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     # again, and with it the mount). So a switch must not stop or restart the mount
     # either, or the deploy bounces the app: the mount is restartIfChanged = false,
     # and a change to it takes effect at the app's next start
-    # (modules/storage-juicefs.nix). The same holds for every unit this one requires
-    # or is bound to, and checks.security-policy holds every one of them to it.
+    # (modules/storage-juicefs.nix). The same holds for every service whose stop
+    # reaches this unit (one it requires or is bound to, or is part of), and
+    # checks.security-policy holds every one of them to it. The file systems it
+    # requires (RequiresMountsFor) are not services and not covered there: a switch
+    # leaves them mounted unless their device or type changes.
     after = optionals usesJfs [ jfsUnit ];
     bindsTo = optionals usesJfs [ jfsUnit ];
     serviceConfig = {

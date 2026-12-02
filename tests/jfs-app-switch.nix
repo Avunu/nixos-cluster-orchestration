@@ -15,14 +15,23 @@
 # restartIfChanged) read from the fixture's node1: what the switch does to the
 # container follows from those and from the mount and format units, which are
 # production's. The specialisation `changed` is the next deploy: the mount and format
-# scripts edited, so both units change.
+# scripts edited, so both units change, and the app's S3 pair rotated, which is what
+# re-running the format on a switch is for.
 #
 # Subtests (controls, for the mutants):
 #
 #   switch-keeps-app        the switch leaves the container and its mount running,
 #                           the same invocations, still mounted
-#   format-reruns-on-switch ...and runs the volume's format again, as it must for a
-#                           new S3 pair to reach the volume's settings
+#   format-reruns-on-switch ...and runs the volume's format again
+#   rotation-reaches-running-mount
+#                           ...which puts the new S3 pair into the volume's settings,
+#                           where the running mount picks it up: it still writes once
+#                           the old pair is revoked. Before, the bounce was what
+#                           brought a new pair to an app's mount.
+#   no-restore-under-live-mount
+#                           a format run again under the live mount, finding the
+#                           volume's metadata gone, refuses and leaves JuiceFS's tables
+#                           as they are, instead of dropping them under the client
 #   change-at-next-start    the app stopped and started, as Nomad does: the changed
 #                           mount script is the one that runs
 #   failed-format-blocks-mount
@@ -33,6 +42,8 @@
 #   jfs-app-mount-restarts    the mount restartIfChanged again   -> switch-keeps-app
 #   jfs-app-format-required   the mount requires its format       -> switch-keeps-app
 #   jfs-app-format-no-rerun   the format restartIfChanged = false -> format-reruns-on-switch
+#   jfs-app-rotation-dropped  the format never puts a new pair in -> rotation-reaches-running-mount
+#   jfs-app-restore-under-mount  no look at the mount first        -> no-restore-under-live-mount
 #   jfs-app-format-unchecked  no check that the format succeeded  -> failed-format-blocks-mount
 #
 # Run: nix build .#checks.x86_64-linux.jfs-app-switch -L   (needs KVM; about 2 GB RAM)
@@ -46,6 +57,9 @@
   fixtureNode,
   mutant ? "",
   extraModule ? { },
+  # An edit to the app volume's format script, in the system and in the deploy alike:
+  # how a mutant removes one of its steps.
+  formatEdit ? (text: text),
 }:
 let
   s3Port = 8333;
@@ -77,9 +91,18 @@ let
   s3ak = harness.fixtureFor "ovh-s3" "access-key";
   s3sk = harness.fixtureFor "ovh-s3" "secret-key";
 
+  # A mutant's edit, to this volume's format script only (the cluster volume's has the
+  # same name, and is not under test).
+  edit =
+    name: text:
+    if name == "juicefs-format" && lib.hasInfix "-U ${v.db} " text then formatEdit text else text;
   # What the next deploy changes: a line at the top of both scripts, which also says
   # which script ran.
-  changed = name: text: "echo 'jfs-app-switch: changed ${name}' >&2\n" + text;
+  changed = name: text: "echo 'jfs-app-switch: changed ${name}' >&2\n" + edit name text;
+  # ...and the app's S3 pair, rotated: the issuer has given a new one, and the old one
+  # still works until the test revokes it.
+  rotatedAk = "ci-rotated-app";
+  rotatedSk = "0123456789abcdef0123456789abcdef01234567";
 in
 pkgs.testers.runNixOSTest {
   name = "jfs-app-switch";
@@ -154,10 +177,18 @@ pkgs.testers.runNixOSTest {
           wantedBy = [ "multi-user.target" ];
           before = [ formatUnit ];
           serviceConfig.Restart = "on-failure";
+          # The fixture's pair, or the pairs in /run/s3-auth, one a line: how the rotation
+          # issues a new key and then revokes the old one (as tests/jfs-encrypted.nix).
           script = ''
             mkdir -p /srv/s3/${v.bucket}
+            keys=()
+            if [ -s /run/s3-auth ]; then
+              while read -r k; do keys+=(--auth-key "$k"); done < /run/s3-auth
+            else
+              keys=(--auth-key ${s3ak},${s3sk})
+            fi
             exec ${pkgs.rclone}/bin/rclone serve s3 --addr 127.0.0.1:${toString s3Port} \
-              --auth-key ${s3ak},${s3sk} /srv/s3
+              "''${keys[@]}" /srv/s3
           '';
         };
 
@@ -206,15 +237,33 @@ pkgs.testers.runNixOSTest {
           };
         };
 
+        cluster.juicefs.scriptEdit = lib.mkDefault edit;
+
         specialisation.changed.configuration = {
           cluster.juicefs.scriptEdit = changed;
+          # The rotated pair, where the secrets land, after the fixtures are written.
+          system.activationScripts.rotatedAppS3 = lib.stringAfter [ "fixtureSecrets" ] ''
+            printf %s ${rotatedAk} > ${jfs.volumeCredPath vars v "s3ak"}
+            printf %s ${rotatedSk} > ${jfs.volumeCredPath vars v "s3sk"}
+          '';
+          # As a rotation changes it in production: the ciphertext's hash.
+          systemd.services."juicefs-format${v.suffix}".restartTriggers = [ "rotated" ];
         };
 
-        environment.systemPackages = [ pkgs.util-linux ];
+        environment.systemPackages = [
+          pkgs.util-linux
+          # The app's metadata database, as its owner sees it.
+          (pkgs.writeShellScriptBin "appdb" ''
+            exec ${pkgs.util-linux}/bin/runuser -u postgres -- ${config.services.postgresql.package}/bin/psql \
+              -X -q -t -A -v ON_ERROR_STOP=1 -d ${v.db} -c "$1"
+          '')
+        ];
       };
     };
 
   testScript = ''
+    import time
+
     MUTANT = "${mutant}"
     ${builtins.readFile ./lib/control.py}
 
@@ -222,6 +271,8 @@ pkgs.testers.runNixOSTest {
     MOUNT = "${mountUnit}"
     FORMAT = "${formatUnit}"
     MNT = "${v.mountPoint}"
+    OLD_PAIR = "${s3ak},${s3sk}"
+    NEW_PAIR = "${rotatedAk},${rotatedSk}"
 
     def prop(unit, p):
         return node1.succeed(f"systemctl show -p {p} --value {unit}").strip()
@@ -234,6 +285,13 @@ pkgs.testers.runNixOSTest {
 
     def journal(unit, ts):
         return node1.succeed(f"journalctl -u {unit} --since @{ts} --no-pager -o cat")
+
+    def s3_auth(*pairs):
+        node1.succeed("printf '%s\\n' " + " ".join(f"'{p}'" for p in pairs) + " > /run/s3-auth && systemctl restart s3.service")
+        node1.wait_for_open_port(${toString s3Port})
+
+    def jfs_tables():
+        return node1.succeed("appdb \"SELECT count(*) FROM information_schema.tables WHERE table_name LIKE 'jfs\\_%'\"").strip()
 
     def main():
         node1.wait_for_unit("multi-user.target")
@@ -248,6 +306,8 @@ pkgs.testers.runNixOSTest {
             assert all(s == "active" for s, _ in before.values()), before
 
         with subtest("a switch that changes the mount and the format leaves the app running"):
+            # The issuer has made the new pair; the old one still works.
+            s3_auth(OLD_PAIR, NEW_PAIR)
             ts = since()
             rc, out = node1.execute("/run/current-system/specialisation/changed/bin/switch-to-configuration test 2>&1")
             print(out)
@@ -267,6 +327,49 @@ pkgs.testers.runNixOSTest {
                 and "jfs-app-switch: changed juicefs-format" in journal(FORMAT, ts),
                 detail,
             )
+
+        with subtest("the switch brings the new S3 pair to the running mount"):
+            reloaded = False
+            for _ in range(90):
+                if "${rotatedAk}" in journal(MOUNT, ts):
+                    reloaded = True
+                    break
+                time.sleep(2)
+            applied = "vars not yet applied" in journal(FORMAT, ts)
+            # The old pair revoked at the issuer.
+            s3_auth(NEW_PAIR)
+            wrote = node1.execute(f"timeout 120 dd if=/dev/urandom of={MNT}/rotated bs=1M count=2 conv=fsync status=none")[0]
+            node1.execute(f"rm -f {MNT}/rotated")
+            still = state()
+            detail = f"format applied the new pair {applied}, the mount reloaded it {reloaded}, write with the old pair revoked rc {wrote}, {still}"
+            print(detail)
+            control(
+                "rotation-reaches-running-mount",
+                applied and reloaded and wrote == 0 and still[CONTAINER] == before[CONTAINER] and still[MOUNT] == before[MOUNT],
+                detail,
+            )
+
+        with subtest("a format run again under the live mount never restores or formats"):
+            # The volume's metadata gone while its client runs (every copy of the database
+            # lost), and a switch running the format again: the format row moved aside, so
+            # the engine says "not formatted" and the tables are still JuiceFS's own.
+            node1.succeed("appdb \"UPDATE jfs_setting SET name = 'format-aside' WHERE name = 'format'\"")
+            tables_before = jfs_tables()
+            ts = since()
+            node1.execute(f"systemctl restart {FORMAT}")
+            rc = prop(FORMAT, "ExecMainStatus")
+            log = journal(FORMAT, ts)
+            tables_after = jfs_tables()
+            mount_state = prop(MOUNT, "ActiveState")
+            detail = f"format rc {rc}, tables {tables_before} -> {tables_after}, mount {mount_state}; log tail {log[-300:]!r}"
+            print(detail)
+            control(
+                "no-restore-under-live-mount",
+                rc == "5" and "refusing to restore or format" in log and tables_after == tables_before and mount_state == "active",
+                detail,
+            )
+            node1.succeed("appdb \"UPDATE jfs_setting SET name = 'format' WHERE name = 'format-aside'\"")
+            node1.succeed(f"systemctl reset-failed {FORMAT}; systemctl restart {FORMAT}")
 
         with subtest("the changed mount takes effect at the app's next start"):
             node1.succeed(f"systemctl stop {CONTAINER}")

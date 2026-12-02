@@ -348,7 +348,9 @@ in
             # volume's settings, where the running mount picks it up. A stop of a
             # required unit is passed on to this one, and from it to the container. A
             # format that failed must still keep the mount from starting, as Requires
-            # did: ExecStartPre looks, once the format's own start is over.
+            # did: ExecStartPre looks, once the format's own start is over. And a format
+            # that runs again under this mount never restores or formats the volume (it
+            # refuses, and the app's next start does it: modules/storage-juicefs-format.nix).
             wants = [
               "network-online.target"
               "juicefs-format${v.suffix}.service"

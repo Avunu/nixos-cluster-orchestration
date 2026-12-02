@@ -1713,6 +1713,38 @@
                 };
               }
             );
+            # A format that re-runs but never puts the new pair into the settings: the
+            # running mount keeps the old one, and fails once it is revoked.
+            jfs-app-rotation-dropped = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "rotation-reaches-running-mount";
+                formatEdit =
+                  text:
+                  let
+                    needle = ''put_s3_back "$why"'';
+                  in
+                  assert lib.assertMsg (lib.hasInfix needle text)
+                    "jfs-app-rotation-dropped: ${needle} not in the format script";
+                  lib.replaceStrings [ needle ] [ ":" ] text;
+              }
+            );
+            # A format that does not look for a live mount before it replaces the volume's
+            # metadata: it drops JuiceFS's tables under the running client.
+            jfs-app-restore-under-mount = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "no-restore-under-live-mount";
+                formatEdit =
+                  text:
+                  let
+                    needle = "is-active --quiet juicefs-mount-demo-erp.service";
+                  in
+                  assert lib.assertMsg (lib.hasInfix needle text)
+                    "jfs-app-restore-under-mount: ${needle} not in the format script";
+                  lib.replaceStrings [ needle ] [ "is-active --quiet no-such-unit.service" ] text;
+              }
+            );
             # Wanting the format without looking whether it succeeded: a refused volume
             # is mounted anyway.
             jfs-app-format-unchecked = detach (

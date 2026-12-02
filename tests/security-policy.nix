@@ -647,33 +647,61 @@ let
         # unit) took the app down behind Nomad's back all the same: the app's JuiceFS
         # mount, until it was restartIfChanged = false too. So every service a
         # container@ reaches that way, on every fixture node, must be restartIfChanged =
-        # false. Read from unitConfig, where NixOS puts the typed options as well.
-        # Services only: a .mount that RequiresMountsFor names is a mount, which a
-        # switch leaves alone unless the file system itself changes.
+        # false.
+        #
+        # The edges followed, from a unit U to a service S whose stop reaches U: U's
+        # Requires, BindsTo, Requisite, PartOf and StopPropagatedFrom (read from
+        # unitConfig, where NixOS puts the typed options as well), and from the other
+        # side S's requiredBy (a .requires/ link to U) and PropagatesStopTo. An instance
+        # with no unit of its own is judged by its template's, as switch-to-configuration
+        # judges it. Services only: a .mount that RequiresMountsFor names (/state,
+        # /var/lib/nixos-containers, the JuiceFS cache) is not followed. A switch remounts
+        # a changed file system in place, but one whose device or type changed is
+        # restarted and one no longer declared is stopped, and either would reach the
+        # container too. That is a change to the node's disks, not a deploy, and this
+        # check does not cover it.
         (
           let
-            propagating = [
+            forward = [
               "Requires"
               "BindsTo"
               "Requisite"
               "PartOf"
+              "StopPropagatedFrom"
             ];
             rows = lib.concatMap (
               name:
               let
                 services = (fixtureNode name).config.systemd.services;
                 unitsIn = v: if builtins.isList v then v else lib.splitString " " (toString v);
+                isService = lib.hasSuffix ".service";
+                serviceOf =
+                  unit:
+                  let
+                    base = lib.removeSuffix ".service" unit;
+                    template = lib.head (lib.splitString "@" base) + "@";
+                  in
+                  services.${base} or (if lib.hasInfix "@" base then services.${template} or null else null);
+                # S -> the units S's stop reaches from S's own side.
+                reverse = lib.zipAttrs (
+                  lib.concatLists (
+                    lib.mapAttrsToList (
+                      n: s:
+                      map (u: { ${u} = "${n}.service"; }) (
+                        (s.requiredBy or [ ]) ++ unitsIn (s.unitConfig.PropagatesStopTo or [ ])
+                      )
+                    ) services
+                  )
+                );
                 deps =
                   unit:
                   let
-                    s = services.${lib.removeSuffix ".service" unit} or null;
+                    s = serviceOf unit;
                   in
-                  if s == null then
-                    [ ]
-                  else
-                    lib.filter (u: lib.hasSuffix ".service" u) (
-                      lib.concatMap (k: unitsIn (s.unitConfig.${k} or [ ])) propagating
-                    );
+                  lib.filter isService (
+                    lib.optionals (s != null) (lib.concatMap (k: unitsIn (s.unitConfig.${k} or [ ])) forward)
+                    ++ reverse.${unit} or [ ]
+                  );
                 closure =
                   seen: todo:
                   if todo == [ ] then
@@ -697,7 +725,13 @@ let
                   container = c;
                   inherit reached;
                   restarted = lib.filter (
-                    u: (services.${lib.removeSuffix ".service" u} or { restartIfChanged = true; }).restartIfChanged
+                    u:
+                    (
+                      let
+                        s = serviceOf u;
+                      in
+                      if s == null then { restartIfChanged = true; } else s
+                    ).restartIfChanged
                   ) reached;
                 }
               ) containers
@@ -705,7 +739,7 @@ let
           in
           [
             {
-              name = "a switch stops nothing a running container requires or is bound to";
+              name = "a switch stops no service a running container requires or is bound to";
               ok =
                 lib.all (r: r.restarted == [ ]) rows
                 # Not vacuous: the fixture's apps on JuiceFS are bound to their mounts.
