@@ -734,6 +734,24 @@ def without_drive(letter):
     return restore
 
 
+# What OVH's ASRock Rack boards hand Linux (their Final Events table does not parse): a log
+# that names no authority and replays to nothing the TPM holds. Here, the log's header alone,
+# over the real one; restore_event_log() takes it away.
+EVENT_LOG = "/sys/kernel/security/tpm0/binary_bios_measurements"
+
+
+def truncate_event_log(machine=None):
+    machine = machine or target
+    machine.succeed(
+        f"n=$((32 + $(od -An -tu4 -j28 -N4 {EVENT_LOG} | tr -d ' '))); head -c $n {EVENT_LOG} > /run/ci-truncated-log",
+        f"mount --bind /run/ci-truncated-log {EVENT_LOG}",
+    )
+
+
+def restore_event_log(machine=None):
+    (machine or target).succeed(f"umount {EVENT_LOG}")
+
+
 # ── the TPM binding ───────────────────────────────────────────────────────
 
 

@@ -405,12 +405,18 @@ def main():
     # repository. Each leg's own slot authorises the new one. One TPM slot on each leg
     # afterwards, sealed to PCR 7: the install's is gone. The TPM opens both here, under the
     # PCR 7 it sealed to, and the recovery key's slot is untouched.
+    # On a log that names no authority (OVH's boards): db, which holds this node's cert and
+    # the option ROMs' hashes and nothing else, is the proof instead.
+    truncate_event_log()
     rc, out = bind(passphrase="")
+    restore_event_log()
     tokens, sealed = tpm_tokens(), sealed_tokens()
     rc_tpm, answer = tpm_answer()
     control(
         "bind",
         rc == 0
+        and "Checking db instead" in out
+        and "Bound (proof: db)" in out
         and set(tokens.values()) == {1}
         and set(sealed.values()) == {1}
         and rc_tpm == 0
@@ -428,6 +434,16 @@ def main():
         "bind-twice-refused",
         rc != 0 and "already bound" in out and rc_none != 0 and "already bound" in out_none and set(tokens.values()) == {1},
         f"rc={rc} rc(no key)={rc_none} tokens={tokens}\n{out}\n{out_none}",
+    )
+    # The whole log, which names this node's cert, is the proof wherever there is one.
+    rc, out = bind("--replace", passphrase="")
+    tokens, sealed = tpm_tokens(), sealed_tokens()
+    proof = audit_value(audit_all(), 'cluster_boot_seal_proof{proof="event-log"}')
+    control(
+        "bind-on-the-event-log",
+        rc == 0 and "Bound (proof: event-log)" in out and set(sealed.values()) == {1}
+        and set(tokens.values()) == {1} and proof == "1",
+        f"rc={rc} tokens={tokens} sealed={sealed} metric={proof}\n{out}",
     )
     # ── a new generation, as a deploy installs one ─────────────────────────
     newgen = target.succeed(f"readlink -f {TOPLEVEL}/specialisation/newgen").strip()
