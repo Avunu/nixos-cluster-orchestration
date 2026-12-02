@@ -500,6 +500,14 @@ pkgs.testers.runNixOSTest {
             node2.wait_until_fails("systemctl is-active --quiet container@pinned.service", timeout=120)
             for first in (False, True):
                 if first:
+                    # As after a deploy that changed the app: the stopped job in the
+                    # cluster is not the generation's jobspec (here, a Meta key the
+                    # jobspec lacks), and the generation has not been applied.
+                    job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
+                    job["Meta"] = {**(job.get("Meta") or {}), "drift": "1"}
+                    code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/jobs?namespace={NS}", method="POST",
+                                          data=json.dumps({"Job": job}))
+                    assert code == 200, (code, body)
                     node3.succeed("rm /var/lib/nomad-bootstrap/registered")
                 mark = journal_mark(node3)
                 node3.succeed("systemctl restart nomad-bootstrap.service")
@@ -507,14 +515,27 @@ pkgs.testers.runNixOSTest {
                 job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
                 running = [a for a in nomad_api(node1, NODE1, f"/v1/job/app-pinned/allocations?namespace={NS}")
                            if a["DesiredStatus"] == "run"]
-                detail = f"first={first} Stop={job['Stop']} Status={job['Status']} running={len(running)}: {said}"
+                detail = (f"first={first} Stop={job['Stop']} Status={job['Status']} running={len(running)}"
+                          f" Meta={job.get('Meta')}: {said}")
                 print(f"registrar-keeps-stopped: {detail}")
                 assert job["Stop"] is True and not running and "app-pinned is dead" not in said, detail
                 if first:
-                    # Every other job is registered as at any first time; this one, stopped.
+                    # Every other job is registered as at any first time; this one, stopped,
+                    # and with the generation's jobspec in place of the drifted one.
                     assert "app-pinned is stopped: registering its jobspec, stopped" in said \
-                        and "-nomad-jobs/" in said, detail
+                        and "-nomad-jobs/" in said and "drift" not in (job.get("Meta") or {}), detail
             node2.fail("systemctl is-active --quiet container@pinned.service")
+            # `nomad job start` is how the operator lets it go again, and what it starts is
+            # the generation's jobspec.
+            nomad(node1, NODE1, f"job start -detach -namespace={NS} app-pinned")
+            retry(pinned_on_node2, timeout_seconds=300)
+            node2.wait_for_unit("container@pinned.service", timeout=300)
+            job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
+            assert job["Stop"] is False and "drift" not in (job.get("Meta") or {}), job.get("Meta")
+            # And that stop is kept for as long as it lasts: Nomad's default would collect
+            # a stopped job after 4h, and nomad-bootstrap would then register it running.
+            gc = nomad_api(node1, NODE1, "/v1/agent/self")["config"]["Server"]["JobGCThreshold"]
+            assert gc == "8760h", gc
 
             # What the cluster lost, it registers again, with node1 having no part in it.
             code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-pinned?namespace={NS}&purge=true", method="DELETE")

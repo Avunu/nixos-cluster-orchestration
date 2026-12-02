@@ -402,12 +402,14 @@ def fence(app: str, st: dict[str, dict | None]) -> dict[str, dict | None]:
     return poll()
 
 
-def stop_elsewhere(app: str, st: dict[str, dict | None]) -> None:
+def stop_elsewhere(app: str, st: dict[str, dict | None], stop: bool = True) -> None:
     for peer, s in st.items():
         if not (s or {}).get("apps", {}).get(app, {}).get("running"):
             continue
         if s["apps"][app].get("restoring"):
             raise Refused(f"{app}'s state is being restored on {peer} (cluster-state-restore)")
+        if not stop:
+            raise Refused(f"{app} is running on {peer}; stop it first (nomad job stop app-{app})")
         log(f"{app}: running on {peer}; Nomad placed it here, so stopping it there")
         st[peer] = ask(peer, {"do": "release", "app": app}, timeout=APPS[app]["fence"] + 60)
         if st[peer] is None or st[peer]["apps"][app]["running"]:
@@ -441,15 +443,16 @@ def acquire(app: str) -> None:
         take(app)
 
 
-def take(app: str) -> None:
-    """acquire's work, under the app's lock."""
+def take(app: str, stop: bool = True) -> None:
+    """acquire's work, under the app's lock. With `stop` false, the app running on a peer
+    is a refusal rather than something to stop there."""
     d = ds(app)
     if unfinished_adoption(app):
         adopt(app)
     st = poll()
-    stop_elsewhere(app, st)
+    stop_elsewhere(app, st, stop)
     st = fence(app, st)
-    stop_elsewhere(app, st)
+    stop_elsewhere(app, st, stop)
     src = source(app, st)
     if src:
         log(f"{app}: taking its state from {src[0]}, up to {src[1][-1][0]}")
@@ -515,9 +518,23 @@ def restore(app: str, argv: list[str]) -> int:
     with locked(app):
         if running(app):
             raise Refused(f"{app} is running on this node; stop it first (nomad job stop app-{app})")
-        # Its own marker, from a restore that died, is not a reason to refuse this one.
-        take(app)
         d = ds(app)
+        # Marked before take as well as after: from the moment take has asked the peers
+        # until the marker is set, a peer's acquire would find the app stopped everywhere
+        # and start it from its own copy. With the marker set, this node tells it the app
+        # is running here, and it refuses. Its own marker, from a restore that died, is
+        # not a reason to refuse this one; it is kept if this one is refused.
+        before_take = restorer(app)
+        if exists(d):
+            zfs("set", f"{RESTORING}={ME}", d)
+        try:
+            # The app running on a peer is the operator's to stop (README: the job
+            # stopped first), not this restore's.
+            take(app, stop=False)
+        except BaseException:
+            if exists(d) and not before_take:
+                zfs("inherit", RESTORING, d)
+            raise
         zfs("set", f"{RESTORING}={ME}", d)
         before = f"pre-restore-state-{time.strftime('%Y%m%d-%H%M%S')}"
         zfs("snapshot", f"{d}@{before}")
@@ -676,6 +693,8 @@ def show() -> None:
                 print(f"  {node:<12} nothing")
                 continue
             role = "running" if a["running"] else {REPLICA: "replica", RELEASED: "stopped here"}.get(a["holder"], "held, not running")
+            if a.get("restoring"):
+                role = f"restoring ({a['restoring']})"
             if a["legacy"]:
                 role = "a directory, from before datasets"
             age = f"newest snapshot {int(now - a['snaps'][-1][2])}s ago" if a["snaps"] else "no snapshot"

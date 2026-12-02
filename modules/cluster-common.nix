@@ -273,6 +273,14 @@ in
         # only; on one that exists, `nomad operator scheduler set-config
         # -scheduler-algorithm=spread` (README, "Upgrading a running cluster").
         default_scheduler_config.scheduler_algorithm = "spread";
+        # A job stopped with `nomad job stop` is how an operator holds an app down (a
+        # state restore, README "Backups and restore"), and nomad-bootstrap leaves a
+        # stopped job stopped. Nomad garbage-collects a stopped job once it is older
+        # than this, 4h by default; after that the job is gone, nomad-bootstrap finds it
+        # absent and registers it running at the next server restart or deploy, and
+        # `nomad job start` has nothing to start. A year keeps the operator's stop for
+        # as long as anyone holds an app down. Purged jobs (`-purge`) go at once.
+        job_gc_threshold = "8760h";
         # Without a join list the voters never find each other: each waits
         # for bootstrap_expect peers forever ("No cluster leader"). Invisible
         # with one voter, which bootstraps alone; tests/cluster.nix boots

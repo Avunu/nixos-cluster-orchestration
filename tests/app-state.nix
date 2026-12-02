@@ -338,6 +338,12 @@ pkgs.testers.runNixOSTest {
         write(b, "after-the-backup")
         out = a.fail("cluster-state-restore demo --yes 2>&1")
         assert "running on b" in out, out
+        # And by the restore itself, for a start on b after that check: refused, not
+        # stopped there, and a's dataset left unmarked.
+        out = a.fail("cluster-state restore demo -- true 2>&1")
+        assert "running on b; stop it first" in out, out
+        b.succeed("systemctl is-active --quiet container@demo.service")
+        assert prop(a, "cluster:restoring") == "-", prop(a, "cluster:restoring")
         b.succeed("systemctl stop container@demo.service")
         out = a.succeed("cluster-state-restore demo 2>&1")
         assert "nothing done" in out, out
@@ -376,6 +382,8 @@ pkgs.testers.runNixOSTest {
         c.fail("systemctl start container@demo.service")
         c.succeed(f"{said} 'being restored on a'")
         assert prop(a, "cluster:restoring") == "a", prop(a, "cluster:restoring")
+        status = c.succeed("cluster-state status")
+        assert "restoring (a)" in status, status
         a.succeed(f"kill -KILL {pid}")
         restore_finished()
         assert a.succeed("cat /tmp/restore.rc").strip() != "0", a.succeed("cat /tmp/restore.log")
