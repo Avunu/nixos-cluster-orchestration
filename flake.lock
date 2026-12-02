@@ -2281,13 +2281,13 @@
         "lastModified": 1795571899,
         "narHash": "sha256-kmreSlwJmRRifPuEjSSh8rtCUNmHKjClG6BspeUWPCU=",
         "owner": "Avunu",
-        "repo": "wordpress",
+        "repo": "wordpress-nix",
         "rev": "a7e97e57fe6c1b4693bcecc4ec68deef36911b36",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
-        "repo": "wordpress",
+        "repo": "wordpress-nix",
         "type": "github"
       }
     }
