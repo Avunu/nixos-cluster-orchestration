@@ -775,6 +775,42 @@ The switch is safe for the running voter: Nomad ignores `bootstrap_expect` once 
 
 **Before reinstalling a server that died, remove it from raft and wait.** Autopilot removes a failed server by itself a moment after serf marks it failed; a reinstall seconds later can be pulled back into the old cluster under its old identity. And never reinstall a node from a topology commit in which it is the only voter while the others still run: it would bootstrap a cluster of its own.
 
+**A reinstalled etcd member rejoins by `member remove` and `member add`.** Every member starts with `initial-cluster-state` `new` and the member list from the tags, peering on the mesh (`modules/storage-etcd.nix`), and a member's ID is derived from its name, its peer URL and the cluster token. A reinstalled node, same name and same address, comes up with an empty data directory as the member it was, and the survivors refuse it (`member … has already been bootstrapped`): its `etcd` fails and restarts, and `patroni` there waits on it. Until it is back, two of three members are a quorum with nothing to spare: one more down and there is no primary for the JuiceFS metadata database. So rejoin it before any other planned work.
+
+The library has no option for `existing`; the state is fixed at `new` so that a cluster is only ever made from the tags. etcd reads it only when the data directory is empty, so the first start of the reinstalled member takes it from a runtime drop-in, and the flake doesn't change. The data stays.
+
+1. On a surviving member, replace the old member (`etcdctl` talks to `127.0.0.1:2379` there). Removing it first leaves two of two; adding it back makes three, of which the two survivors are a quorum. Give `member add` the node's name and the peer URL `member list` showed for the old member; it then prints a member list identical to the one from the tags.
+
+   ```sh
+   etcdctl member list
+   etcdctl member remove <old member id>
+   etcdctl member add <node> --peer-urls=<the old member's peer URL>
+   ```
+
+2. On the reinstalled node, start etcd once as a member joining an existing cluster, then remove the drop-in (it is in `/run`, so a reboot would too) and start Patroni:
+
+   ```sh
+   systemctl stop patroni etcd
+   rm -rf /var/lib/etcd/member
+   mkdir -p /run/systemd/system/etcd.service.d
+   printf '[Service]\nEnvironment=ETCD_INITIAL_CLUSTER_STATE=existing\n' \
+     > /run/systemd/system/etcd.service.d/existing.conf
+   systemctl daemon-reload && systemctl start etcd
+   etcdctl endpoint health --cluster      # three healthy endpoints
+   rm /run/systemd/system/etcd.service.d/existing.conf && systemctl daemon-reload
+   systemctl start patroni
+   ```
+
+   `patronictl list` then shows the node's member streaming from the primary (a member with no data copies it first).
+
+**Starting etcd afresh instead**, only when its keyspace holds nothing but Patroni's: `etcdctl get --prefix --keys-only ""` on a survivor lists only keys under `/patroni/jfs-meta/`. Those are rewritten: the members and the leader lock by the running members, the `initialize` key by a member that has data, and the settings by `juicefs-pg-setup`. It is also the way out when the survivors have no quorum to run `member remove` with. Every `/mnt/jfs` stalls from the first step to the last. Note which member is the primary (`patronictl list`), then on every node tagged `etcd` that is up:
+
+1. `systemctl stop patroni etcd`, then `mv /var/lib/etcd/member /var/lib/etcd/member.old` where there is one.
+2. `systemctl start etcd` on all of them. Each starts `new` with the member list from the tags, and they form one new cluster as soon as a majority of the tagged members are up; a member started alone waits for the others.
+3. `systemctl start patroni` on the node that was the primary first, then on the others; then `systemctl restart juicefs-pg-setup` on any one node, which writes Patroni's settings back.
+
+Delete `member.old` once `patronictl list` shows every member. A member down during all of this keeps its old data directory, and the new cluster refuses it as it would a reinstalled one: when it is back, rejoin it by the first procedure.
+
 ## Kinds
 
 An app is one file in `appsDir`, named after the app. It is a function of `{ inputs, lib, pkgs, name }`, or JSON for what tooling writes. A `.nix` and a `.json` of the same name merge. The file holds only what differs:
