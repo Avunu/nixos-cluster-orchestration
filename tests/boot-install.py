@@ -353,12 +353,19 @@ def main():
     # ── S4: enroll ─────────────────────────────────────────────────────────
     # The node's own tool, as `avc boot enroll` runs it: option ROMs by hash, no Microsoft
     # keys. The other boot tests enroll Microsoft's as well (enroll_keys), the opt-in.
+    # QEMU's NIC carries an iPXE option ROM, so this is the --tpm-eventlog path; the count
+    # the tool reports is the log's (a board with none, OVH's, takes the own-keys-only one).
+    roms = int(target.succeed(
+        "tpm2_eventlog /sys/kernel/security/tpm0/binary_bios_measurements"
+        " | awk '/^  PCRIndex:/ {p=$2} /^  EventType:/ && p==\"2\" && $2==\"EV_EFI_BOOT_SERVICES_DRIVER\" {n++} END {print n+0}'"
+    ).strip())
     rc, out = seal_tool("enroll")
     microsoft = int(target.succeed(f"grep -ac 'Microsoft Corporation' {DB} || true").strip())
     control(
         "enroll-from-os",
-        rc == 0 and efi_flag("SetupMode") == "0" and microsoft == 0,
-        f"rc={rc} Microsoft entries in db: {microsoft}\n{out}",
+        rc == 0 and efi_flag("SetupMode") == "0" and microsoft == 0
+        and roms > 0 and f"This boot measured {roms} option ROM(s)" in out,
+        f"rc={rc} Microsoft entries in db: {microsoft} option ROMs in the log: {roms}\n{out}",
     )
     power_off()
 
