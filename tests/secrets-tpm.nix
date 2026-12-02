@@ -182,7 +182,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
-    import os, shutil
+    import os, re, shutil
 
     MUTANT = "${mutant}"
     ${builtins.readFile ./lib/control.py}
@@ -319,10 +319,13 @@ pkgs.testers.runNixOSTest {
             nomad_started = state(other, "nomad.service", "ExecMainStartTimestampMonotonic")
             held = other.execute("journalctl -b --no-pager | grep -i 'Dependency failed for' | grep -qi nomad")[0] == 0
             running = other.execute("systemctl is-system-running")[1].strip()
-            detail = (f"cluster-secrets is {gate} and named {said.count('is missing')} paths; nomad is {nomad_state},"
+            # The paths it named, not its lines: a failed oneshot runs again when a unit that
+            # requires it is started later, and on a slow host one may be, naming them twice.
+            named = sorted(set(re.findall(r"cluster-secrets: (\S+) is missing", said)))
+            detail = (f"cluster-secrets is {gate} and named {named} ({said.count('is missing')} lines); nomad is {nomad_state},"
                       f" started at {nomad_started}, held by the gate={held}; the boot finished and the system is {running}; sshd is up")
             control("gate-fails-closed",
-                    gate == "failed" and said.count("is missing") == 2 and nomad_state == "inactive"
+                    gate == "failed" and named == sorted([CANARY, WG_KEY]) and nomad_state == "inactive"
                     and nomad_started == "0" and held and running == "degraded", detail)
 
             missing, expected = metric(other, "cluster_secrets_missing"), metric(other, "cluster_secrets_expected")

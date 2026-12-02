@@ -1,6 +1,8 @@
 # The gate's 30 seconds for an absent device, nixpkgs' 60-second import loop, 30 seconds
-# for the dead disk's swap in stage 2, and room for a VM to do the rest of its boot.
-DEGRADED_BOOT_SECONDS = 180
+# for the dead disk's swap in stage 2, and room for a VM to do the rest of its boot. That
+# room is what a busy runner takes: an idle host reaches stage 2 in about 131s, and 180
+# failed on shared runners. A boot that hangs on the dead leg never gets there at all.
+DEGRADED_BOOT_SECONDS = 300
 LOST_ENCRYPTED_VOLUMES = re.compile(r"Dependency failed for Local Encrypted Volumes")
 
 
