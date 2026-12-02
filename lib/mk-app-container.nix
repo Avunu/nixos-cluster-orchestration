@@ -266,40 +266,6 @@ let
 
   count = if stateful then 1 else app.nomad.count;
 
-  # startTimeout in seconds, read as systemd reads a time span ("30min", "1h 30min",
-  # "90"), for the deadlines below. null if it is anything else ("infinity").
-  startSeconds =
-    let
-      per = {
-        "" = 1;
-        s = 1;
-        sec = 1;
-        second = 1;
-        seconds = 1;
-        m = 60;
-        min = 60;
-        minute = 60;
-        minutes = 60;
-        h = 3600;
-        hr = 3600;
-        hour = 3600;
-        hours = 3600;
-        d = 86400;
-        day = 86400;
-        days = 86400;
-      };
-      tokens = builtins.split "([0-9]+)[[:space:]]*([a-z]*)" app.startTimeout;
-      spans = builtins.filter builtins.isList tokens;
-      between = lib.concatStrings (builtins.filter builtins.isString tokens);
-    in
-    if
-      spans != [ ]
-      && builtins.match "[[:space:]]*" between != null
-      && lib.all (t: per ? ${lib.last t}) spans
-    then
-      lib.foldl' (acc: t: acc + lib.toIntBase10 (lib.head t) * per.${lib.last t}) 0 spans
-    else
-      null;
   # Nomad's JSON job API takes durations in NANOSECONDS.
   seconds = x: x * 1000000000;
   minutes = x: seconds (x * 60);
@@ -341,17 +307,19 @@ let
     MaxDelay = minutes 60;
     Unlimited = true;
   };
-  # A changed job replaces one allocation at a time. "Healthy" is only the task having
-  # run for MinHealthyTime: the runner starts at once and stays while the container
-  # starts, and an app has no checks of its own. The deadlines are above startTimeout
-  # (Nomad's 5 and 10 minutes are not) so that an allocation whose start was restarted
-  # once, within a start that may take startTimeout, is not called failed for it.
+  # A changed job replaces one allocation at a time, by Nomad's defaults written down.
+  # What this cannot promise: an app has no health checks, so "healthy" is only the
+  # runner having run for MinHealthyTime, and the runner runs from the moment it queues
+  # the start. A replacement counts as healthy while its container may still be starting
+  # (up to startTimeout), and the next one is replaced then: an app with several
+  # allocations can have more than one starting at once. No deadline tied to startTimeout
+  # would change that, so there is none.
   update = {
     MaxParallel = 1;
     HealthCheck = "task_states";
     MinHealthyTime = seconds 10;
-    HealthyDeadline = seconds startSeconds + minutes 5;
-    ProgressDeadline = seconds startSeconds + minutes 10;
+    HealthyDeadline = minutes 5;
+    ProgressDeadline = minutes 10;
     AutoRevert = false;
     Stagger = seconds 30;
   };
@@ -566,8 +534,6 @@ assert lib.assertMsg (app.nomad.killTimeoutSeconds >= app.stopTimeoutSeconds)
   "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) is shorter than stopTimeoutSeconds (${toString app.stopTimeoutSeconds}) — Nomad would SIGKILL the runner while the container is still stopping cleanly.";
 assert lib.assertMsg (app.nomad.killTimeoutSeconds <= maxKillTimeoutSeconds)
   "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) exceeds the Nomad client's max_kill_timeout (${toString maxKillTimeoutSeconds}s), which would silently cap it.";
-assert lib.assertMsg (startSeconds != null)
-  "clusterApps.${n}: startTimeout (${app.startTimeout}) is not a time span this library reads (\"30min\", \"1h 30min\", \"5400\"); its job's deployment deadlines are set from it.";
 assert lib.assertMsg (app.tunnel.ingress != { } -> hasTunnel)
   "clusterApps.${n}: tunnel.ingress requires tunnel.id — a hostname declared without a tunnel would be silently unroutable (the failure mode the old host-level module shipped with).";
 assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)

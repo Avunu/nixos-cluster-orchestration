@@ -309,8 +309,7 @@ let
         && stateful.RestartPolicy.Mode == "fail"
         && stateful.RestartPolicy.Delay > s (import ../lib/nomad.nix).stopOnClientAfterSeconds
         && stateful.ReschedulePolicy.Unlimited
-        # startTimeout's default, 30min
-        && stateless.Update.HealthyDeadline > s 1800
+        && stateless.Update.HealthCheck == "task_states"
         && stateless.Update.ProgressDeadline > stateless.Update.HealthyDeadline
         && stateless.Update.MaxParallel == 1;
     }
