@@ -639,6 +639,82 @@ let
           ]
         )
 
+        # ── a switch bounces no running app ───────────────────────────────────────
+        # A deploy reaches a running container by reload (lib/mk-app-container.nix), and
+        # container@<app> is restartIfChanged = false for that. But systemd passes a stop
+        # or restart of a unit on to every unit that requires it, is bound to it or is
+        # part of it, so a switch that stopped one of those (the default for a changed
+        # unit) took the app down behind Nomad's back all the same: the app's JuiceFS
+        # mount, until it was restartIfChanged = false too. So every service a
+        # container@ reaches that way, on every fixture node, must be restartIfChanged =
+        # false. Read from unitConfig, where NixOS puts the typed options as well.
+        # Services only: a .mount that RequiresMountsFor names is a mount, which a
+        # switch leaves alone unless the file system itself changes.
+        (
+          let
+            propagating = [
+              "Requires"
+              "BindsTo"
+              "Requisite"
+              "PartOf"
+            ];
+            rows = lib.concatMap (
+              name:
+              let
+                services = (fixtureNode name).config.systemd.services;
+                unitsIn = v: if builtins.isList v then v else lib.splitString " " (toString v);
+                deps =
+                  unit:
+                  let
+                    s = services.${lib.removeSuffix ".service" unit} or null;
+                  in
+                  if s == null then
+                    [ ]
+                  else
+                    lib.filter (u: lib.hasSuffix ".service" u) (
+                      lib.concatMap (k: unitsIn (s.unitConfig.${k} or [ ])) propagating
+                    );
+                closure =
+                  seen: todo:
+                  if todo == [ ] then
+                    seen
+                  else
+                    let
+                      next = lib.subtractLists seen (lib.unique (lib.concatMap deps todo));
+                    in
+                    closure (seen ++ next) next;
+                containers = lib.filter (n: lib.hasPrefix "container@" n && n != "container@") (
+                  lib.attrNames services
+                );
+              in
+              map (
+                c:
+                let
+                  reached = lib.remove "${c}.service" (closure [ "${c}.service" ] [ "${c}.service" ]);
+                in
+                {
+                  node = name;
+                  container = c;
+                  inherit reached;
+                  restarted = lib.filter (
+                    u: (services.${lib.removeSuffix ".service" u} or { restartIfChanged = true; }).restartIfChanged
+                  ) reached;
+                }
+              ) containers
+            ) fixtureNodes;
+          in
+          [
+            {
+              name = "a switch stops nothing a running container requires or is bound to";
+              ok =
+                lib.all (r: r.restarted == [ ]) rows
+                # Not vacuous: the fixture's apps on JuiceFS are bound to their mounts.
+                && lib.any (r: lib.any (lib.hasPrefix "juicefs-mount-") r.reached) rows;
+              detail = lib.filter (r: r.restarted != [ ]) rows ++ [ { reached = map (r: r.reached) rows; } ];
+            }
+          ]
+        )
+
         # ── etcd's member count (review fix after WS10) ───────────────────────────
         # etcd has no member add: it is created once from the tags, and a one-member etcd
         # tagged two more nodes later becomes two clusters (modules/storage-etcd.nix). So

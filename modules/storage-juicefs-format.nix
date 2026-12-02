@@ -415,7 +415,9 @@ lib.mkMerge [
             #
             # An app's: when its mount wants it (modules/storage-juicefs.nix), before
             # it, and again at each of the app's starts: it goes when the mount does.
-            # There the waiting is wanted: the app's start waits for its volume.
+            # There the waiting is wanted: the app's start waits for its volume. A
+            # switch that changes it runs it again under the running mount, which only
+            # wants it, so the app stays up (modules/storage-juicefs.nix says why).
             (
               if v.app == null then
                 { }
