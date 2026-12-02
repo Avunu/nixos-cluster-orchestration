@@ -1,10 +1,11 @@
 # modules/nomad-bootstrap.nix — stateful fencing, on EVERY node (Phase 7).
 #
 # nomad-fence.{service,timer} (R1): SIGKILL / agent crash / reboot can orphan
-# container@<app> (it lives in machine.slice, outside the raw_exec wrapper's
-# process group — the TERM trap never ran). The reconciler stops any RUNNING
-# managed container whose Nomad allocation is not running on THIS node,
-# restoring "task alive == container running".
+# container@<app> (it lives in machine.slice, outside the raw_exec runner's
+# process group — the TERM trap never ran). The reconciler stops any managed
+# container that is running or starting (active, activating, reloading, or with a
+# start job queued) whose Nomad allocation is not on THIS node, restoring "task
+# alive == container running", and clears a failed one Nomad has moved on from.
 #
 # The other half, registering rendered jobspecs, is every Nomad server's:
 # modules/nomad-register.nix.
@@ -133,16 +134,44 @@ let
       exit 0
     fi
 
+    # Is there an allocation of job app-<name> on THIS node, in that answer?
+    placed() {
+      [ "$(jq -r --arg job "app-$1" --arg node "$self" \
+        '[ .[] | select(.JobID == $job and .NodeID == $node) ] | length' "$2")" != 0 ]
+    }
+
     for app in ${lib.escapeShellArgs managedApps}; do
-      if systemctl is-active --quiet "container@$app"; then
-        # Is there a running alloc of job app-<name> on THIS node?
-        want=$(jq -r --arg job "app-$app" --arg node "$self" \
-          '[ .[] | select(.JobID == $job and .NodeID == $node) ] | length' "$work/allocs")
-        if [ "$want" = "0" ]; then
-          echo "fencing orphan container@$app (no running allocation on this node)"
-          nixos-container stop "$app" || systemctl stop "container@$app" || true
-        fi
+      unit="container@$app.service"
+      state=$(systemctl show -p ActiveState --value "$unit")
+      job=$(systemctl show -p Job --value "$unit")
+      # Running, or on its way: a start a runner killed by SIGKILL left behind, a
+      # restart after a guest's reboot with no runner left to stop it, a start job
+      # queued behind its state's acquire. Each is a container about to run that no
+      # allocation wants, and stopping it cancels the start. Not `deactivating`: that
+      # is already ending, and nothing starts it again (Restart=no). And a failed one,
+      # which is only cleared below.
+      case "$state" in
+        active | activating | reloading) ;;
+        inactive) [ -n "$job" ] || continue ;;
+        failed) ;;
+        *) continue ;;
+      esac
+      placed "$app" "$work/allocs" && continue
+      # Asked again, now that the unit has been seen: a start for an allocation placed
+      # since the first answer was read is in this one (Nomad has the allocation before
+      # the node runs it), and is not an orphan.
+      get "${allocsQuery}" "$work/again"
+      placed "$app" "$work/again" && continue
+      if [ "$state" = failed ] && [ -z "$job" ]; then
+        # Nothing to stop: it failed, and Nomad has its allocation elsewhere or none.
+        # Left failed, AppUnitFailed would page for an app that is running on another
+        # node; that alert is for one that failed where Nomad still wants it.
+        echo "clearing failed container@$app (no allocation on this node)"
+        systemctl reset-failed "$unit" || true
+        continue
       fi
+      echo "fencing orphan container@$app ($state, no allocation on this node)"
+      nixos-container stop "$app" || systemctl stop "$unit" || true
     done
 
     printf 'cluster_fence_last_success_timestamp_seconds %s\n' "$(date +%s)" > ${metric}.tmp

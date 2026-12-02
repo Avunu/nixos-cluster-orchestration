@@ -266,6 +266,100 @@ let
 
   count = if stateful then 1 else app.nomad.count;
 
+  # startTimeout in seconds, read as systemd reads a time span ("30min", "1h 30min",
+  # "90"), for the deadlines below. null if it is anything else ("infinity").
+  startSeconds =
+    let
+      per = {
+        "" = 1;
+        s = 1;
+        sec = 1;
+        second = 1;
+        seconds = 1;
+        m = 60;
+        min = 60;
+        minute = 60;
+        minutes = 60;
+        h = 3600;
+        hr = 3600;
+        hour = 3600;
+        hours = 3600;
+        d = 86400;
+        day = 86400;
+        days = 86400;
+      };
+      tokens = builtins.split "([0-9]+)[[:space:]]*([a-z]*)" app.startTimeout;
+      spans = builtins.filter builtins.isList tokens;
+      between = lib.concatStrings (builtins.filter builtins.isString tokens);
+    in
+    if
+      spans != [ ]
+      && builtins.match "[[:space:]]*" between != null
+      && lib.all (t: per ? ${lib.last t}) spans
+    then
+      lib.foldl' (acc: t: acc + lib.toIntBase10 (lib.head t) * per.${lib.last t}) 0 spans
+    else
+      null;
+  # Nomad's JSON job API takes durations in NANOSECONDS.
+  seconds = x: x * 1000000000;
+  minutes = x: seconds (x * 60);
+
+  # One supervisor: Nomad. container@ restarts by itself only for a guest's reboot (the
+  # unit's Restart, below), and every other end is the runner's exit, which Nomad
+  # restarts or reschedules by these policies, written down rather than left to Nomad's
+  # defaults, which a Nomad upgrade may change.
+  #
+  # A stateful app stays where its state is: Mode = "delay" waits out the interval after
+  # its attempts instead of failing the allocation, so a container that keeps failing is
+  # not moved, state and all, to fail on the next node too. A node that is lost or
+  # drained still moves it: that is not a restart. And each restart waits longer than
+  # stopOnClientAfter: a node cut off from the servers, whose copy another node's acquire
+  # has just stopped (modules/app-state.nix), would otherwise start it again, stop the
+  # new copy in turn, and hand the app back and forth until its own allocation is
+  # stopped. With the delay its allocation is stopped first.
+  #
+  # A stateless app is cheap to move: Nomad's defaults, two restarts in 30 minutes and
+  # then a new placement, which escapes a fault of the node's own.
+  restartPolicy =
+    if stateful then
+      {
+        Attempts = 2;
+        Interval = minutes 30;
+        Delay = seconds (stopOnClientAfterSeconds + 30);
+        Mode = "delay";
+      }
+    else
+      {
+        Attempts = 2;
+        Interval = minutes 30;
+        Delay = seconds 15;
+        Mode = "fail";
+      };
+  # Nomad's own for a service, written down: again and again, 30 s apart and doubling
+  # to an hour.
+  reschedulePolicy = {
+    Attempts = 0;
+    Interval = 0;
+    Delay = seconds 30;
+    DelayFunction = "exponential";
+    MaxDelay = minutes 60;
+    Unlimited = true;
+  };
+  # A changed job replaces one allocation at a time. "Healthy" is only the task having
+  # run for MinHealthyTime: the runner starts at once and stays while the container
+  # starts, and an app has no checks of its own. The deadlines are above startTimeout
+  # (Nomad's 5 and 10 minutes are not) so that an allocation whose start was restarted
+  # once, within a start that may take startTimeout, is not called failed for it.
+  update = {
+    MaxParallel = 1;
+    HealthCheck = "task_states";
+    MinHealthyTime = seconds 10;
+    HealthyDeadline = seconds startSeconds + minutes 5;
+    ProgressDeadline = seconds startSeconds + minutes 10;
+    AutoRevert = false;
+    Stagger = seconds 30;
+  };
+
   # Nomad jobspec (JSON) — submitted by nomad-bootstrap.service (Phase 7).
   job = {
     Job = {
@@ -282,6 +376,9 @@ let
             Name = n;
             Count = count;
             Constraints = constraints;
+            RestartPolicy = restartPolicy;
+            ReschedulePolicy = reschedulePolicy;
+            Update = update;
             Tasks = [
               {
                 Name = "activate";
@@ -298,8 +395,7 @@ let
                   args = [ n ];
                 };
                 KillSignal = "SIGTERM";
-                # Nomad's JSON job API takes durations in NANOSECONDS.
-                KillTimeout = app.nomad.killTimeoutSeconds * 1000000000;
+                KillTimeout = seconds app.nomad.killTimeoutSeconds;
                 Resources = {
                   CPU = app.resources.cpu;
                   MemoryMB = app.resources.memoryMB;
@@ -322,8 +418,8 @@ let
           }
           // optionalAttrs stateful {
             # Cut off from the servers, this node stops the app by itself, because
-            # they will have started it elsewhere (lib/nomad.nix). Nanoseconds.
-            Disconnect.StopOnClientAfter = stopOnClientAfterSeconds * 1000000000;
+            # they will have started it elsewhere (lib/nomad.nix).
+            Disconnect.StopOnClientAfter = seconds stopOnClientAfterSeconds;
           }
           // optionalAttrs (app.nomad.max > app.nomad.min && !stateful) {
             Scaling = {
@@ -474,6 +570,8 @@ assert lib.assertMsg (app.nomad.killTimeoutSeconds >= app.stopTimeoutSeconds)
   "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) is shorter than stopTimeoutSeconds (${toString app.stopTimeoutSeconds}) — Nomad would SIGKILL the runner while the container is still stopping cleanly.";
 assert lib.assertMsg (app.nomad.killTimeoutSeconds <= maxKillTimeoutSeconds)
   "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) exceeds the Nomad client's max_kill_timeout (${toString maxKillTimeoutSeconds}s), which would silently cap it.";
+assert lib.assertMsg (startSeconds != null)
+  "clusterApps.${n}: startTimeout (${app.startTimeout}) is not a time span this library reads (\"30min\", \"1h 30min\", \"5400\"); its job's deployment deadlines are set from it.";
 assert lib.assertMsg (app.tunnel.ingress != { } -> hasTunnel)
   "clusterApps.${n}: tunnel.ingress requires tunnel.id — a hostname declared without a tunnel would be silently unroutable (the failure mode the old host-level module shipped with).";
 assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
@@ -619,6 +717,21 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       ExecStartPost = optional peerPort "${pkgs.iproute2}/bin/ip link set dev ${peerIf} master br-app up";
       ExecReload = lib.mkForce reloadScript;
       TimeoutStopSec = app.stopTimeoutSeconds;
+      # One supervisor, Nomad, through the runner (restartPolicy above). nixos-containers
+      # restarts a container that fails by itself (Restart=on-failure), and that restart
+      # ran whether or not Nomad still wanted the app here: an allocation Nomad had given
+      # up on and placed elsewhere came back on this node, through acquire again, outside
+      # any allocation, and unfenced while it started. Now a failure ends the unit, the
+      # runner exits 1, and Nomad decides.
+      #
+      # Except a guest's reboot (nspawn exits 133), which upstream's
+      # RestartForceExitStatus=133 still restarts, whatever Restart says: nothing for
+      # Nomad to decide, and the runner stays through it (modules/app-runner.sh). Not
+      # left to the runner to see and start again: systemd may unload a unit that
+      # stopped cleanly within moments, and with it the exit status that says it was a
+      # reboot [RAN]. And through that restart the unit is activating, not inactive, so
+      # nothing bound to it (its state's hold) stops; a failure is inactive, and does.
+      Restart = lib.mkForce "no";
       MemoryMax = "${toString app.resources.memoryMB}M";
       CPUWeight = 100; # relative fairness; hard CPU quotas revisited in Phase 10
     };

@@ -1628,6 +1628,67 @@
               }
             );
 
+            # container@ as nixos-containers makes it, Restart=on-failure: systemd brings a
+            # killed container back by itself, the runner stays through it, and Nomad
+            # never hears of the failure.
+            systemd-restarts-containers = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "container-failure-is-nomads";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services."container@solo".serviceConfig.Restart = lib.mkOverride 10 "on-failure";
+                  };
+              }
+            );
+            # The fence as it was: only an `active` container is an orphan, so a start
+            # with no allocation runs on until it is up.
+            fence-active-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "fence-stops-starting-orphan";
+                extraModule =
+                  {
+                    config,
+                    lib,
+                    pkgs,
+                    ...
+                  }:
+                  {
+                    systemd.services.nomad-fence.serviceConfig.ExecStart = lib.mkForce (
+                      let
+                        text = config.system.build.nomadFenceText;
+                        edited =
+                          builtins.replaceStrings
+                            [ "active | activating | reloading) ;;" ''inactive) [ -n "$job" ] || continue ;;'' ]
+                            [ "active) ;;" "inactive) continue ;;" ]
+                            text;
+                      in
+                      # Fails loudly when the states move, rather than proving nothing.
+                      assert edited != text;
+                      "${pkgs.writeShellScript "nomad-fence" edited}"
+                    );
+                  };
+              }
+            );
+
             # ── A late control VLAN (review fix after WS10) ────────────────────────
             # The nixpkgs Nomad unit as it was: ordered only after network-online, three
             # starts in 10 s, 2 s apart. A control address that arrives a minute late

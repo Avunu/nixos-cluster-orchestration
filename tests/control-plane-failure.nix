@@ -39,6 +39,11 @@
 #   guest-reboot-restarts-in-place
 #                                that app's guest reboots: systemd starts the container
 #                                again, and its Nomad task neither exits nor restarts
+#   container-failure-is-nomads  its container killed: systemd leaves it failed, and
+#                                Nomad restarts the task, which starts it again
+#   fence-stops-starting-orphan  on node1, where it has no allocation, solo started and
+#                                held in its boot: the fence stops it while activating
+#   fence-clears-failed-orphan   and one that failed there is reset, not left failed
 #   control-vlan-late-nomad-waits
 #                                node2 boots with its vRack trunk's link off for a
 #                                minute: Nomad can't bind, waits instead of hitting the
@@ -192,7 +197,14 @@ let
             Type = "oneshot";
             RemainAfterExit = true;
           };
-          script = "true";
+          # The fence subtests hold the guest's boot here, and with it the container's
+          # start (nspawn waits for the guest to say it is ready).
+          script = ''
+            if [ -e /var/lib/ci-slow-start ]; then
+              touch /var/lib/ci-slow-started
+              sleep "$(cat /var/lib/ci-slow-start)"
+            fi
+          '';
         };
       };
     };
@@ -266,6 +278,12 @@ pkgs.testers.runNixOSTest {
     NODES = [node1, node2]
     VRACK2 = "${testTopology.nodes.node2.vrackInterface}"
     CTRL_VLAN = ${toString testTopology.vlans.control.id}
+
+    def journal_mark(n):
+        # Where the journal ends now, as a cursor for `--after-cursor` (as in tests/cluster.nix).
+        out = n.succeed("journalctl -q -n 1 --show-cursor --no-pager | tail -n 1").strip()
+        assert out.startswith("-- cursor: "), f"{n.name}: no journal cursor: {out!r}"
+        return out[len("-- cursor: "):]
 
     def mesh_up(a, b, timeout=90):
         a.wait_until_succeeds(f"ping -c1 -W2 {MESH[b.name]}", timeout=timeout)
@@ -448,10 +466,92 @@ pkgs.testers.runNixOSTest {
                     and task_after == task_before and runner_after == runner_before,
                     detail)
 
+        with subtest("container-failure-is-nomads: a container that dies is not restarted by systemd, but by Nomad"):
+            # Restart=no on container@ (lib/mk-app-container.nix): the runner exits 1,
+            # and Nomad's restart policy decides. systemd's own Restart=on-failure would
+            # bring it back with the runner staying through it, so Nomad would never
+            # know, and on a node Nomad had moved on from, it came back unasked.
+            before, task_before = solo_unit(), solo_task()
+            # The guest's init killed: the container dies, and nspawn exits with a failure.
+            # Not nspawn itself: killed, it leaves its unix-export mount behind, and the
+            # next start refuses on it once ("Mount point ... exists already").
+            node2.succeed("kill -KILL $(machinectl show solo -p Leader --value)")
+            back = True
+            try:
+                node2.wait_until_succeeds(
+                    "systemctl is-active --quiet container@solo.service"
+                    f" && test \"$(systemctl show -p InvocationID --value container@solo.service)\" != {before['InvocationID']}",
+                    timeout=300)
+                retry(lambda _: solo_task()[1] > task_before[1], timeout_seconds=60)
+            except Exception:
+                back = False
+            after, task_after = solo_unit(), solo_task()
+            [alloc] = [a for a in nomad_api(node1, NODE1, f"/v1/job/app-solo/allocations?namespace={NS}") if a["ClientStatus"] == "running"]
+            events = [(e["Type"], e.get("ExitCode")) for e in alloc["TaskStates"]["activate"]["Events"]][-5:]
+            detail = (f"unit {before} -> {after}, back={back}; allocation and task restarts {task_before} -> {task_after};"
+                      f" task events {events}")
+            print(f"container-failure-is-nomads: {detail}")
+            control("container-failure-is-nomads",
+                    # A start by hand (the runner's) counts from 0; one systemd made would be 1.
+                    back and after["NRestarts"] == "0"
+                    and task_after[0] == task_before[0] and task_after[1] > task_before[1]
+                    and ("Terminated", 1) in events,
+                    detail)
+
         with subtest("solo stopped: the rest of this test places its own jobs"):
             code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-solo?namespace={NS}&purge=true", "DELETE")
             assert code == 200, body
             node2.wait_until_fails("systemctl is-active --quiet container@solo.service", timeout=180)
+
+        # On node1, where Nomad has no allocation of solo: the timer stopped, so that only
+        # the runs below act, and the guest's boot held.
+        SOLO_ROOT = "/var/lib/nixos-containers/solo/var/lib"
+        def solo_starting():
+            node1.succeed(f"mkdir -p {SOLO_ROOT} && rm -f {SOLO_ROOT}/ci-slow-started && echo 600 > {SOLO_ROOT}/ci-slow-start"
+                          " && systemctl start --no-block container@solo.service")
+            node1.wait_until_succeeds(f"test -e {SOLO_ROOT}/ci-slow-started", timeout=300)
+            return node1.succeed("systemctl show -p ActiveState --value container@solo.service").strip()
+        def fence_once():
+            mark = journal_mark(node1)
+            node1.succeed("systemctl start nomad-fence.service")
+            return node1.succeed(f"journalctl -u nomad-fence.service --after-cursor='{mark}' --no-pager -o cat")
+        def solo1():
+            return dict(l.split("=", 1) for l in node1.succeed(
+                "systemctl show -p ActiveState -p Result -p Job container@solo.service").splitlines())
+        node1.succeed("systemctl stop nomad-fence.timer")
+
+        with subtest("fence-stops-starting-orphan: a container still starting, with no allocation, is stopped"):
+            # A start a SIGKILLed runner left behind, or systemd's restart after a guest
+            # reboot with no runner left: the fence used to look only at `active`, so a
+            # start of up to startTimeout ran unfenced.
+            state = solo_starting()
+            said = fence_once()
+            after = solo1()
+            detail = f"before the fence {state}; after {after}; the fence said {said.strip()[-300:]!r}"
+            print(f"fence-stops-starting-orphan: {detail}")
+            if after["ActiveState"] not in ("inactive", "failed"):
+                node1.succeed("systemctl stop container@solo.service")
+            control("fence-stops-starting-orphan",
+                    state == "activating" and after["ActiveState"] in ("inactive", "failed") and after["Job"] == ""
+                    and "fencing orphan container@solo (activating" in said,
+                    detail)
+
+        with subtest("fence-clears-failed-orphan: a failed container with no allocation is cleared, not left to page"):
+            solo_starting()
+            node1.succeed("systemctl kill -s KILL --kill-whom=main container@solo.service")
+            node1.wait_until_succeeds("systemctl is-failed --quiet container@solo.service", timeout=60)
+            before = solo1()
+            said = fence_once()
+            after = solo1()
+            detail = f"before the fence {before}; after {after}; the fence said {said.strip()[-300:]!r}"
+            print(f"fence-clears-failed-orphan: {detail}")
+            node1.succeed(f"rm -f {SOLO_ROOT}/ci-slow-start {SOLO_ROOT}/ci-slow-started"
+                          " && systemctl reset-failed container@solo.service || true")
+            node1.succeed("systemctl start nomad-fence.timer")
+            control("fence-clears-failed-orphan",
+                    before["ActiveState"] == "failed" and after["ActiveState"] == "inactive"
+                    and "clearing failed container@solo" in said and "fencing orphan" not in said,
+                    detail)
 
         with subtest("wg-key-rotation-restarts-networkd: a new private key needs a restart, and the switch gives it one"):
             # An upstream unit: NixOS's settings, the triggers among them, are in its
