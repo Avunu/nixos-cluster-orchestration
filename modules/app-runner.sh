@@ -9,17 +9,102 @@
 # it fails on `mkdir /var/lib/nixos-containers` [RAN, the design's spike], and it is
 # only `systemctl start` underneath. `systemctl stop` waits for the stop, so the stops
 # still nest (tests/freeipa.nix).
+#
+# Exit status, which is all `nomad alloc status` shows of why a task ended:
+#   0  Nomad asked it to stop (SIGTERM), and the container stopped
+#   1  the container failed, or never started (what it needs failed: its state's
+#      acquire, its JuiceFS client)
+#   2  called wrongly
+#   3  the container stopped cleanly, but not because Nomad asked: an operator's
+#      `systemctl stop`, another node's acquire asking this one to release it
+#      (modules/app-state.nix), the fence, or the guest powering off
+# Before it exits it says what systemd knows of the unit, on the task's stdout
+# (`nomad alloc logs`), and where the rest is.
 
 if [ $# -ne 1 ] || [[ ! $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   echo "usage: cluster-app-run <app>" >&2
   exit 2
 fi
 unit="container@$1.service"
+# The invocation of the unit this runner last saw running, if any.
+seen=""
+
+show() { systemctl show -p "$1" --value "$unit" 2>/dev/null || true; }
+# props UNIT PROPERTY...: one line, PROPERTY=value ...
+props() {
+  local u=$1
+  shift
+  systemctl show "${@/#/--property=}" "$u" 2>/dev/null | tr '\n' ' ' || true
+}
+
+# What systemd knows: the unit's state and result, and those of any unit it needs that
+# failed (its state's acquire, its JuiceFS client), which is why a start that never ran
+# ends. Not the journal's lines: nomad-apps cannot read the journal (it is not in
+# systemd-journal, and giving it that would give every task the host's logs), so the
+# last line says where they are.
+report() {
+  local dep inv
+  echo "cluster-app-run: $unit: $(props "$unit" ActiveState SubState Result ExecMainCode ExecMainStatus)"
+  for dep in $(systemctl show -p Requires -p BindsTo --value "$unit" 2>/dev/null); do
+    if systemctl is-failed --quiet "$dep" 2>/dev/null; then
+      echo "cluster-app-run: it needs $dep, which failed: $(props "$dep" Result ExecMainCode ExecMainStatus)"
+    fi
+  done
+  # A unit that stopped cleanly may have been unloaded, and forgotten its invocation:
+  # then the last one this runner saw.
+  inv=$(show InvocationID)
+  inv=${inv:-$seen}
+  echo "cluster-app-run: the journal, on $(</proc/sys/kernel/hostname):" \
+    "journalctl -u $unit${inv:+ _SYSTEMD_INVOCATION_ID=$inv}"
+}
 
 # shellcheck disable=SC2329 # the trap runs it
-cleanup() { systemctl stop "$unit" || true; }
-trap cleanup TERM INT
-systemctl start "$unit"
-# Block while the unit is active; exit non-zero if it fails => reschedule.
-while systemctl is-active --quiet "$unit"; do sleep 2; done
-exit 1
+on_stop() {
+  trap '' TERM INT
+  echo "cluster-app-run: asked to stop ($1): stopping $unit"
+  systemctl stop "$unit" || true
+  report
+  exit 0
+}
+trap 'on_stop TERM' TERM
+trap 'on_stop INT' INT
+
+# Queued, not waited for. bash runs a trap only once the command in the foreground has
+# returned, and a start can take startTimeout (30 min by default): its state's acquire,
+# a cold start that migrates a database. A stop that came meanwhile waited for it, Nomad
+# SIGKILLed the runner after kill_timeout, and the start went on in PID 1 with no
+# allocation. `wait` below is a builtin a signal interrupts, so the trap runs within
+# moments, and its stop job replaces the start job, queued or running: systemd cancels
+# the start and stops whatever of it had begun.
+systemctl start --no-block "$unit"
+
+# Alive while systemd is doing anything with it: active, reloading (a deploy), activating
+# (systemd restarting it by itself included: a guest reboot, exit 133),
+# deactivating (to see how it ends), or inactive with its start job still queued behind
+# what it is ordered after (its state's acquire, its JuiceFS client). Ended once it is
+# inactive or failed with no job left.
+while :; do
+  state=$(show ActiveState)
+  case "$state" in
+    inactive | failed)
+      [ -n "$(show Job)" ] || break
+      ;;
+    *) seen=$(show InvocationID) ;;
+  esac
+  sleep 2 &
+  wait $! || true
+done
+
+# Inactive is a clean stop, failed a failure. Not Result or ExecMainStatus: systemd may
+# unload a unit that stopped cleanly within moments, and then they read as new [RAN].
+report
+if [ "$state" = failed ]; then
+  echo "cluster-app-run: $unit failed"
+  exit 1
+fi
+if [ -z "$seen" ]; then
+  echo "cluster-app-run: $unit never started"
+  exit 1
+fi
+echo "cluster-app-run: $unit stopped, and not because Nomad asked"
+exit 3

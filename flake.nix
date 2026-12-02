@@ -1601,6 +1601,33 @@
               }
             );
 
+            # The runner blocked in `systemctl start`: a stop during the start runs its
+            # trap only once the start has returned, long after Nomad gave up on it.
+            runner-blocking-start = detach (
+              _:
+              clusterTest {
+                mutant = "stop-during-start";
+                extraModule = ./tests/lib/blocking-runner.nix;
+              }
+            );
+            # The same runner counts only `active` as alive: systemd's own restart of a
+            # guest that rebooted ends the task, and Nomad counts a failure.
+            runner-active-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "guest-reboot-restarts-in-place";
+                extraModule = ./tests/lib/blocking-runner.nix;
+              }
+            );
+
             # ── A late control VLAN (review fix after WS10) ────────────────────────
             # The nixpkgs Nomad unit as it was: ordered only after network-online, three
             # starts in 10 s, 2 s apart. A control address that arrives a minute late

@@ -36,6 +36,9 @@
 #                                server and so registers no jobs: its task is the
 #                                runner from node2's own system, and the container
 #                                starts (lib/nomad.nix appRunner)
+#   guest-reboot-restarts-in-place
+#                                that app's guest reboots: systemd starts the container
+#                                again, and its Nomad task neither exits nor restarts
 #   control-vlan-late-nomad-waits
 #                                node2 boots with its vRack trunk's link off for a
 #                                minute: Nomad can't bind, waits instead of hitting the
@@ -407,6 +410,42 @@ pkgs.testers.runNixOSTest {
             control("worker-only-runs-an-app",
                     task["Config"] == {"command": "${clusterLib.nomad.appRunner}", "args": ["solo"]}
                     and no_bootstrap and started and runner_uids == ["${toString clusterLib.nomad.appsUid}"],
+                    detail)
+
+        with subtest("guest-reboot-restarts-in-place: a guest that reboots is back, and Nomad saw nothing"):
+            # nspawn exits 133 for a guest's reboot, and systemd starts the unit again by
+            # itself (RestartForceExitStatus). The runner rides that out: activating is
+            # alive. A runner that counted only `active` exited 1, and every reboot was a
+            # task failure, and the third in 30 minutes a reschedule.
+            def solo_unit():
+                return dict(l.split("=", 1) for l in node2.succeed(
+                    "systemctl show -p ActiveState -p InvocationID -p NRestarts container@solo.service").splitlines())
+            def solo_task():
+                # (allocation, task restarts); (None, -1) while it has no running allocation.
+                running = solo_allocs()
+                if len(running) != 1:
+                    return None, -1
+                return running[0]["ID"], running[0]["TaskStates"]["activate"]["Restarts"]
+            before, task_before = solo_unit(), solo_task()
+            runner_before = node2.succeed("pgrep -o -u ${toString clusterLib.nomad.appsUid} -f cluster-app-run").split()
+            node2.execute("timeout 30 nixos-container run solo -- systemctl reboot")
+            back = True
+            try:
+                node2.wait_until_succeeds(
+                    "systemctl is-active --quiet container@solo.service"
+                    f" && test \"$(systemctl show -p InvocationID --value container@solo.service)\" != {before['InvocationID']}",
+                    timeout=300)
+            except Exception:
+                back = False
+            time.sleep(5)
+            after, task_after = solo_unit(), solo_task()
+            runner_after = node2.succeed("pgrep -o -u ${toString clusterLib.nomad.appsUid} -f cluster-app-run || true").split()
+            detail = (f"unit {before} -> {after}, back={back}; allocation and task restarts {task_before} -> {task_after};"
+                      f" runner {runner_before} -> {runner_after}")
+            print(f"guest-reboot-restarts-in-place: {detail}")
+            control("guest-reboot-restarts-in-place",
+                    back and int(after["NRestarts"]) == int(before["NRestarts"]) + 1
+                    and task_after == task_before and runner_after == runner_before,
                     detail)
 
         with subtest("solo stopped: the rest of this test places its own jobs"):
