@@ -775,7 +775,7 @@ The switch is safe for the running voter: Nomad ignores `bootstrap_expect` once 
 
 **Before reinstalling a server that died, remove it from raft and wait.** Autopilot removes a failed server by itself a moment after serf marks it failed; a reinstall seconds later can be pulled back into the old cluster under its old identity. And never reinstall a node from a topology commit in which it is the only voter while the others still run: it would bootstrap a cluster of its own.
 
-**A reinstalled etcd member rejoins by `member remove` and `member add`.** Every member starts with `initial-cluster-state` `new` and the member list from the tags, peering on the mesh (`modules/storage-etcd.nix`), and a member's ID is derived from its name, its peer URL and the cluster token. A reinstalled node, same name and same address, comes up with an empty data directory as the member it was, and the survivors refuse it (`member … has already been bootstrapped`): its `etcd` fails and restarts, and `patroni` there waits on it. Until it is back, two of three members are a quorum with nothing to spare: one more down and there is no primary for the JuiceFS metadata database. So rejoin it before any other planned work.
+**A reinstalled etcd member rejoins by `member remove` and `member add`.** Every member starts with `initial-cluster-state` `new` and the member list from the tags, peering on the mesh (`modules/storage-etcd.nix`), and a member's ID is derived from its peer URL and the cluster token alone, the cluster's ID from its members' IDs. A reinstalled node, same address, comes up with an empty data directory as the member it was, and its etcd, finding from the survivors that this member already belongs to their cluster, refuses to start (`member … has already been bootstrapped`): its `etcd` fails and restarts, and `patroni` there waits on it. Until it is back, two of three members are a quorum with nothing to spare: one more down and there is no primary for the JuiceFS metadata database. So rejoin it before any other planned work.
 
 The library has no option for `existing`; the state is fixed at `new` so that a cluster is only ever made from the tags. etcd reads it only when the data directory is empty, so the first start of the reinstalled member takes it from a runtime drop-in, and the flake doesn't change. The data stays.
 
@@ -809,7 +809,13 @@ The library has no option for `existing`; the state is fixed at `new` so that a 
 2. `systemctl start etcd` on all of them. Each starts `new` with the member list from the tags, and they form one new cluster as soon as a majority of the tagged members are up; a member started alone waits for the others.
 3. `systemctl start patroni` on the node that was the primary first, then on the others; then `systemctl restart juicefs-pg-setup` on any one node, which writes Patroni's settings back.
 
-Delete `member.old` once `patronictl list` shows every member. A member down during all of this keeps its old data directory, and the new cluster refuses it as it would a reinstalled one: when it is back, rejoin it by the first procedure.
+Delete `member.old` once `patronictl list` shows every member.
+
+A member that was down during all of this must not come back as it was. The new cluster has the same tags, token and peer URLs as the old one, so the same cluster ID and the same member IDs: nothing tells the down member's old data directory apart from the new cluster, and when its node boots, its etcd rejoins with a log and a term the new cluster never had, which can panic the others or win an election underneath Patroni's leader lock. So before it is back, on a running member, remove it (`etcdctl member list` shows it as `unstarted`); a removed ID is refused for good, and its etcd stops instead of rejoining. Then rejoin it by the first procedure, skipping the `member remove`: its step 2 clears the old data.
+
+```sh
+etcdctl member remove <the down member's id>
+```
 
 ## Kinds
 
