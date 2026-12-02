@@ -424,6 +424,25 @@ def test_the_sandbox_has_no_network_no_environment_and_one_place_to_write(site, 
     assert got == {"interfaces": "1", "env": "unset", "wrote-in": "no", "sees-host": "no", "uid": "1000", "has-a-name": has_name}
 
 
+def test_a_value_held_to_a_shape_is_refused_before_anything_is_stored(site, monkeypatch):
+    """secretstore.VALUE_CHECKS (github-app/private-key's is a PEM key): asked or set,
+    a value that does not have its shape writes nothing."""
+    monkeypatch.setitem(secretstore.VALUE_CHECKS, "token/token", lambda v: None if v.startswith("tok") else "it is not a token")
+    store = site.store()
+
+    def ask(label, p):
+        return {"token": "nope", "note": "hello", "cloudflared": CREDENTIALS}[p.name]
+
+    with pytest.raises(AvcError, match="token/token was not stored: it is not a token"):
+        store.run(store.plan(None, reference="node1"), ask=ask)
+    assert not list((site.root / "secrets").rglob("*.age"))
+    with pytest.raises(AvcError, match="token/token was not stored"):
+        store.set("node1", "token/token", b"nope")
+    assert not (site.root / "secrets/shared/token/token.age").exists()
+    store.set("node1", "token/token", b"token-ok")
+    assert site.plain("secrets/shared/token/token.age") == "token-ok"
+
+
 # ── values ───────────────────────────────────────────────────────────────────
 
 

@@ -211,6 +211,20 @@ test("webhook signatures and agent tokens", async () => {
   assert.equal(nodeFor({}, "Bearer aaa"), null);
 });
 
+test("a key with a stray character is refused by name and line, none of the key quoted", () => {
+  const body = "MIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu";
+  const pem = (b: string) => `-----BEGIN RSA PRIVATE KEY-----\n${b}\n-----END RSA PRIVATE KEY-----\n`;
+  const ctrlS = pem(`${body}\n${body.slice(0, 20)}\x13${body.slice(20)}`);
+  assert.throws(() => pemToPkcs8(ctrlS), (e: Error) => {
+    assert.match(e.message, /line 3 has the control character 0x13 \(Ctrl-S\)/);
+    assert.match(e.message, /avc secrets set github-app\/private-key/);
+    assert.ok(!e.message.includes(body.slice(0, 12)), "the key is not quoted");
+    return true;
+  });
+  assert.throws(() => pemToPkcs8(pem(`${body}"`)), /line 2 has a character that is not base64 \(U\+0022\)/);
+  assert.throws(() => pemToPkcs8("-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----"), /no key between/);
+});
+
 test("the App signs in with the key as GitHub hands it out, and keeps the token", async () => {
   const { privateKey, publicKey } = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
