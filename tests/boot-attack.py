@@ -449,6 +449,19 @@ def foreign_authority_bind_refused(disks, fw):
         and after == before,
         f"rc={rc} tokens {before} then {after}\n{out}",
     )
+    # Nor does a log that names no authority let it through: db holds the other cert too.
+    truncate_event_log()
+    rc, out = bind("--replace")
+    restore_event_log()
+    after = tpm_tokens()
+    control(
+        "foreign-authority-in-db-bind-refused",
+        rc != 0
+        and "Checking db instead" in out
+        and "db trusts an authority other than this node's own" in out
+        and after == before,
+        f"rc={rc} tokens {before} then {after}\n{out}",
+    )
     power_off()
 
 

@@ -287,6 +287,10 @@ let
           echo "cluster_boot_tpm_unsealed_tokens{device=\"$d\"} ''${u:-1}"
         fi
       done
+      # Which check the last bind took (cluster-boot-seal need_own_authority_only).
+      if [ -f /var/lib/cluster-boot/seal-proof ]; then
+        echo "cluster_boot_seal_proof{proof=\"$(tr -dc a-z- < /var/lib/cluster-boot/seal-proof)\"} 1"
+      fi
     } > "$m/boot_audit.prom.tmp"
     mv "$m/boot_audit.prom.tmp" "$m/boot_audit.prom"
   '';
@@ -336,6 +340,9 @@ let
     db_cert=${lib.escapeShellArg "${cfg.pkiBundle}/keys/db/db.pem"}
     event_log=/sys/kernel/security/tpm0/binary_bios_measurements
     pcr7_file=/sys/class/tpm/tpm0/pcr-sha256/7
+    db_var=/sys/firmware/efi/efivars/db-d719b2cb-3d3a-4596-a3bc-dad00e67656f
+    # Which check let the last bind seal: `event-log` or `db` (need_own_authority_only).
+    proof_file=/var/lib/cluster-boot/seal-proof
 
     efi_flag() {
       local f="/sys/firmware/efi/efivars/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c"
@@ -404,12 +411,15 @@ let
     # as the only certificate authority in PCR 7. An image allowed by its own hash (sbctl
     # --tpm-eventlog enrolls option ROMs that way) lets only that image run, so a hash entry
     # is accepted. The log has to replay to the PCR 7 the TPM holds, or it describes
-    # something else. A log that can't be read or parsed is a refusal, not a pass.
+    # something else. A log that can't be read, or doesn't replay, is not a pass: then db
+    # has to show that nothing but this node's own key could have let anything run.
     need_own_authority_only() {
       local yaml own replayed="" actual kind value data subject seen=0 foreign=()
       if ! yaml=$(tpm2_eventlog "$event_log" 2>&1); then
-        echo "refusing: cannot read the TPM event log ($event_log): nothing says which Secure Boot authorities PCR 7 holds. ''${yaml##*$'\n'}" >&2
-        exit 1
+        echo "The TPM event log ($event_log) can't be read: ''${yaml##*$'\n'}. Checking db instead." >&2
+        need_db_own_only
+        proof=db
+        return
       fi
       if ! own=$(openssl x509 -in "$db_cert" -outform DER | od -An -v -tx1 | tr -d ' \n') || [ -z "$own" ]; then
         echo "refusing: cannot read this node's db certificate ($db_cert)" >&2
@@ -442,8 +452,15 @@ let
       ')
       actual=$(tr A-F a-f < "$pcr7_file" | tr -d ' \n')
       if [ "$replayed" != "$actual" ]; then
-        echo "refusing: the TPM event log replays PCR 7 to '$replayed', and the TPM holds $actual: the log can't say what PCR 7 holds" >&2
-        exit 1
+        # Firmware that writes a Final Events table Linux can't parse hands the kernel a
+        # log of a few events ("[Firmware Bug]: Failed to parse event in TPM Final Events
+        # Log": ASRock Rack's AMI boards, OVH's Advance servers). It names no authority,
+        # so ask the other question: whether any authority but ours could have let
+        # anything run at all.
+        echo "The TPM event log replays PCR 7 to '$replayed', and the TPM holds $actual: it can't say which authority verified this boot. Checking db instead." >&2
+        need_db_own_only
+        proof=db
+        return
       fi
       if [ "''${#foreign[@]}" != 0 ]; then
         printf 'PCR 7 records a Secure Boot authority other than this node'"'"'s own: %s\n' "''${foreign[@]}" >&2
@@ -454,19 +471,97 @@ let
         echo "refusing: the event log does not show this node's db certificate verifying the boot path" >&2
         exit 1
       fi
+      proof=event-log
+    }
+
+    # The same question as need_own_authority_only's, answered from db rather than the log.
+    # Under enforcing Secure Boot, only a db entry lets an image run: a certificate lets
+    # whatever it signed, a SHA-256 hash that one image. A db of this node's certificate
+    # and hashes leaves no authority anyone else holds, so no foreign code can run before
+    # our stub to replay PCR 7; and PCR 7 measures db itself, so a db changed later is a
+    # PCR 7 this seal does not open. What it gives up is the log's word on which entry
+    # verified this boot: README, Residual risks. Any other entry, or a db that can't be
+    # read or parsed, is a refusal.
+    need_db_own_only() {
+      local hex own pos type lsize hsize ssize body end s data certs=0 hashes=0 foreign=()
+      # GUIDs as the firmware stores them (the first three fields little-endian).
+      local x509=a159c0a5e494a74a87b5ab155c2bf072 sha256=2616c4c14c509240aca941f936934328
+      le32() { echo $((16#''${1:6:2}''${1:4:2}''${1:2:2}''${1:0:2})); }
+      if [ ! -r "$db_var" ] || ! hex=$(tail -c +5 "$db_var" | od -An -v -tx1 | tr -d ' \n') || [ -z "$hex" ]; then
+        echo "refusing: cannot read db ($db_var)" >&2
+        exit 1
+      fi
+      if ! own=$(openssl x509 -in "$db_cert" -outform DER | od -An -v -tx1 | tr -d ' \n') || [ -z "$own" ]; then
+        echo "refusing: cannot read this node's db certificate ($db_cert)" >&2
+        exit 1
+      fi
+      pos=0
+      while [ "$pos" -lt "''${#hex}" ]; do
+        # EFI_SIGNATURE_LIST: type, list size, header size, signature size, header, entries.
+        if [ $((pos + 56)) -gt "''${#hex}" ]; then
+          echo "refusing: db ends inside a signature list header" >&2
+          exit 1
+        fi
+        type=''${hex:pos:32}
+        lsize=$(le32 "''${hex:pos+32:8}")
+        hsize=$(le32 "''${hex:pos+40:8}")
+        ssize=$(le32 "''${hex:pos+48:8}")
+        body=$((pos + 56 + hsize * 2))
+        end=$((pos + lsize * 2))
+        if [ "$ssize" -le 16 ] || [ "$end" -gt "''${#hex}" ] || [ "$body" -gt "$end" ] \
+          || [ $(((end - body) % (ssize * 2))) != 0 ]; then
+          echo "refusing: db holds a signature list that does not parse" >&2
+          exit 1
+        fi
+        for ((s = body; s < end; s += ssize * 2)); do
+          # Each entry: a 16-byte owner GUID, then the certificate or the hash.
+          data=''${hex:s+32:(ssize-16)*2}
+          case "$type" in
+            "$x509")
+              if [ "$data" = "$own" ]; then
+                certs=$((certs + 1))
+              else
+                foreign+=("$(printf '%s' "$data" | tr a-f A-F | basenc --base16 -d 2>/dev/null \
+                  | openssl x509 -inform DER -noout -subject 2>/dev/null || echo 'a certificate that does not parse')")
+              fi
+              ;;
+            "$sha256") hashes=$((hashes + 1)) ;;
+            *) foreign+=("an entry of type $type") ;;
+          esac
+        done
+        pos=$end
+      done
+      if [ "''${#foreign[@]}" != 0 ]; then
+        printf 'db trusts an authority other than this node'"'"'s own: %s\n' "''${foreign[@]}" >&2
+        echo "refusing: with the event log unreadable, only a db of this node's certificate and image hashes can show that nothing else could have run" >&2
+        exit 1
+      fi
+      if [ "$certs" = 0 ]; then
+        echo "refusing: db does not hold this node's certificate" >&2
+        exit 1
+      fi
+      echo "db holds this node's certificate and $hashes image hash(es), and nothing else: no other authority could have let code run."
     }
 
     # How many option ROMs (UEFI drivers the firmware loaded from a device: PCR 2,
     # EV_EFI_BOOT_SERVICES_DRIVER) this boot measured; what sbctl --tpm-eventlog enrolls.
+    # Only a log that replays PCR 2 to the TPM's own value can say how many there were: a
+    # truncated one (see need_own_authority_only) shows none, whatever ran. Returns 1 then.
     measured_oproms() {
-      local yaml
+      local yaml counted replayed actual
       yaml=$(tpm2_eventlog "$event_log" 2>/dev/null) || return 1
-      printf '%s\n' "$yaml" | awk '
+      read -r counted replayed < <(printf '%s\n' "$yaml" | awk '
         /^- EventNum:/ { pcr = "" }
         /^  PCRIndex:/ { pcr = $2 }
         /^  EventType:/ && pcr == "2" && $2 == "EV_EFI_BOOT_SERVICES_DRIVER" { n++ }
-        END { print n + 0 }
-      '
+        /^pcrs:/ { inpcrs = 1; next }
+        inpcrs && /^  [A-Za-z0-9_]+:/ { bank = $1; next }
+        inpcrs && bank == "sha256:" && $1 == "2" { v = $3; sub(/^0x/, "", v); r = tolower(v) }
+        END { print n + 0, (r == "" ? "-" : r) }
+      ')
+      actual=$(tr A-F a-f < /sys/class/tpm/tpm0/pcr-sha256/2 | tr -d ' \n')
+      [ "$replayed" = "$actual" ] || return 1
+      echo "$counted"
     }
 
     # How many TPM slots a leg's header holds.
@@ -552,6 +647,7 @@ let
         done
         need_identity
         echo "identity OK"
+        [ -f "$proof_file" ] && echo "sealed on: $(cat "$proof_file")"
         zpool status rpool | grep -E 'state:|crypt-' || true
         ;;
       enroll)
@@ -574,10 +670,13 @@ let
               # allow by hash, and the node's own keys are the whole db. An unreadable log is
               # a refusal: it can't say there are none.
               if ! oproms=$(measured_oproms); then
-                echo "refusing: cannot read the TPM event log ($event_log), so not which option ROMs this boot ran" >&2
-                exit 1
-              fi
-              if [ "$oproms" = 0 ]; then
+                # Nothing to enroll by hash that can be named. The node's own keys alone:
+                # an option ROM the next boot needs is then refused, and the firmware goes
+                # back to Setup Mode at the BIOS (README, S4). A bind then needs db to hold
+                # nothing but ours (need_db_own_only), which this keeps true.
+                echo "The TPM event log does not replay PCR 2 to the TPM's value: it can't say which option ROMs ran. Enrolling this node's own keys and nothing else; if the next boot stops at the firmware, put it back in Setup Mode."
+                sbctl enroll-keys
+              elif [ "$oproms" = 0 ]; then
                 echo "This boot measured no option ROM: enrolling this node's own keys and nothing else."
                 sbctl enroll-keys
               else
@@ -665,7 +764,9 @@ let
           fi
         done
         check_tpm
-        echo "Bound. Reboot and confirm it unlocks unattended."
+        mkdir -p "$(dirname "$proof_file")"
+        echo "$proof" > "$proof_file"
+        echo "Bound (proof: $proof). Reboot and confirm it unlocks unattended."
         ;;
       check)
         select_devices
