@@ -137,7 +137,7 @@ def r2_rotate(ctx: Ctx, slug: str) -> None:
         ctx,
         f"chore(secrets): rotate {slug} R2 key",
         paths=["secrets/"],
-        post=[ship.restart(f"app-{slug}", ctx.contact().name)]
+        post=[ship.restart(f"app-{slug}")]
         if slug in ctx.index.apps
         else [],
     )

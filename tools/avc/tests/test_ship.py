@@ -12,6 +12,7 @@ way the site's settings do (a squash).
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 from pathlib import Path
@@ -21,6 +22,7 @@ import pytest
 from avc import ui
 from avc.context import Ctx
 from avc.core import pr, proc, repo, ship
+from avc.core.node import Node
 
 PROTECT_MAIN = """#!/bin/sh
 while read -r old new ref; do
@@ -604,6 +606,84 @@ def test_pending_runs_and_keeps_failures(ctx, monkeypatch):
     monkeypatch.setattr(ship.PostAction, "run", lambda self, ctx: self is ok or self == ok)
     ship.run_pending(ctx)
     assert ship.pending(ctx) == [bad]
+
+
+# ── a restart finds its node when it runs ───────────────────────────────────
+
+
+@pytest.fixture
+def three(ctx, index):
+    """ctx with three installed nodes, so finding one to ask means probing them."""
+    ctx.__dict__["index"] = dataclasses.replace(index, nodes={n: dict(index.nodes["node1"]) for n in ("node1", "node2", "node3")})
+    ctx.__dict__["installed"] = ["node1", "node2", "node3"]
+    return ctx
+
+
+def _nodes(monkeypatch, answering: set[str], nomad_said: tuple[int, str] = (0, "")) -> list[tuple[str, str]]:
+    """Node.run answers on `answering` alone; the log is (node, what was asked)."""
+    log: list[tuple[str, str]] = []
+
+    def run(self, command, check=True, timeout=60):
+        log.append((self.name, command))
+        if self.name not in answering:
+            raise subprocess.TimeoutExpired(["ssh"], timeout or 0)
+        return subprocess.CompletedProcess(["ssh"], 0, "", "")
+
+    def nomad(self, args, timeout=120):
+        log.append((self.name, f"nomad {args}"))
+        return subprocess.CompletedProcess(["ssh"], nomad_said[0], "", nomad_said[1])
+
+    monkeypatch.setattr(Node, "run", run)
+    monkeypatch.setattr(Node, "nomad", nomad)
+    return log
+
+
+def test_planning_a_restart_asks_no_node(three, monkeypatch):
+    log = _nodes(monkeypatch, answering=set())
+    action = ship.restart("app-blog")
+    assert action.node == "" and action.label == "restart app-blog"
+    assert log == []
+
+
+def test_a_restart_goes_through_whichever_node_answers_when_it_runs(three, monkeypatch):
+    log = _nodes(monkeypatch, answering={"node2"})
+    assert ship.restart("app-blog").run(three)
+    assert ("node2", "nomad job restart -yes app-blog") in log
+    assert not any(n == "node1" and c.startswith("nomad") for n, c in log)
+
+
+def test_a_restart_with_no_node_answering_stays_pending(three, monkeypatch, capsys):
+    _nodes(monkeypatch, answering=set())
+    action = ship.restart("app-blog")
+    ship.defer(three, [action])
+    ship.run_pending(three)
+    assert ship.pending(three) == [action]
+    out = capsys.readouterr()
+    assert "no node answers over SSH" in out.out + out.err
+    assert "avc deploy pending" in out.out + out.err
+
+
+def test_a_job_nomad_does_not_have_yet_needs_no_restart(three, monkeypatch):
+    _nodes(monkeypatch, answering={"node1"}, nomad_said=(1, 'No job(s) with prefix or ID "app-blog" found'))
+    assert ship.restart("app-blog").run(three)
+
+
+def test_any_other_failed_restart_stays_pending(three, monkeypatch):
+    _nodes(monkeypatch, answering={"node1"}, nomad_said=(1, "Error restarting job: permission denied"))
+    assert not ship.restart("app-blog").run(three)
+
+
+def test_with_no_node_answering_the_change_still_ships_and_the_restart_waits(site, deployed, monkeypatch, index):
+    ctx, forge = site
+    ctx.__dict__["index"] = dataclasses.replace(index, nodes={n: dict(index.nodes["node1"]) for n in ("node1", "node2")})
+    ctx.__dict__["installed"] = ["node1", "node2"]
+    _nodes(monkeypatch, answering=set())
+    edit(ctx)
+    post = [ship.restart("app-blog")]
+    with ui.scripted(answers()):
+        assert not ship.ship(ctx, "msg", post=post)
+    assert deployed == [forge.main()] and git(forge.bare, "show", "main:vars/a") == "2"
+    assert ship.pending(ctx) == post
 
 
 def test_defer_does_not_duplicate(ctx):

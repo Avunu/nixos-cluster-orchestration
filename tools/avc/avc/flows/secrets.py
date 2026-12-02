@@ -209,7 +209,7 @@ def _restarts(ctx: Ctx, generators: list[str]) -> list[ship.PostAction]:
     seen: dict[str, ship.PostAction] = {}
     for g in generators:
         for app in ctx.index.apps_using(g):
-            seen.setdefault(app.job, ship.restart(app.job, ctx.contact().name))
+            seen.setdefault(app.job, ship.restart(app.job))
     return list(seen.values())
 
 
