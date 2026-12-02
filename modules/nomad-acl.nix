@@ -94,9 +94,13 @@ let
       namespace "${ns}" { capabilities = ["submit-job", "read-job", "list-jobs"] }
     '';
     # avc: status, logs, and `nomad job restart` (alloc-lifecycle). Never submit.
+    # node:write is `avc boot reboot`'s drain and its eligibility afterwards, so a planned
+    # reboot moves each app with its state instead of failing it over. It gives a
+    # thief nothing new: every node already holds node-meta, which has the same.
+    # The name stays: it is what every token already issued is bound to.
     operator-read = ''
       namespace "${ns}" { capabilities = ["list-jobs", "read-job", "read-logs", "alloc-lifecycle"] }
-      node { policy = "read" }
+      node { policy = "write" }
       agent { policy = "read" }
       operator { policy = "read" }
     '';

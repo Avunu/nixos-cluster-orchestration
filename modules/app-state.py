@@ -11,6 +11,8 @@ that runs the app (its holder) and kept as an unmounted, read-only replica on th
     serve             one request from a peer, on the mesh (socket-activated)
     status            what this node and its peers hold
     where <app>       the peers running the app; fails when one cannot be asked
+    held              the apps this node runs or has not released: none, once a drain
+                      has moved them all (`avc boot reboot` waits for that)
     backup-source <app>   the snapshot to back up off-site, if this node is the one to
     init <app>        an empty dataset for a new app, when a peer cannot be asked
     orphans           copies set aside because another node's history replaced them
@@ -532,6 +534,19 @@ def backup_source(app: str) -> str | None:
     return f"{ds(app)}@{mine[-1]}" if mine else None
 
 
+def held() -> list[str]:
+    """The apps this node runs, or whose live copy it still holds: stopped without a
+    release, or with the release still to come. A node about to reboot must have none,
+    or the app's newest writes go down with it and the node taking it over starts from
+    an older replica."""
+    out = []
+    for app in APPS:
+        d = ds(app)
+        if running(app) or (exists(d) and prop(d, HOLDER) == ME):
+            out.append(app)
+    return out
+
+
 def orphans() -> list[list]:
     parent = f"{root()}/orphans"
     if not exists(parent):
@@ -626,6 +641,9 @@ def main() -> int:
             if silent:
                 raise Refused(f"{', '.join(silent)} not answering, so whether {args[1]} runs there is not known")
             print(" ".join(sorted(p for p, v in st.items() if v["apps"].get(args[1], {}).get("running"))))
+        elif verb == "held" and len(args) == 1:
+            for app in held():
+                print(app)
         elif verb == "dataset" and len(args) == 2 and args[1] in APPS:
             print(ds(args[1]))
         elif verb == "backup-source" and len(args) == 2 and args[1] in APPS:

@@ -713,3 +713,258 @@ def test_status_refuses_an_empty_answer():
 def test_status_prints_what_the_node_says(capsys):
     boot_flow.status(StatusCtx(StatusNode(0, out="Secure Boot: setup mode\n")), "node1")
     assert "setup mode" in capsys.readouterr().out
+
+
+# ── reboot: the drain first ─────────────────────────────────────────────────
+
+import json  # noqa: E402
+
+from avc import ui  # noqa: E402
+
+NODE_ID = "0b6c2a4e-1f3d-4c5b-9a8e-7d6f5e4c3b2a"
+OTHER = {"ID": "1c7d3b5f-2a4e-4d6c-8b9f-8e7a6f5d4c3b", "Name": "node2", "Status": "ready", "SchedulingEligibility": "eligible", "Drain": False}
+
+
+def alloc(job="app-demo", status="running", kill_s=300):
+    return {
+        "JobID": job,
+        "TaskGroup": "g",
+        "ClientStatus": status,
+        "Job": {"TaskGroups": [{"Name": "g", "Tasks": [{"Name": "activate", "KillTimeout": kill_s * 1_000_000_000}]}]},
+    }
+
+
+class DrainNode:
+    """A node as `avc boot reboot` sees it: Nomad's answers, cluster-state's, and its boot
+    id. A list of answers is consumed in order, its last one repeating. Records, in order,
+    everything it was sent."""
+
+    name, host = "node1", "192.0.2.1"
+
+    def __init__(self, *, others=(OTHER,), eligible="eligible", allocs=([alloc()], []), held=("demo", ""),
+                 drain_rc=0, undrain_rc=(0,), boots=("old", "new"), nomad_down=False):
+        self.others, self.eligible, self.nomad_down = list(others), eligible, nomad_down
+        self.allocs, self.held, self.drain_rc = list(allocs), list(held), drain_rc
+        self.undrain_rc, self.boots = list(undrain_rc), list(boots)
+        self.sent: list[str] = []
+        self.rebooted = False
+
+    @staticmethod
+    def _next(answers):
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    def nomad(self, args, timeout=120):
+        self.sent.append(f"nomad {args}")
+        cp = lambda rc, out="", err="": subprocess.CompletedProcess([], rc, out, err)  # noqa: E731
+        if self.nomad_down:
+            return cp(1, err="Error querying agent info: connection refused")
+        if args == "node status -self -json":
+            return cp(0, json.dumps({"ID": NODE_ID, "Name": "node1", "SchedulingEligibility": self.eligible}))
+        if args == "node status -json":
+            return cp(0, json.dumps([{"ID": NODE_ID, "Name": "node1", "Status": "ready", "SchedulingEligibility": self.eligible, "Drain": False}, *self.others]))
+        if args == f"operator api /v1/node/{NODE_ID}/allocations":
+            return cp(0, json.dumps(self._next(self.allocs)))
+        if args.startswith("node drain -self -enable"):
+            if self.drain_rc == "timeout":
+                raise AvcError("ssh -o BatchMode=yes…: timed out after 120s")
+            return cp(self.drain_rc, err="" if self.drain_rc == 0 else "Error updating drain specification: Unexpected response code: 403 (Permission denied)")
+        if args.startswith("node drain -self -disable"):
+            rc = self._next(self.undrain_rc)
+            return cp(rc, err="" if rc == 0 else "Error querying agent info: connection refused")
+        raise AssertionError(f"unexpected nomad {args}")
+
+    def run(self, command, check=True, timeout=60):
+        self.sent.append(command)
+        if command == boot_flow.REBOOT_CHECK:
+            return subprocess.CompletedProcess([], 0, check_output(), "")
+        if command == boot_flow.HELD:
+            h = self._next(self.held)
+            if isinstance(h, int):
+                return subprocess.CompletedProcess([], h, "", "Traceback: zfs failed")
+            return subprocess.CompletedProcess([], 0, h + "\n" if h else "", "")
+        if command == "systemctl reboot":
+            self.rebooted = True
+            return subprocess.CompletedProcess([], 0, "", "")
+        if command == boot_flow.BOOT_ID:
+            return subprocess.CompletedProcess([], 0, (self.boots[-1] if self.rebooted else self.boots[0]) + "\n", "")
+        raise AssertionError(f"unexpected command {command}")
+
+    def index(self, prefix):
+        """Where the first command starting with `prefix` was sent, or -1."""
+        return next((i for i, c in enumerate(self.sent) if c.startswith(prefix)), -1)
+
+
+@pytest.fixture
+def fast(monkeypatch):
+    monkeypatch.setattr(boot_flow.time, "sleep", lambda s: None)
+
+
+@pytest.fixture
+def on(ctx, index, monkeypatch):
+    # A node with boot security on, whatever an earlier test did to the shared fixture.
+    node1 = {**index.nodes["node1"], "boot": {**index.nodes["node1"]["boot"], "enabled": True}}
+    ctx.__dict__["index"] = dataclasses.replace(index, nodes={"node1": node1})
+
+    def use(n):
+        monkeypatch.setattr(type(ctx), "node", lambda self, name: n)
+        return n
+
+    return use
+
+
+def test_reboot_drains_waits_for_the_release_reboots_and_ends_the_drain(ctx, on, fast):
+    # The allocation before the drain, then at each poll: running, stopped, stopped. Its
+    # state: held, held (the container has stopped, its release not yet done), released.
+    n = on(DrainNode(allocs=[[alloc()], [alloc()], []], held=["demo", "demo", ""]))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    drain = n.index("nomad node drain -self -enable")
+    # The deadline is the slowest task's kill timeout (300 s) and the margin.
+    assert f"-deadline {300 + boot_flow.DRAIN_MARGIN}s" in n.sent[drain] and "-detach" in n.sent[drain]
+    # Not rebooted until a poll found nothing running there and nothing held: a stopped
+    # allocation is not enough while the release is still to come.
+    polls = [i for i, c in enumerate(n.sent) if c == boot_flow.HELD]
+    assert len(polls) == 3
+    assert drain < polls[-1] < n.index("systemctl reboot")
+    # And only on a new boot is it given back to Nomad, eligible.
+    undrain = n.index("nomad node drain -self -disable")
+    assert undrain > n.index("systemctl reboot")
+    assert n.sent[undrain] == "nomad node drain -self -disable -yes"
+
+
+def test_reboot_waits_for_the_allocations_to_stop(ctx, on, fast):
+    # Nothing held (a stateless app), and its allocation still stopping at the second poll.
+    n = on(DrainNode(allocs=[[alloc()], [alloc()], [alloc()], []], held=[""]))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    assert sum(c == boot_flow.HELD for c in n.sent) == 3
+    assert n.rebooted
+
+
+def test_reboot_without_another_node_does_not_drain(ctx, on, fast):
+    # One node: a drain would only stop its apps and keep them from coming back.
+    n = on(DrainNode(others=[]))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    assert n.index("nomad node drain") == -1
+    assert n.rebooted
+
+
+def test_another_node_that_cannot_take_work_does_not_count(ctx, on, fast):
+    others = [dict(OTHER, Status="down"), dict(OTHER, Name="node3", SchedulingEligibility="ineligible"), dict(OTHER, Name="node4", Drain=True)]
+    n = on(DrainNode(others=others))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    assert n.index("nomad node drain") == -1
+
+
+def test_a_drain_that_does_not_finish_can_be_abandoned(ctx, on, fast, monkeypatch):
+    monkeypatch.setattr(boot_flow, "DRAIN_MARGIN", 0)
+    n = on(DrainNode(allocs=[[alloc(kill_s=0)]], held=["demo"]))
+    with ui.scripted([True, False]), pytest.raises(AvcError, match="not rebooting node1: what has moved stays"):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted
+    # The node is not left drained by a reboot that did not happen.
+    assert n.sent[-1] == "nomad node drain -self -disable -yes"
+
+
+def test_a_drain_that_does_not_finish_can_be_overridden(ctx, on, fast, monkeypatch):
+    monkeypatch.setattr(boot_flow, "DRAIN_MARGIN", 0)
+    n = on(DrainNode(allocs=[[alloc(kill_s=0)]], held=["demo"]))
+    with ui.scripted([True, True]):
+        boot_flow.reboot(ctx, "node1")
+    assert n.rebooted
+    assert n.index("nomad node drain -self -disable") > n.index("systemctl reboot")
+
+
+def test_a_drain_that_does_not_finish_is_not_overridden_without_a_terminal(ctx, on, fast, monkeypatch):
+    # --yes in a script: rebooting anyway is the failover the drain was for, so no.
+    monkeypatch.setattr(boot_flow, "DRAIN_MARGIN", 0)
+    monkeypatch.setattr(ui, "can_ask", lambda: False)
+    n = on(DrainNode(allocs=[[alloc(kill_s=0)]], held=["demo"]))
+    with ui.scripted([True]), pytest.raises(AvcError, match="not rebooting"):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted
+    assert n.sent[-1] == "nomad node drain -self -disable -yes"
+
+
+def test_a_cluster_state_that_cannot_answer_counts_as_held(ctx, on, fast, monkeypatch):
+    monkeypatch.setattr(boot_flow, "DRAIN_MARGIN", 0)
+    n = on(DrainNode(allocs=[[]], held=[1]))
+    assert boot_flow.left_on(n, NODE_ID) == ["cluster-state can't say what it holds: Traceback: zfs failed"]
+    with ui.scripted([True, False]), pytest.raises(AvcError, match="not rebooting"):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted
+
+
+def test_a_refused_drain_reboots_only_if_the_operator_says(ctx, on, fast):
+    # The avc token without node:write (servers not yet on this policy): nothing to undo.
+    n = on(DrainNode(drain_rc=1))
+    with ui.scripted([True, False]), pytest.raises(AvcError, match="^not rebooting node1$"):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted and n.index("nomad node drain -self -disable") == -1
+    n = on(DrainNode(drain_rc=1))
+    with ui.scripted([True, True]):
+        boot_flow.reboot(ctx, "node1")
+    assert n.rebooted and n.index("nomad node drain -self -disable") == -1
+
+
+def test_a_drain_with_no_answer_is_ended_when_the_node_stays_up(ctx, on, fast):
+    # The drain may have been set all the same: leaving the node up must not leave it drained.
+    n = on(DrainNode(drain_rc="timeout"))
+    with ui.scripted([True, False]), pytest.raises(AvcError, match="not rebooting"):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted and n.sent[-1] == "nomad node drain -self -disable -yes"
+
+
+def test_nomad_that_cannot_be_asked_reboots_only_if_the_operator_says(ctx, on, fast):
+    n = on(DrainNode(nomad_down=True))
+    with ui.scripted([True, False]), pytest.raises(AvcError, match="not rebooting"):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted
+
+
+def test_a_node_an_operator_made_ineligible_stays_so(ctx, on, fast):
+    n = on(DrainNode(eligible="ineligible"))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    assert n.sent[n.index("nomad node drain -self -disable")] == "nomad node drain -self -disable -yes -keep-ineligible"
+
+
+def test_the_drain_ends_once_the_agent_is_back(ctx, on, fast):
+    # Just after the boot, the agent (or the avc token) is not up yet.
+    n = on(DrainNode(undrain_rc=[1, 1, 0]))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    assert sum(c.startswith("nomad node drain -self -disable") for c in n.sent) == 3
+
+
+def test_a_drain_that_cannot_be_ended_says_how(ctx, on, fast):
+    n = on(DrainNode(undrain_rc=[1]))
+    with ui.scripted([True]), pytest.raises(AvcError, match=r"still drained.*nomad node drain -self -disable -yes"):
+        boot_flow.reboot(ctx, "node1")
+    assert n.rebooted
+
+
+def test_a_node_that_does_not_come_back_says_it_is_still_drained(ctx, on, fast, monkeypatch):
+    n = on(DrainNode(boots=("old", "old")))
+
+    def wait_back(node, before, **k):
+        raise AvcError("node1 still runs the same boot after 120s: it did not reboot")
+
+    monkeypatch.setattr(boot_flow, "_wait_back", wait_back)
+    with ui.scripted([True]), pytest.raises(AvcError, match="did not reboot. It is still drained"):
+        boot_flow.reboot(ctx, "node1")
+    assert n.index("nomad node drain -self -disable") == -1
+
+
+def test_kill_timeout_reads_each_allocation_s_own_group():
+    a = alloc(kill_s=30)
+    a["Job"]["TaskGroups"].append({"Name": "other", "Tasks": [{"KillTimeout": 900 * 1_000_000_000}]})
+    assert boot_flow.kill_timeout([a, alloc(kill_s=120)]) == 120
+    assert boot_flow.kill_timeout([]) == 0
+
+
+def test_left_on_names_what_still_runs_and_what_is_held(fast):
+    n = DrainNode(allocs=[[alloc(), alloc("app-web", "pending"), alloc("app-old", "complete")]], held=["demo"])
+    assert boot_flow.left_on(n, NODE_ID) == ["app-demo (running)", "app-web (pending)", "demo's state, not released"]
