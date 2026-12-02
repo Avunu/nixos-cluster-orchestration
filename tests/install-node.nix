@@ -89,7 +89,13 @@ let
       {
         system.kexec-installer.name = "nixos-kexec-installer-noninteractive";
         disabledModules = [ "${nixosImages}/nix/restore-remote-access.nix" ];
-        imports = [ ./lib/kexec-restore-remote-access.nix ];
+        imports = [
+          ./lib/kexec-restore-remote-access.nix
+          # Only vfat and ZFS, which the install formats, and what the image's own root
+          # mounts. This also drops nixos-images' bcachefs, whose out-of-tree module
+          # (1.39.7) does not build against Linux 6.18.64.
+          (import ../lib/filesystems.nix { inherit lib; }).installer
+        ];
       }
     ]).config.system.build.kexecInstallerTarball
   }/nixos-kexec-installer-noninteractive-${system}.tar.gz";

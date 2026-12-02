@@ -122,6 +122,66 @@ let
 
   templateTopology = import ../templates/cluster/topology.nix;
 
+  # ── filesystems (lib/filesystems.nix) ─────────────────────────────────────
+  # What is wrong with a node's filesystem support: an option that turns on one it does
+  # not mount, a driver the kernel would still autoload, a kept one blacklisted, a driver
+  # in the initrd, or tools for one. [ ] for a node that is as the library means it.
+  filesystems = import ../lib/filesystems.nix { inherit lib; };
+  fsProblems =
+    system:
+    let
+      c = system.config;
+      on = filesystems.enabledIn;
+      unusedModules = lib.concatLists (lib.attrValues filesystems.unused);
+      bl = c.boot.blacklistedKernelModules;
+      inInitrd = c.boot.initrd.availableKernelModules ++ c.boot.initrd.kernelModules;
+      tools = lib.unique (map (p: p.pname or p.name) c.system.fsPackages);
+      allowedTools = [
+        "zfs"
+        "dosfstools"
+        "mtools"
+      ];
+      problem = cond: msg: lib.optional cond msg;
+    in
+    problem (
+      on c.boot.supportedFilesystems != filesystems.nodeSupported
+    ) "boot.supportedFilesystems is ${toString (on c.boot.supportedFilesystems)}"
+    ++ problem (
+      on c.boot.initrd.supportedFilesystems != filesystems.nodeInitrdSupported
+    ) "boot.initrd.supportedFilesystems is ${toString (on c.boot.initrd.supportedFilesystems)}"
+    ++ problem (
+      lib.subtractLists bl unusedModules != [ ]
+    ) "not blacklisted: ${toString (lib.subtractLists bl unusedModules)}"
+    ++ problem (
+      lib.intersectLists bl (lib.attrNames filesystems.keep) != [ ]
+    ) "blacklisted but kept: ${toString (lib.intersectLists bl (lib.attrNames filesystems.keep))}"
+    ++
+      problem
+        (
+          lib.intersectLists inInitrd (
+            [
+              "vfat"
+              "fat"
+            ]
+            ++ unusedModules
+          ) != [ ]
+        )
+        "in the initrd: ${
+          toString (
+            lib.intersectLists inInitrd (
+              [
+                "vfat"
+                "fat"
+              ]
+              ++ unusedModules
+            )
+          )
+        }"
+    ++ problem c.boot.bcache.enable "bcache is on"
+    ++ problem (
+      lib.subtractLists allowedTools tools != [ ]
+    ) "filesystem tools: ${toString (lib.subtractLists allowedTools tools)}";
+
   # ── the opted-out fixture ─────────────────────────────────────────────────
   fixtureNodes = lib.attrNames fixtureTopology.nodes;
   fixtureNode = name: fixtureCluster.nixosConfigurations.${name};
@@ -2057,6 +2117,48 @@ let
                 ];
             detail = [ ];
           }
+
+          # ── filesystems (lib/filesystems.nix) ──────────────────────────────────
+          {
+            name = "a node supports only the filesystems it mounts, and its initrd only ZFS";
+            ok = fsProblems baseline == [ ] && fsProblems (fixtureNode "node1") == [ ];
+            detail = fsProblems baseline ++ fsProblems (fixtureNode "node1");
+          }
+          (
+            let
+              # One each of the ways one comes back: an input's module turning one on, and
+              # a driver added to the initrd.
+              withNfs = fsProblems (secureWith [ { boot.supportedFilesystems.nfs = true; } ]);
+              withVfat = fsProblems (secureWith [ { boot.initrd.availableKernelModules = [ "vfat" ]; } ]);
+            in
+            {
+              name = "the filesystem pin notices one turned back on, in stage 2 or in the initrd";
+              ok =
+                lib.any (lib.hasPrefix "boot.supportedFilesystems is") withNfs
+                && lib.any (lib.hasInfix "nfsv4") withNfs
+                && withVfat == [ "in the initrd: vfat" ];
+              detail = withNfs ++ withVfat;
+            }
+          )
+          (
+            let
+              containers = (fixtureNode "node1").config.containers;
+              wrong = lib.filterAttrs (
+                _: ct:
+                let
+                  g = ct.config;
+                in
+                filesystems.enabledIn g.boot.supportedFilesystems != [ ]
+                || g.system.fsPackages != [ ]
+                || g.boot.bcache.enable
+              ) containers;
+            in
+            {
+              name = "an app's container carries no filesystem support";
+              ok = containers != { } && wrong == { };
+              detail = lib.attrNames wrong;
+            }
+          )
 
           # ── the positive case: the final subtest ────────────────────────────────
           (

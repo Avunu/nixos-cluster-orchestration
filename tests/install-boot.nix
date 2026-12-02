@@ -94,6 +94,9 @@ diskoLib.makeDiskoTest {
   };
 
   extraInstallerConfig = {
+    # disko's harness turns on btrfs, cifs, f2fs, jfs, ntfs, reiserfs and xfs for its
+    # installer VM. The install formats vfat and ZFS only (lib/filesystems.nix).
+    imports = [ (import ../lib/filesystems.nix { inherit lib; }).installer ];
     networking.hostId = "f0000001";
     boot.supportedFilesystems = [ "zfs" ];
 

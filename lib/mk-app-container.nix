@@ -545,6 +545,8 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
           innerNetworking
           wanLinkLocalOnly
           guestLogging
+          # No filesystem tools: the guest mounts nothing (lib/filesystems.nix).
+          (import ./filesystems.nix { inherit lib; }).container
         ]
         ++ optional hasTunnel tunnelModule
         ++ optional isPreview previewModule;

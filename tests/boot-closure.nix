@@ -138,6 +138,17 @@ let
   };
   contentsWithoutTpm = pkgs.testers.testBuildFailure (contentsOf withoutTpm);
 
+  # initrd-filesystems (modules/filesystems.nix): the fixture's initrd holds no filesystem
+  # driver but autofs4 and efivarfs (and ZFS, out of tree), and one with vfat put back, the
+  # way the boot core used to have it, fails for vfat.
+  filesystemsOf = system: system.config.system.build.initrdFilesystems;
+  filesystemsPass = filesystemsOf (node { });
+  filesystemsWithVfat = pkgs.testers.testBuildFailure (
+    filesystemsOf (node {
+      modules = [ { boot.initrd.availableKernelModules = [ "vfat" ]; } ];
+    })
+  );
+
   fail = name: detail: ''
     echo ${lib.escapeShellArg "FAILED: ${name}: ${detail}"} >&2
     bad=1
@@ -180,6 +191,15 @@ pkgs.runCommand "boot-closure-checks" { } ''
     bad=1
   fi
 
+  # initrd-filesystems: the fixture passes, and vfat put back into the initrd fails it.
+  test -e ${filesystemsPass} || { echo "FAILED: initrd-filesystems: no result for the fixture" >&2; bad=1; }
+  if [ "$(cat ${filesystemsWithVfat}/testBuildFailure.exit)" = 0 ] \
+    || ! grep -q 'UNEXPECTED in the initrd: fat vfat' ${filesystemsWithVfat}/testBuildFailure.log; then
+    echo "FAILED: initrd-filesystems: an initrd with vfat did not fail for it" >&2
+    cat ${filesystemsWithVfat}/testBuildFailure.log >&2
+    bad=1
+  fi
+
   if [ "$bad" != 0 ]; then
     exit 1
   fi
@@ -187,6 +207,8 @@ pkgs.runCommand "boot-closure-checks" { } ''
   echo "esp-budget: fails for a synthetic limit"
   echo "initrd-contents: passes for the fixture"
   echo "initrd-contents: an initrd without TPM support fails it: $(grep -o 'MISSING .*' ${contentsWithoutTpm}/testBuildFailure.log | head -n 1)"
+  echo "initrd-filesystems: passes for the fixture"
+  echo "initrd-filesystems: an initrd with vfat fails it: $(grep -o 'UNEXPECTED .*' ${filesystemsWithVfat}/testBuildFailure.log | head -n 1)"
   echo "boot-contract: stable across kernel ${kernelVersion { }} to ${kernelVersion otherKernel}"
   echo "boot-contract: changes with: ${lib.concatStringsSep ", " (lib.attrNames mustDiffer)}"
   touch $out

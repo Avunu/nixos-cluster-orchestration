@@ -1072,14 +1072,13 @@ in
 
     boot.initrd = {
       kernelModules = [ "dm_crypt" ];
+      # No vfat: the initrd mounts no ESP. The firmware and the Lanzaboote stub read
+      # it, and the system mounts it in stage 2 (lib/filesystems.nix).
       availableKernelModules = [
         "tpm_tis"
         "tpm_crb"
         "aesni_intel"
         "cryptd"
-        "vfat"
-        "nls_cp437"
-        "nls_iso8859_1"
       ]
       ++ lib.optionals haveNicModules cfg.network.kernelModules;
 

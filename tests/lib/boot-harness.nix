@@ -241,6 +241,8 @@ in
             diskoModule
             lanzabooteModule
             ../../modules/boot-security-core.nix
+            # What a node's initrd blacklists, so these boots go through the same one.
+            ../../modules/filesystems.nix
             extraModule
             targetModule
           ];
