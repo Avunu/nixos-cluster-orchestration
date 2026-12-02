@@ -527,7 +527,10 @@ pkgs.testers.runNixOSTest {
             node2.fail("systemctl is-active --quiet container@pinned.service")
             # `nomad job start` is how the operator lets it go again, and what it starts is
             # the generation's jobspec.
-            nomad(node1, NODE1, f"job start -detach -namespace={NS} app-pinned")
+            # Not the `nomad` helper: it puts -address after the job name, where the CLI
+            # takes it for a second argument.
+            node1.succeed(f"NOMAD_TOKEN={NOMAD_TOKEN} nomad job start -detach -address=https://{NODE1}:4646"
+                          f" -namespace={NS} app-pinned")
             retry(pinned_on_node2, timeout_seconds=300)
             node2.wait_for_unit("container@pinned.service", timeout=300)
             job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
