@@ -213,10 +213,26 @@ let
       esac
     done
     # A database's files cannot be replaced under a running database, here or anywhere.
-    if systemctl is-active --quiet "container@$APP.service"; then
+    # A stop returns when the container has stopped; its release (the last snapshot, by
+    # cluster-state-hold@, modules/app-state.nix) follows, and until it is done the node
+    # still holds the app. So wait out a release in progress, and refuse only an app that
+    # is still running once that time is up.
+    here() {
+      local u
+      for u in "container@$APP.service" "cluster-state-hold@$APP.service"; do
+        case "$(systemctl show -p ActiveState --value "$u")" in inactive | failed | "") ;; *) return 1 ;; esac
+      done
+    }
+    told=0
+    for _ in $(seq 60); do
+      elsewhere=$(${stateTool} where "$APP") || { echo "cluster-state-restore: could not ask the other nodes whether $APP is running" >&2; exit 1; }
+      if here && [ -z "$elsewhere" ]; then break; fi
+      if [ "$told" = 0 ]; then echo "cluster-state-restore: waiting up to 2 min for $APP to finish stopping on ''${elsewhere:-this node}" >&2; told=1; fi
+      sleep 2
+    done
+    if ! here; then
       echo "cluster-state-restore: $APP is running on this node; stop it first (nomad job stop app-$APP)" >&2; exit 1
     fi
-    elsewhere=$(${stateTool} where "$APP") || { echo "cluster-state-restore: could not ask the other nodes whether $APP is running" >&2; exit 1; }
     [ -z "$elsewhere" ] || { echo "cluster-state-restore: $APP is running on $elsewhere; stop it first (nomad job stop app-$APP)" >&2; exit 1; }
 
     id=$(r snapshots --host "$APP" --json "$snapshot" | jq -r '.[-1].short_id // empty') \

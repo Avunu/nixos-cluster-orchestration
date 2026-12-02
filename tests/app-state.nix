@@ -123,6 +123,12 @@ let
     systemd.services."container@old" = app "old";
     systemd.services."container@fresh" = app "fresh";
 
+    # A release that takes a while, as a large last snapshot would: a restore started as
+    # soon as the stop returns must wait for it rather than be refused.
+    systemd.services."cluster-state-hold@demo".serviceConfig.ExecStop = lib.mkForce [
+      "${pkgs.coreutils}/bin/sleep 10"
+      "/run/current-system/sw/bin/cluster-state release demo"
+    ];
     systemd.timers.cluster-state-replicate.wantedBy = lib.mkForce [ ];
     environment.systemPackages = [ pkgs.jq ];
   };
