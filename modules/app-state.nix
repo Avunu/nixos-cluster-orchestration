@@ -165,8 +165,9 @@ in
     # the host's pool. So a unit of its own, outside that cgroup:
     #   - container@<app> requires it and starts after it: every start of the container
     #     is an acquire first, and a failed acquire is a failed start;
-    #   - it is bound to the container, so the container stopping or failing stops it,
-    #     and its stop is the release; ordered before the container, it stops after it.
+    #   - it is part of the container, so stopping or restarting the container stops or
+    #     restarts it, and its stop is the release; ordered before the container, it
+    #     stops after it.
     systemd.services =
       lib.foldl' (
         acc: name:
@@ -178,7 +179,17 @@ in
           };
           "cluster-state-hold@${name}" = {
             description = "The state of ${name}, held on this node while it runs here";
-            bindsTo = [ "container@${name}.service" ];
+            # PartOf, not BindsTo: a stop or restart of the container stops or restarts
+            # this too (release, then acquire), but a container that merely goes down does
+            # not. BindsTo stopped the hold whenever the container left active, so a guest
+            # reboot, which systemd restarts in place, released the app's state and lost
+            # the restart. A container that fails for good leaves the state held here
+            # until a peer's acquire asks for it (which stops both) or the fence finds the
+            # hold with no allocation.
+            partOf = [ "container@${name}.service" ];
+            # Never touched by a switch: a restart would release the state and stop the
+            # container outside Nomad. A changed unit takes effect at the next start.
+            restartIfChanged = false;
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
