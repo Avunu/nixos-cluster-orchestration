@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from avc import ui
 from avc.actions import Arg, action
-from avc.core import secretstore
+from avc.core import pem, secretstore
 from avc.errors import AvcError
 
 if TYPE_CHECKING:
@@ -77,6 +77,11 @@ def app_value(ctx: Ctx, value: str) -> str:
     got = secretstore.get_value(ctx.root, ctx.index.reference, f"github-app/{value}").strip()
     if not got:
         raise AvcError(f"github-app/{value} is empty; run `avc secrets provision`")
+    # A key stored before the check (secretstore.VALUE_CHECKS) could have a stray
+    # character that signs here and breaks the Worker: refuse to hand it on.
+    why = pem.problem(got) if value == "private-key" else None
+    if why:
+        raise AvcError(f"github-app/private-key is not a clean PEM key: {why}. Store the .pem again: `avc secrets set github-app/private-key`, from a file")
     return got
 
 

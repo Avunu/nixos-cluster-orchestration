@@ -1103,7 +1103,7 @@ One preview per app and branch, whatever the number of pull requests on the bran
 Setting it up, once per site:
 
 1. Create **one** GitHub App, under the account that owns the site's repository, from [`workers/cluster-ci/app-manifest.json`](workers/cluster-ci/app-manifest.json): repository permissions contents read, metadata read, pull requests write, commit statuses write, actions write; events pull request, push, delete, issue comment. Make it **public** ("Any account" may install it): GitHub lets a private App be installed on its owner's account only, and an app whose project belongs to another organization is onboarded by that organization installing this App. Being public gives nobody anything: see [GitHub access](#github-access). Generate a private key and note the App ID.
-2. Set `ci.url` in `topology.nix` to where the Worker will answer, and run `avc secrets provision`: it asks for the App ID and the private key (paste the `.pem`), generates the webhook secret and each node's `ci/token`, and ships them. The key is then in the repository, encrypted to the operators, and on no node.
+2. Set `ci.url` in `topology.nix` to where the Worker will answer, and run `avc secrets provision`: it asks for the App ID and the private key (paste the `.pem`), generates the webhook secret and each node's `ci/token`, and ships them. The key is then in the repository, encrypted to the operators, and on no node. A key with anything but base64 between its BEGIN and END lines is refused, naming the line and the character, because the Worker cannot read it: a terminal can type a control character into a paste (Ctrl-S has). `avc secrets set github-app/private-key` stores it from the file instead.
 3. Fill in `wrangler.toml` (`PREVIEW_DOMAIN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`, `GITHUB_APP_ID`, and `SITE_FLAKE`, the same value as `deploy.flakeUrl`), then:
    ```sh
    cd workers/cluster-ci
@@ -1113,6 +1113,7 @@ Setting it up, once per site:
    avc ci tokens             | wrangler secret put AGENT_TOKENS             # one touch per node
    wrangler secret put CF_API_TOKEN          # Cloudflare Tunnel: Edit, and DNS: Edit on the preview zone
    ```
+   A secret put after the first deploy needs `wrangler deploy` again: the Worker's one Durable Object reads its secrets when it starts, and the nodes' agents keep it from ever idling out, so until a deploy restarts it, it goes on using the old value.
    In the App's settings, point its webhook at the Worker's `/webhook/github` and paste the webhook secret (`avc ci app webhook-secret`).
 4. Install the App on the site's repository and on each private repository the site uses, then `avc ci installations`: it lists who has installed the App and, for every repository the site uses, whether an installation covers it (one touch: it signs in as the App with the private key, on your machine, and only reads).
 5. Add `preview` to an app and ship it. The slots exist once the nodes have deployed.

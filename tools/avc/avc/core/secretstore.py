@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from avc import ui
-from avc.core import proc
+from avc.core import pem, proc
 from avc.errors import AvcError
 
 # lib/secrets-layout.nix.
@@ -240,6 +240,22 @@ def sandbox_argv(script: str, work: Path) -> list[str]:
         argv += ["--setenv", k, v]
     argv += ["--setenv", "HOME", "/tmp", "--setenv", "TMPDIR", "/tmp", "--chdir", "/tmp", "--", script]
     return argv
+
+
+# Values held to a shape before they are stored, by generator/file (or prompt): what
+# reads them elsewhere is stricter than what makes them here.
+VALUE_CHECKS: dict[str, Callable[[str], str | None]] = {
+    # The Worker reads it (workers/cluster-ci/src/github.ts).
+    "github-app/private-key": pem.problem,
+}
+
+
+def check_value(var_id: str, value: str) -> None:
+    """Refuse a value VALUE_CHECKS holds to a shape it does not have. Nothing is stored."""
+    check = VALUE_CHECKS.get(var_id)
+    why = check(value) if check else None
+    if why:
+        raise AvcError(f"{var_id} was not stored: {why}. Nothing was written; give the file as downloaded (`avc secrets set {var_id}`, from a file)")
 
 
 def ask_prompt(label: str, p: Prompt) -> str:
@@ -488,6 +504,7 @@ class Store:
     def set(self, machine: str, var_id: str, value: bytes) -> str:
         """Write one file's value, as given. Returns where, relative to the repository."""
         gen, file = self.find(machine, var_id)
+        check_value(f"{gen.name}/{file.name}", value.decode(errors="replace"))
         had = bool(self.sources())
         path = gen.path(self.root, file)
         _replace(path, self.encrypt(value, self.master_recipient_args()) if file.secret else value)
@@ -603,6 +620,9 @@ class Store:
         units_by_key = self.units()
         units_by_key.update({u.key: u for u in units})
         answers = {u.key: {p.name: ask(u.label, p) for p in u.gen.prompts} for u in units}
+        for u in units:
+            for name, value in answers[u.key].items():
+                check_value(f"{u.gen.name}/{name}", value)
 
         made: dict[str, bytes] = {}
         for u in units:

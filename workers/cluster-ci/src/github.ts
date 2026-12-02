@@ -78,13 +78,35 @@ function derLength(n: number): number[] {
 // the file as downloaded and nobody runs openssl.
 export function pemToPkcs8(pem: string): Uint8Array<ArrayBuffer> {
   const text = pem.replace(/\\n/g, "\n");
-  const der = Uint8Array.from(atob(text.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  const body = text.replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+  // atob's own error names no character and no secret. A stray one is most often a
+  // control character a terminal typed into the paste (Ctrl-S is 0x13); say which, and
+  // where, without echoing any of the key.
+  const bad = /[^A-Za-z0-9+/=]/.exec(body);
+  if (bad || !body) throw new Error(pemProblem(text, bad?.[0]));
+  if (body.length % 4) throw new Error(pemProblem(text, undefined, body.length));
+  const der = Uint8Array.from(atob(body), (c) => c.charCodeAt(0));
   if (!/BEGIN RSA PRIVATE KEY/.test(text)) return der;
   // INTEGER 0, then AlgorithmIdentifier { rsaEncryption, NULL }.
   const head = [0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
   const octets = [0x04, ...derLength(der.length)];
   const inner = head.length + octets.length + der.length;
   return Uint8Array.from([0x30, ...derLength(inner), ...head, ...octets, ...der]);
+}
+
+function pemProblem(text: string, ch: string | undefined, length?: number): string {
+  const fix =
+    "store the .pem again (`avc secrets set github-app/private-key`, from a file), then `avc ci app private-key | wrangler secret put GITHUB_APP_PRIVATE_KEY` and `wrangler deploy`, which restarts the Durable Object that holds the old one";
+  if (length !== undefined)
+    return `GITHUB_APP_PRIVATE_KEY is not a PEM key: its ${length} characters of base64 are not a whole number of groups of 4 (one lost in a paste?); ${fix}`;
+  if (ch === undefined) return `GITHUB_APP_PRIVATE_KEY has no key between its BEGIN and END lines; ${fix}`;
+  const code = ch.charCodeAt(0);
+  const line = text.split("\n").findIndex((l) => !/^-----[^-]+-----$/.test(l.trim()) && l.includes(ch)) + 1;
+  const name =
+    code < 0x20 || code === 0x7f
+      ? `the control character 0x${code.toString(16).padStart(2, "0")}${code < 0x20 ? ` (Ctrl-${String.fromCharCode(code + 0x40)})` : ""}`
+      : `a character that is not base64 (U+${code.toString(16).toUpperCase().padStart(4, "0")})`;
+  return `GITHUB_APP_PRIVATE_KEY is not a PEM key: line ${line} has ${name}; ${fix}`;
 }
 
 export class GitHubError extends Error {

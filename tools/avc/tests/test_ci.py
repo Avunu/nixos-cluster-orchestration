@@ -129,6 +129,19 @@ def test_the_apps_sign_in_is_a_jwt_github_would_check():
         ci.app_jwt("42", "not a key")
 
 
+def test_a_stored_key_the_worker_could_not_read_is_not_handed_on(ctx, monkeypatch, capsys):
+    _, pem = rsa_pem()
+    lines = pem.splitlines()
+    lines[3] = lines[3][:10] + "\x13" + lines[3][10:]
+    app_secrets(monkeypatch, {"github-app/private-key": "\n".join(lines) + "\n"})
+    with pytest.raises(AvcError, match=r"not a clean PEM key: line 4 has the control character 0x13 \(Ctrl-S\)"):
+        ci.app(ctx, "private-key")
+    assert capsys.readouterr().out == ""
+    app_secrets(monkeypatch, {"github-app/private-key": pem})
+    ci.app(ctx, "private-key")
+    assert capsys.readouterr().out == pem
+
+
 def test_installations_says_which_of_the_sites_repositories_are_not_covered(ctx, index, monkeypatch, capsys):
     _, pem = rsa_pem()
     asked = app_secrets(monkeypatch, {"github-app/app-id": "42", "github-app/private-key": pem})
