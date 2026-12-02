@@ -663,6 +663,14 @@ def test_a_restart_with_no_node_answering_stays_pending(three, monkeypatch, caps
     assert "avc deploy pending" in out.out + out.err
 
 
+def test_with_no_node_answering_the_nodes_are_probed_once_for_all_restarts(three, monkeypatch):
+    log = _nodes(monkeypatch, answering=set())
+    ship.defer(three, [ship.restart("app-blog"), ship.restart("app-shop")])
+    ship.run_pending(three)
+    assert len(ship.pending(three)) == 2
+    assert sorted(log) == [("node1", "true"), ("node2", "true"), ("node3", "true")]
+
+
 def test_a_job_nomad_does_not_have_yet_needs_no_restart(three, monkeypatch):
     _nodes(monkeypatch, answering={"node1"}, nomad_said=(1, 'No job(s) with prefix or ID "app-blog" found'))
     assert ship.restart("app-blog").run(three)
