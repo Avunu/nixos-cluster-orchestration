@@ -605,9 +605,13 @@ pkgs.testers.runNixOSTest {
             def pinned_dead(_):
                 return nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")["Status"] == "dead"
             def register_again():
-                # As a server does a job the cluster has dead (any-server-registers).
+                # As an operator lets a stopped job go again. Not a nomad-bootstrap restart:
+                # a job stopped with `nomad job stop` stays stopped across those (#31).
+                # -address before the job name: after it, the CLI takes it for a second
+                # argument.
                 retry(pinned_dead, timeout_seconds=300)
-                node3.succeed("systemctl restart nomad-bootstrap.service")
+                node1.succeed(f"NOMAD_TOKEN={NOMAD_TOKEN} nomad job start -detach -address=https://{NODE1}:4646"
+                              f" -namespace={NS} app-pinned")
             def ended(n, app):
                 st = dict(l.split("=", 1) for l in n.succeed(
                     f"systemctl show -p ActiveState -p Job container@{app}.service").splitlines())
