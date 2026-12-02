@@ -288,8 +288,12 @@ pkgs.testers.runNixOSTest {
                 allocs = nomad_api(node1, NODE1, f"/v1/job/app-probe/allocations?namespace={NS}")
                 return len([a for a in allocs if a["ClientStatus"] == "running"]) == 3
             retry(probe_running, timeout_seconds=600)
+            # Not wait_for_unit: that fails at once when the unit is inactive with no
+            # job, which is where a start whose JuiceFS mount timed out (the metadata
+            # database unreachable while Patroni changes leader on a loaded host) leaves
+            # it until Nomad restarts the activate task and that starts it again.
             for n in NODES:
-                n.wait_for_unit("container@probe.service", timeout=300)
+                n.wait_until_succeeds("systemctl is-active --quiet container@probe.service", timeout=420)
 
         def container_ip(n, app):
             return n.succeed(

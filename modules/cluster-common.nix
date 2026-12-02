@@ -220,7 +220,17 @@ in
   # all decrypt does not start (modules/secrets.nix).
   cluster.secrets.gate = [ "nomad.service" ];
 
+  #
+  # A switch that changes the unit restarts it after activation, not stop-before and
+  # start-after (NixOS's default, stopIfChanged): the old agent then serves its client's
+  # heartbeats through the whole activation, and the client is unregistered only for
+  # the restart itself. Stopped first, that gap was the activation's length, which a
+  # busy machine stretched to 13 s, past the servers' 10 s heartbeat_grace, so they
+  # could mark the node down and move its allocations (`promotion-heartbeat-gap` in
+  # checks.voter-growth). Nomad reads its config, certificates and gossip key only at
+  # start or SIGHUP, so the old agent is not disturbed by activation replacing them.
   systemd.services.nomad = net.controlBoundUnit // {
+    stopIfChanged = false;
     reloadTriggers =
       ciphertextHash "nomad-tls" "agent.crt"
       ++ ciphertextHash "nomad-tls" "agent.key"
