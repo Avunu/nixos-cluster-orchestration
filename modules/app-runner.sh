@@ -13,11 +13,11 @@
 # Exit status, which is all `nomad alloc status` shows of why a task ended:
 #   0  Nomad asked it to stop (SIGTERM), and the container stopped
 #   1  the container failed, or never started (what it needs failed: its state's
-#      acquire, its JuiceFS client)
+#      acquire, its JuiceFS client), or systemd refused to start it
 #   2  called wrongly
-#   3  the container stopped cleanly, but not because Nomad asked: an operator's
-#      `systemctl stop`, another node's acquire asking this one to release it
-#      (modules/app-state.nix), the fence, or the guest powering off
+#   3  the container stopped cleanly, or its start was cancelled, but not because Nomad
+#      asked: an operator's `systemctl stop`, another node's acquire asking this one to
+#      release it (modules/app-state.nix), the fence, or the guest powering off
 # Before it exits it says what systemd knows of the unit, on the task's stdout
 # (`nomad alloc logs`), and where the rest is.
 
@@ -42,11 +42,14 @@ props() {
 # ends. Not the journal's lines: nomad-apps cannot read the journal (it is not in
 # systemd-journal, and giving it that would give every task the host's logs), so the
 # last line says where they are.
+# Sets dep_failed when a unit it needs has failed.
+dep_failed=""
 report() {
   local dep inv
   echo "cluster-app-run: $unit: $(props "$unit" ActiveState SubState Result ExecMainCode ExecMainStatus)"
   for dep in $(systemctl show -p Requires -p BindsTo --value "$unit" 2>/dev/null); do
     if systemctl is-failed --quiet "$dep" 2>/dev/null; then
+      dep_failed=$dep
       echo "cluster-app-run: it needs $dep, which failed: $(props "$dep" Result ExecMainCode ExecMainStatus)"
     fi
   done
@@ -76,7 +79,15 @@ trap 'on_stop INT' INT
 # allocation. `wait` below is a builtin a signal interrupts, so the trap runs within
 # moments, and its stop job replaces the start job, queued or running: systemd cancels
 # the start and stops whatever of it had begun.
-systemctl start --no-block "$unit"
+#
+# Refused, it says so like any other end, not with systemctl's own status and only its
+# stderr: polkit refuses a unit this node does not declare, which is a node still on an
+# older generation that Nomad placed a new app on.
+if ! systemctl start --no-block "$unit"; then
+  report
+  echo "cluster-app-run: systemd would not start $unit"
+  exit 1
+fi
 
 # Alive while systemd is doing anything with it: active, reloading (a deploy), activating
 # (systemd restarting it by itself included: a guest reboot, exit 133),
@@ -89,22 +100,34 @@ while :; do
     inactive | failed)
       [ -n "$(show Job)" ] || break
       ;;
-    *) seen=$(show InvocationID) ;;
+    # Nothing: systemd did not answer (a daemon-reexec), so ask again.
+    "") ;;
+    *)
+      inv=$(show InvocationID)
+      seen=${inv:-$seen}
+      ;;
   esac
   sleep 2 &
   wait $! || true
 done
 
-# Inactive is a clean stop, failed a failure. Not Result or ExecMainStatus: systemd may
-# unload a unit that stopped cleanly within moments, and then they read as new [RAN].
+# Failed is a failure, and so is inactive because a unit it needs failed (its start
+# never ran). Any other inactive is a clean stop: one that ran, or a start someone else
+# cancelled, or one that came and went between two polls. Not Result or ExecMainStatus:
+# systemd may unload a unit that stopped cleanly within moments, and then they read as
+# new [RAN].
 report
 if [ "$state" = failed ]; then
   echo "cluster-app-run: $unit failed"
   exit 1
 fi
-if [ -z "$seen" ]; then
-  echo "cluster-app-run: $unit never started"
+if [ -n "$dep_failed" ]; then
+  echo "cluster-app-run: $unit never started: $dep_failed failed"
   exit 1
 fi
-echo "cluster-app-run: $unit stopped, and not because Nomad asked"
+if [ -n "$seen" ]; then
+  echo "cluster-app-run: $unit stopped, and not because Nomad asked"
+else
+  echo "cluster-app-run: $unit stopped before it was seen running, and not because Nomad asked"
+fi
 exit 3
