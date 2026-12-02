@@ -101,6 +101,23 @@ def not_on_installed(name: str) -> str | None:
     return APP_VOLUME_KEY_WHY if name.endswith(APP_VOLUME_KEY) else NOT_ON_INSTALLED.get(name)
 
 
+def never_stored(ctx: Ctx, name: str) -> bool:
+    """Whether no file of generator `name` has ever been in the repository's history: a
+    new app's volume key, as against a lost one, which git still has. Its volume has never
+    been formatted, since nothing could have mounted it, so making the key opens nothing
+    that exists. Anything that can't be asked (no repository, no such generator) is not."""
+    scoped = _scoped(ctx).get(name)
+    if scoped is None:
+        return False
+    paths = [f.stored_as for f in scoped.gen.files if f.stored_as]
+    if not paths:
+        return False
+    try:
+        return repo.git(ctx.root, "log", "--all", "-1", "--format=%H", "--", *paths).strip() == ""
+    except AvcError:
+        return False
+
+
 @dataclass(frozen=True)
 class Scoped:
     """A generator and the machines its values belong to: the one machine that holds a shared
@@ -271,7 +288,10 @@ def provision(ctx: Ctx) -> None:
     left = sorted(absent & cloud_issued(ctx)) if absent else []
     for m in needing:
         needing[m] -= set(left)
-    held = {m: sorted(g for g in needing[m] if not_on_installed(g)) for m in statuses if m in ctx.installed}
+    # Except an app's volume key that has never existed: a new app's, whose volume nothing
+    # has formatted yet. One that git has ever held is lost, not new, and stays held.
+    fresh = {g for names in needing.values() for g in names if g.endswith(APP_VOLUME_KEY) and never_stored(ctx, g)}
+    held = {m: sorted(g for g in needing[m] if not_on_installed(g) and g not in fresh) for m in statuses if m in ctx.installed}
     held = {m: g for m, g in held.items() if g}
     # A shared one is every node's: an installed node holding it keeps the others from
     # making a new one for the fleet.
@@ -288,6 +308,8 @@ def provision(ctx: Ctx) -> None:
         return
     if left:
         ui.info(later)
+    for g in sorted(fresh):
+        ui.info(f"{g}: a new app's volume key (never in git, so no volume has it yet): made like any other")
     for m, st in statuses.items():
         for v in st.missing:
             if v.split("/")[0] in left:
