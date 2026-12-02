@@ -29,7 +29,8 @@
 #     `fence-5xx-reads-empty`)
 #   - no voter is the one that registers jobs: each holds the management token and the
 #     `registrar` login, applies a generation once, and registers again what the
-#     cluster lost (`any-server-registers`). Their raft.db holds working management
+#     cluster lost (`any-server-registers`), but never a job an operator stopped
+#     (`registrar-keeps-stopped`). Their raft.db holds working management
 #     tokens as well, design D6, asserted so that a change shows. A client-only
 #     worker holds none: control-plane-failure.
 #   - node1's Prometheus scrapes, and its Loki receives the logs of, all three
@@ -490,6 +491,30 @@ pkgs.testers.runNixOSTest {
             node3.succeed("systemctl restart nomad-acl-init.service nomad-bootstrap.service")
             said = node3.succeed(f"journalctl -q -o cat --no-pager --after-cursor='{mark}' -u nomad-acl-init -u nomad-bootstrap")
             assert "already applied" in said and "registering" not in said and "policy " not in said, said
+
+            # A job an operator stopped stays stopped (`registrar-keeps-stopped`): it is
+            # dead too, but neither a restart on the same generation nor a first
+            # registration of one (the stamp gone, as after a deploy) starts it again.
+            code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-pinned?namespace={NS}", method="DELETE")
+            assert code == 200, (code, body)
+            node2.wait_until_fails("systemctl is-active --quiet container@pinned.service", timeout=120)
+            for first in (False, True):
+                if first:
+                    node3.succeed("rm /var/lib/nomad-bootstrap/registered")
+                mark = journal_mark(node3)
+                node3.succeed("systemctl restart nomad-bootstrap.service")
+                said = node3.succeed(f"journalctl -q -o cat --no-pager --after-cursor='{mark}' -u nomad-bootstrap")
+                job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
+                running = [a for a in nomad_api(node1, NODE1, f"/v1/job/app-pinned/allocations?namespace={NS}")
+                           if a["DesiredStatus"] == "run"]
+                detail = f"first={first} Stop={job['Stop']} Status={job['Status']} running={len(running)}: {said}"
+                print(f"registrar-keeps-stopped: {detail}")
+                assert job["Stop"] is True and not running and "app-pinned is dead" not in said, detail
+                if first:
+                    # Every other job is registered as at any first time; this one, stopped.
+                    assert "app-pinned is stopped: registering its jobspec, stopped" in said \
+                        and "-nomad-jobs/" in said, detail
+            node2.fail("systemctl is-active --quiet container@pinned.service")
 
             # What the cluster lost, it registers again, with node1 having no part in it.
             code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-pinned?namespace={NS}&purge=true", method="DELETE")
