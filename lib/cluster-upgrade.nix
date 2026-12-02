@@ -130,11 +130,11 @@ pkgs.writeShellApplication {
     fi
 
     ${lib.optionalString (follower != null) ''
-      # The staged rollout (design D22). A new boot stack (the nixpkgs, kernel and library
-      # sources a boot is built from, cluster.deploy.bootStack) is in every node's next
-      # closure at once, and its kernel, initrd and unlock path first run at a reboot. So a
-      # stack that cannot boot would pass every build gate here, activate everywhere, and
-      # stop the whole fleet at its next reboots. The canary takes it first; this node
+      # The staged rollout (design D22). A new boot stack (what the canary's next boot runs
+      # that a switch does not, cluster.deploy.bootStack, lib/boot-stack.nix) is in every
+      # node's next closure at once, and its kernel, initrd and unlock path first run at a
+      # reboot. So a stack that cannot boot would pass every build gate here, activate
+      # everywhere, and stop the whole fleet at its next reboots. The canary takes it first; this node
       # activates it only once the canary has BOOTED it cleanly and published that
       # (lib/deploy-canary-publish.nix), or a human lists this closure by hand. Nothing is
       # activated meanwhile and the profile is untouched, so the default boot entry stays

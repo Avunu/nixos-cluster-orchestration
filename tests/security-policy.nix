@@ -32,9 +32,6 @@
   mkFixtureCluster,
   fixtureCluster,
   fixtureTopology,
-  # This library's flake inputs the boot stack names (agenix, agenix-rekey, lanzaboote,
-  # disko, nixpkgs), to hold each stack value to the lock.
-  libraryInputs,
 }:
 let
   # ── the secure fixture ────────────────────────────────────────────────────
@@ -217,14 +214,20 @@ let
         (
           let
             stackKeys = [
-              "agenix"
-              "agenix-rekey"
-              "disko"
+              "bootloader"
+              "firmware"
+              "initrd"
+              "initrdSecrets"
               "kernel"
-              "lanzaboote"
-              "library"
-              "nixpkgs"
+              "kernelModules"
+              "kernelParams"
+              "mounts"
             ];
+            # What lib/boot-stack.nix names for a system, read straight from it.
+            bootOf = import ../lib/boot-stack.nix { inherit lib; };
+            stackOf = system: system.config.cluster.deploy.bootStack;
+            # The keys two stacks differ in.
+            changed = a: b: lib.filter (k: a.${k} != b.${k}) stackKeys;
             canaryOf = n: (fixtureNode n).config.cluster.deploy.canary;
             # node2 made real, so the site has two nodes.
             twoNodes = lib.recursiveUpdate secureTopology { nodes.node2.provisioned = true; };
@@ -254,52 +257,162 @@ let
               detail = map canaryOf fixtureNodes;
             }
             {
-              name = "every fixture node renders one boot stack, naming its sources by the lock and holding no store reference";
+              name = "every fixture node renders the canary's boot as its boot stack, by built store paths and no string context";
               ok =
                 let
-                  stacks = map (n: (fixtureNode n).config.cluster.deploy.bootStack) fixtureNodes;
+                  stacks = map (n: stackOf (fixtureNode n)) fixtureNodes;
                   first = builtins.head stacks;
                   c = (fixtureNode "node1").config;
-                  # The real, content-addressed store path of a source. Under lazy trees
-                  # an input's outPath is a virtual path that differs per evaluation; this
-                  # is the path its narHash names, the same on every evaluation.
-                  stored =
-                    p:
-                    builtins.unsafeDiscardStringContext (
-                      toString (
-                        builtins.path {
-                          path = p;
-                          name = "source";
-                        }
-                      )
-                    );
                 in
                 lib.all (x: x == first) stacks
                 && lib.attrNames first == stackKeys
-                # The library inputs by the lock's narHash, never by outPath: an outPath
-                # with its context discarded is, under lazy trees, a path that exists in
-                # no store and changes on every evaluation, so no follower would ever
-                # match the canary's key.
-                && lib.all (n: first.${n} == libraryInputs.${n}.narHash && lib.hasPrefix "sha256-" first.${n}) [
-                  "agenix"
-                  "agenix-rekey"
-                  "disko"
-                  "lanzaboote"
-                ]
-                # nixpkgs (the fixture's is the library's) by the store path the lock names.
-                && first.nixpkgs == stored libraryInputs.nixpkgs.outPath
-                && first.nixpkgs == stored pkgs.path
+                # The canary's (node1's) boot, as lib/boot-stack.nix reads it.
+                && first == bootOf c
                 && first.kernel == toString c.boot.kernelPackages.kernel
-                && lib.hasSuffix "-cluster-library-modules" first.library
-                && lib.all (v: lib.hasPrefix builtins.storeDir v) [
-                  first.nixpkgs
-                  first.kernel
-                  first.library
+                && first.initrd == toString c.system.build.initialRamdisk
+                && first.bootloader == toString c.system.build.installBootLoader
+                && lib.all (k: lib.hasPrefix "${builtins.storeDir}/" first.${k}) [
+                  "bootloader"
+                  "firmware"
+                  "initrd"
+                  "initrdSecrets"
+                  "kernel"
+                  "kernelModules"
                 ]
+                # A name, never a dependency: nothing here may pull the canary's boot into a
+                # follower's closure.
                 && lib.all (v: !builtins.hasContext v) (lib.attrValues first)
-                # The secure node shares it: boot security changes no source.
-                && baseline.config.cluster.deploy.bootStack == first;
-              detail = map (n: (fixtureNode n).config.cluster.deploy.bootStack) fixtureNodes;
+                # Why the canary's and not each node's own: an initrd carries per-node values,
+                # so node2's own differs from node1's, and no key the canary published would
+                # ever be the one node2 looks for.
+                && changed first (bootOf (fixtureNode "node2").config) == [ "initrd" ];
+              detail = {
+                stacks = map (n: stackOf (fixtureNode n)) fixtureNodes;
+                node2Own = bootOf (fixtureNode "node2").config;
+              };
+            }
+            {
+              # The secure fixture's node1 is its canary, so its stack is its own boot.
+              name = "boot security is a different boot stack: Lanzaboote's guarded install, the signed command line";
+              ok =
+                stackOf baseline == bootOf baseline.config
+                && lib.hasSuffix "-lzbt-guarded" (stackOf baseline).bootloader
+                && lib.elem "bootloader" (changed (stackOf baseline) (stackOf (fixtureNode "node1")))
+                && lib.elem "kernelParams" (changed (stackOf baseline) (stackOf (fixtureNode "node1")));
+              detail = [
+                (stackOf baseline)
+                (stackOf (fixtureNode "node1"))
+              ];
+            }
+            {
+              # The case that held a real site's followers for a canary reboot: a fix to a
+              # userspace tool in modules/boot-security-core.nix. A cluster-boot-seal of
+              # another content, a unit and a file in /etc change what the node runs (the
+              # positive control: system.path differs) and nothing its next boot runs.
+              name = "a userspace-only change is the same boot stack, so no follower waits for the canary";
+              ok =
+                let
+                  changedNode = secureWith [
+                    (
+                      { pkgs, ... }:
+                      {
+                        environment.systemPackages = [
+                          (lib.hiPrio (pkgs.writeShellScriptBin "cluster-boot-seal" "echo another cluster-boot-seal"))
+                        ];
+                        systemd.services.boot-stack-probe = {
+                          wantedBy = [ "multi-user.target" ];
+                          script = "true";
+                        };
+                        environment.etc."boot-stack-probe".text = "a userspace change";
+                      }
+                    )
+                  ];
+                in
+                toString changedNode.config.system.path != toString baseline.config.system.path
+                && stackOf changedNode == stackOf baseline;
+              detail = stackOf baseline;
+            }
+            (
+              let
+                cases = [
+                  {
+                    module =
+                      { pkgs, ... }:
+                      {
+                        boot.kernelPackages = lib.mkForce pkgs.linuxPackages_6_12;
+                      };
+                    # A kernel rebuilds its modules and the initrd that carries them.
+                    keys = [
+                      "initrd"
+                      "kernel"
+                      "kernelModules"
+                    ];
+                  }
+                  {
+                    module.boot.initrd.availableKernelModules = [ "dummy" ];
+                    keys = [ "initrd" ];
+                  }
+                  {
+                    module.boot.initrd.systemd.services.boot-stack-probe = {
+                      wantedBy = [ "initrd.target" ];
+                      script = "true";
+                    };
+                    keys = [ "initrd" ];
+                  }
+                  {
+                    module.boot.kernelParams = [ "boot_stack_probe=1" ];
+                    keys = [ "kernelParams" ];
+                  }
+                  {
+                    module.fileSystems."/boot-stack-probe" = {
+                      device = "none";
+                      fsType = "tmpfs";
+                    };
+                    keys = [ "mounts" ];
+                  }
+                  {
+                    module.boot.lanzaboote.configurationLimit = lib.mkForce 3;
+                    keys = [ "bootloader" ];
+                  }
+                ];
+                got = map (c: changed (stackOf baseline) (stackOf (secureWith [ c.module ]))) cases;
+              in
+              {
+                # Each one first runs at a reboot, so each must hold the followers for the
+                # canary's. Each names the keys it must change, and must change no other, or
+                # a key that changes with everything would pass.
+                name = "a new kernel, initrd, command line, mount or bootloader is a new boot stack";
+                ok = got == map (c: c.keys) cases;
+                detail = got;
+              }
+            )
+            {
+              # A follower names the canary's boot, so a change to its own boot alone (its
+              # host file here) is not one the canary could vouch for, and is not a new stack.
+              # Its unlock path is the boot contract's to hold.
+              name = "a follower's stack is the canary's boot, not its own";
+              ok =
+                let
+                  twoNodes = lib.recursiveUpdate secureTopology { nodes.node2.provisioned = true; };
+                  site = mkSecure {
+                    topology = twoNodes;
+                    extraModules = [
+                      (
+                        { nodeName, ... }:
+                        {
+                          boot.kernelParams = lib.mkIf (nodeName == "node2") [ "boot_stack_probe=1" ];
+                        }
+                      )
+                    ];
+                  };
+                  node1 = site.nixosConfigurations.node1;
+                  node2 = site.nixosConfigurations.node2;
+                in
+                node2.config.cluster.deploy.canary.role == "follower"
+                && stackOf node2 == bootOf node1.config
+                && stackOf node2 == stackOf node1
+                && bootOf node2.config != bootOf node1.config;
+              detail = null;
             }
             (refuses "two canaries" (withTopology (
               lib.recursiveUpdate twoNodes { nodes.node2.canary = true; }

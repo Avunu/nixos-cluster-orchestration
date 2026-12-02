@@ -112,18 +112,20 @@ in
       type = types.attrsOf types.str;
       default = { };
       description = ''
-        What this node's boot is built from and every node of the site shares: the
-        nixpkgs, kernel and library sources (lib/mk-cluster.nix, modules/pull-deploy.nix).
-        Written to the closure as canonical JSON, `boot-stack`. Nothing per node goes in
-        here, so the canary's file and a follower's are byte for byte the same when they
-        run the same stack. A change is a new boot stack, which a follower activates only
-        after the canary has booted it (`canary` below).
+        What the next boot runs that a switch does not: the kernel and its modules, the
+        initrd, the kernel command line, firmware, the bootloader install and the mounts
+        (lib/boot-stack.nix), of the canary's system on every node of a site with one
+        (modules/pull-deploy.nix). Written to the closure as canonical JSON, `boot-stack`,
+        so the canary's file and a follower's are byte for byte the same when they run the
+        same stack. A change is a new boot stack, which a follower activates only after
+        the canary has booted it (`canary` below). A change to anything else, an app, a
+        userspace tool, a unit, is not, and goes straight through.
 
-        Every value must be a pure function of the sources, identical on every
-        evaluation and every Nix: a lock's narHash, or a content-addressed store path.
-        Never a flake input's `outPath` with its context discarded, which under lazy
-        trees is a virtual path that changes per evaluation, so no follower would ever
-        match the canary's key.
+        Every value must be a pure function of the flake, identical on every evaluation
+        and every Nix: a derivation's output path, or a hash of generated text. Never a
+        flake input's `outPath` with its context discarded, which under lazy trees is a
+        virtual path that changes per evaluation, so no follower would ever match the
+        canary's key.
       '';
     };
 
