@@ -294,6 +294,7 @@ let
           s = x: x * 1000000000;
         in
         unit.Restart == "no"
+        && unit.RestartMode == "direct"
         # Beside it, and still the app's own limit (R8).
         && unit.MemoryMax == "256M"
         && unit.RestartForceExitStatus == "133"

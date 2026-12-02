@@ -691,9 +691,15 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       # Nomad to decide, and the runner stays through it (modules/app-runner.sh). Not
       # left to the runner to see and start again: systemd may unload a unit that
       # stopped cleanly within moments, and with it the exit status that says it was a
-      # reboot [RAN]. And through that restart the unit is activating, not inactive, so
-      # nothing bound to it (its state's hold) stops; a failure is inactive, and does.
+      # reboot [RAN].
       Restart = lib.mkForce "no";
+      # And through that restart the unit goes straight back to activating, rather than
+      # through a stop: a unit that is PartOf the container, as one holding an app's
+      # state has to be, then stays up, where otherwise it was stopped and started
+      # again, a release and an acquire for a reboot. (A unit bound to it with BindsTo
+      # takes the restart down with it either way, and the guest's reboot became a
+      # runner's exit and a Nomad restart [RAN, systemd 262].)
+      RestartMode = "direct";
       MemoryMax = "${toString app.resources.memoryMB}M";
       CPUWeight = 100; # relative fairness; hard CPU quotas revisited in Phase 10
     };
