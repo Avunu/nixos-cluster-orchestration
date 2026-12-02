@@ -4,8 +4,8 @@
 # config fragment with BOTH halves of the design:
 #   (a) a DORMANT systemd-nspawn container (autoStart=false) deployed to every
 #       node, pre-compiled but off until Nomad starts it; and
-#   (b) a rendered Nomad jobspec (a raw_exec wrapper, run as nomad-apps, that
-#       starts and stops container@<name>) collected into
+#   (b) a rendered Nomad jobspec (a raw_exec task, cluster-app-run <name> as
+#       nomad-apps, that starts and stops container@<name>) collected into
 #       system.build.nomadJobs.<name>.
 #
 # Nomad chooses the node. An app with `localState` runs as one allocation, and its
@@ -28,6 +28,7 @@ let
     stopOnClientAfterSeconds
     appsNamespace
     appsUser
+    appRunner
     ;
 in
 {
@@ -251,27 +252,6 @@ let
     # initialises, and the clone would mount over a running database.
     ++ optional isPreview previewRunDir;
 
-  # The raw_exec wrapper: task-alive == container running; SIGTERM stops it
-  # cleanly within kill_timeout. The node-local fencing reconciler (Phase 7)
-  # handles SIGKILL/crash orphans.
-  #
-  # It runs as nomad-apps, not root (`User` below), so it asks systemd over D-Bus,
-  # and polkit allows that account exactly `start` and `stop` of the declared
-  # container@ units (modules/app-container.nix). Not `nixos-container start`: as
-  # anyone but root it fails on `mkdir /var/lib/nixos-containers` [RAN, the
-  # design's spike], and it is only `systemctl start` underneath. `systemctl stop`
-  # waits for the stop, as before, so the stops still nest (tests/freeipa.nix).
-  wrapper = pkgs.writeShellScript "run-${n}" ''
-    set -euo pipefail
-    systemctl=${config.systemd.package}/bin/systemctl
-    cleanup() { "$systemctl" stop container@${n}.service || true; }
-    trap cleanup TERM INT
-    "$systemctl" start container@${n}.service
-    # Block while the unit is active; exit non-zero if it fails => reschedule.
-    while "$systemctl" is-active --quiet container@${n}.service; do sleep 2; done
-    exit 1
-  '';
-
   constraints =
     app.nomad.constraints
     ++ optional usesJfs {
@@ -309,7 +289,14 @@ let
                 # The one account raw_exec does not refuse (modules/cluster-common.nix).
                 # Without it the task would run as the agent, root, and be refused.
                 User = appsUser;
-                Config.command = "${wrapper}";
+                # The one runner every node has (modules/app-runner.sh), at a path that
+                # no nixpkgs bump changes, so a jobspec changes only when what the app
+                # asks of Nomad does (lib/nomad.nix). Which unit it starts is its
+                # argument; polkit is what limits it to the declared ones.
+                Config = {
+                  command = appRunner;
+                  args = [ n ];
+                };
                 KillSignal = "SIGTERM";
                 # Nomad's JSON job API takes durations in NANOSECONDS.
                 KillTimeout = app.nomad.killTimeoutSeconds * 1000000000;
@@ -484,7 +471,7 @@ let
   };
 in
 assert lib.assertMsg (app.nomad.killTimeoutSeconds >= app.stopTimeoutSeconds)
-  "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) is shorter than stopTimeoutSeconds (${toString app.stopTimeoutSeconds}) — Nomad would SIGKILL the wrapper while the container is still stopping cleanly.";
+  "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) is shorter than stopTimeoutSeconds (${toString app.stopTimeoutSeconds}) — Nomad would SIGKILL the runner while the container is still stopping cleanly.";
 assert lib.assertMsg (app.nomad.killTimeoutSeconds <= maxKillTimeoutSeconds)
   "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) exceeds the Nomad client's max_kill_timeout (${toString maxKillTimeoutSeconds}s), which would silently cap it.";
 assert lib.assertMsg (app.tunnel.ingress != { } -> hasTunnel)

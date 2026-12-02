@@ -1575,6 +1575,32 @@
               }
             );
 
+            # ── The app runner ─────────────────────────────────────────────────────
+            # The runner only where jobs are registered, as when it was a store path the
+            # jobs alone referred to: node2, a worker, has no cluster-app-run, and an app
+            # Nomad places there cannot start.
+            runner-on-servers-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "worker-only-runs-an-app";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    environment.extraSetup = lib.mkIf (
+                      config.networking.hostName == "node2"
+                    ) "rm $out/bin/cluster-app-run";
+                  };
+              }
+            );
+
             # ── A late control VLAN (review fix after WS10) ────────────────────────
             # The nixpkgs Nomad unit as it was: ordered only after network-online, three
             # starts in 10 s, 2 s apart. A control address that arrives a minute late

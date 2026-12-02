@@ -16,7 +16,7 @@
 #     over the WireGuard control mesh: a write on one node is read on another
 #   - the mesh: every node has a handshake with both others, and etcd, Loki,
 #     Prometheus and the exporters are reached at mesh addresses
-#   - Nomad starts containers (mk-app-container's raw_exec wrapper) on the
+#   - Nomad starts containers (cluster-app-run, the raw_exec runner) on the
 #     nodes it chose, gated on jfs_ready, with host-decrypted secrets and
 #     JuiceFS bind-mounted in; containers on different nodes reach each other
 #     over the app-VLAN routes, on the one port the probe declares (network.peerAccess:
@@ -169,7 +169,7 @@ let
     };
 
   ctrlIps = lib.mapAttrs (_: n: n.controlIp) nodes;
-  inherit (import ../lib/nomad.nix) appsUser appsUid;
+  inherit (import ../lib/nomad.nix) appsUser appsUid appRunner;
 in
 pkgs.testers.runNixOSTest {
   name = "cluster";
@@ -546,21 +546,23 @@ pkgs.testers.runNixOSTest {
             # by nomad-apps asking systemd, which only the polkit rule allows.
             spec = nomad_api(node1, NODE1, f"/v1/job/app-probe?namespace={NS}")
             users = {t["User"] for g in spec["TaskGroups"] for t in g["Tasks"]}
-            [wrapper] = {t["Config"]["command"] for g in spec["TaskGroups"] for t in g["Tasks"]}
-            wrappers: dict = {}
+            [(command, args)] = {(t["Config"]["command"], tuple(t["Config"]["args"])) for g in spec["TaskGroups"] for t in g["Tasks"]}
+            runners: dict = {}
             for n in NODES:
                 n.succeed("grep -qF '\"container@probe.service\"' /etc/polkit-1/rules.d/10-nixos.rules")
                 n.wait_for_unit("container@probe.service")
-                # The wrapper's own process: the script is its last argument.
-                wrappers[n.name] = sorted(set(n.succeed(f"ps -eo uid=,args= | awk -v c={wrapper} '$NF == c {{print $1}}'").split()))
-            print(f"tasks run as: job {users}, wrappers' uids {wrappers}")
+                # The runner's own process: bash running the script, the app its last argument.
+                runners[n.name] = sorted(set(n.succeed(
+                    "ps -eo uid=,args= | awk '$0 ~ /cluster-app-run/ && $NF == \"probe\" {print $1}'").split()))
+            print(f"tasks run as: job {users}, command {command} {args}, runners' uids {runners}")
             control("containers-start-as-nomad-apps",
-                    users == {"${appsUser}"} and all(v == ["${toString appsUid}"] for v in wrappers.values()),
-                    f"job {users}; wrappers' uids {wrappers}")
+                    users == {"${appsUser}"} and command == "${appRunner}" and args == ("probe",)
+                    and all(v == ["${toString appsUid}"] for v in runners.values()),
+                    f"job {users}, command {command} {args}; runners' uids {runners}")
 
         with subtest("nomad job restart: every probe stops cleanly and starts again"):
-            # The stop is the wrapper's trap (systemctl stop, as nomad-apps), the start a
-            # new wrapper's: both through polkit. A refused stop would leave the
+            # The stop is the runner's trap (systemctl stop, as nomad-apps), the start a
+            # new runner's: both through polkit. A refused stop would leave the
             # container up and its InvocationID unchanged.
             before = {n.name: n.succeed("systemctl show -p InvocationID --value container@probe.service").strip() for n in NODES}
             jmark = {n.name: journal_mark(n) for n in NODES}

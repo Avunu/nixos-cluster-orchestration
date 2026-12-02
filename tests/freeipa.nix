@@ -206,22 +206,24 @@ let
   '';
 
   # The last link of "stops nest": the stop Nomad waits on, within killTimeoutSeconds,
-  # is the wrapper's, and it has to wait for the container. Since WS7 the wrapper runs as
+  # is the runner's, and it has to wait for the container. Since WS7 the runner runs as
   # nomad-apps and stops through polkit, with `systemctl stop`, which blocks until the
   # unit has stopped (its TimeoutStopSec, 300 s, which is inside Nomad's). A
   # `--no-block` stop, or one as an account polkit refuses, would let Nomad think it was
-  # done while FreeIPA was still stopping. Read from the job JSON at build time: reading
-  # it at evaluation would be import-from-derivation.
+  # done while FreeIPA was still stopping. Read from the job JSON and the runner at
+  # build time: reading them at evaluation would be import-from-derivation.
   stopsNestJob = ''
     job=${c.system.build.nomadJobs.demo-idm}
+    runner=${c.system.build.appRunner}/bin/cluster-app-run
     task() { ${pkgs.jq}/bin/jq -r ".Job.TaskGroups[0].Tasks[0].$1" "$job"; }
     user=$(task User)
-    wrapper=$(task Config.command)
     [ "$user" = nomad-apps ] || { echo "FAILED: stops nest: the task runs as '$user', not nomad-apps" >&2; exit 1; }
-    grep -q 'stop container@demo-idm.service' "$wrapper" \
-      || { echo "FAILED: stops nest: the wrapper does not stop container@demo-idm.service" >&2; exit 1; }
-    ! grep -q -- '--no-block' "$wrapper" \
-      || { echo "FAILED: stops nest: the wrapper's stop does not wait" >&2; exit 1; }
+    [ "$(task Config.command)" = ${clusterLib.nomad.appRunner} ] && [ "$(task 'Config.args | join(" ")')" = demo-idm ] \
+      || { echo "FAILED: stops nest: the task is not cluster-app-run demo-idm" >&2; exit 1; }
+    stops=$(grep -E 'systemctl stop "\$unit"' "$runner") \
+      || { echo "FAILED: stops nest: the runner does not stop its container@ unit" >&2; exit 1; }
+    ! grep -q -- '--no-block' <<<"$stops" \
+      || { echo "FAILED: stops nest: the runner's stop does not wait" >&2; exit 1; }
     echo "stops nest: the task runs as $user, and its stop is a blocking systemctl stop"
   '';
 in

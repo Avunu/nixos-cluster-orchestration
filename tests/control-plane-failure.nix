@@ -32,6 +32,10 @@
 #   management-absent-from-workers
 #                                node2, a client-only worker: no management token in
 #                                what it was given or in /var/lib/nomad, and no raft
+#   worker-only-runs-an-app      an app's own job, placed on node2, which is no Nomad
+#                                server and so registers no jobs: its task is the
+#                                runner from node2's own system, and the container
+#                                starts (lib/nomad.nix appRunner)
 #   control-vlan-late-nomad-waits
 #                                node2 boots with its vRack trunk's link off for a
 #                                minute: Nomad can't bind, waits instead of hitting the
@@ -47,7 +51,8 @@
 #                                database is back with nothing else done by hand
 #
 # Every job is held off the fixture's own apps (node pool `ci-hold`), as in
-# tests/cluster-single.nix; the test places its own.
+# tests/cluster-single.nix; the test places its own, and one app of its own
+# (`soloApp`), whose registered job it moves into that pool.
 #
 # Run: nix build .#checks.x86_64-linux.control-plane-failure -L   (needs KVM; ~7 GB RAM)
 {
@@ -169,6 +174,27 @@ let
         )}
       '';
 
+  # An app of the test's own, on both nodes like every app: no state, no JuiceFS, no
+  # tunnel, so its start is the container's alone.
+  soloApp = {
+    clusterApps.solo = {
+      resources = {
+        cpu = 100;
+        memoryMB = 128;
+      };
+      module = {
+        systemd.services.solo = {
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = "true";
+        };
+      };
+    };
+  };
+
   # node1 can be booted with its mesh key removed, by a marker file on its disk: the
   # fixture writer puts every secret back at each activation.
   noKeyModule =
@@ -192,6 +218,7 @@ pkgs.testers.runNixOSTest {
         site.machineModules.node1
         (harness.nodeModule { memoryMB = 3584; })
         noKeyModule
+        soloApp
         extraModule
       ];
       services.nomad.settings.client.node_pool = "ci-hold";
@@ -200,6 +227,7 @@ pkgs.testers.runNixOSTest {
       imports = [
         site.machineModules.node2
         (harness.nodeModule { memoryMB = 2048; })
+        soloApp
         extraModule
       ];
       services.nomad.settings.client.node_pool = "ci-hold";
@@ -346,6 +374,45 @@ pkgs.testers.runNixOSTest {
                     and held and "registrar" not in held
                     and "client" in kinds.values() and "management" not in kinds.values(),
                     detail)
+
+        with subtest("worker-only-runs-an-app: node2, no Nomad server, runs an app's task with the runner it has itself"):
+            # node1 registered app-solo for the default pool, where neither client is: the
+            # same job, in this test's pool and held to node2.
+            spec = nomad_api(node1, NODE1, f"/v1/job/app-solo?namespace={NS}")
+            spec["NodePool"] = "ci-hold"
+            group = spec["TaskGroups"][0]
+            group["Constraints"] = (group.get("Constraints") or []) + [
+                {"LTarget": "''${node.unique.name}", "Operand": "=", "RTarget": "node2"}]
+            code, body = as_token(node1, NODE1, NOMAD_TOKEN, "/v1/jobs", "POST", json.dumps({"Job": spec}))
+            assert code == 200, body
+            def solo_allocs():
+                return [a for a in nomad_api(node1, NODE1, f"/v1/job/app-solo/allocations?namespace={NS}")
+                        if a["ClientStatus"] == "running"]
+            started = True
+            try:
+                retry(lambda _: [a["NodeName"] for a in solo_allocs()] == ["node2"], timeout_seconds=180)
+                node2.wait_until_succeeds("systemctl is-active --quiet container@solo.service", timeout=300)
+            except Exception as e:
+                started = False
+                print(f"worker-only-runs-an-app: not running: {e}")
+            [task] = group["Tasks"]
+            no_bootstrap = node2.execute("systemctl cat nomad-bootstrap.service")[0] != 0
+            runner_uids = sorted(set(node2.succeed(
+                "ps -eo uid=,args= | awk '$0 ~ /cluster-app-run/ && $NF == \"solo\" {print $1}'").split()))
+            events = [(e["Type"], e.get("DisplayMessage", "")) for a in nomad_api(node1, NODE1, f"/v1/job/app-solo/allocations?namespace={NS}")
+                      for e in (a.get("TaskStates") or {}).get("activate", {}).get("Events", [])][-6:]
+            detail = (f"task {task['Config']}; node2 registers no jobs={no_bootstrap}; running on node2 with the container up={started};"
+                      f" runners' uids {runner_uids}; task events {events}")
+            print(f"worker-only-runs-an-app: {detail}")
+            control("worker-only-runs-an-app",
+                    task["Config"] == {"command": "${clusterLib.nomad.appRunner}", "args": ["solo"]}
+                    and no_bootstrap and started and runner_uids == ["${toString clusterLib.nomad.appsUid}"],
+                    detail)
+
+        with subtest("solo stopped: the rest of this test places its own jobs"):
+            code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-solo?namespace={NS}&purge=true", "DELETE")
+            assert code == 200, body
+            node2.wait_until_fails("systemctl is-active --quiet container@solo.service", timeout=180)
 
         with subtest("wg-key-rotation-restarts-networkd: a new private key needs a restart, and the switch gives it one"):
             # An upstream unit: NixOS's settings, the triggers among them, are in its

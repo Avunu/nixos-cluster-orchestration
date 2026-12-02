@@ -248,6 +248,34 @@ let
         c.environment.etc ? "consumer-extra-module"
         && node2.config.environment.etc ? "consumer-extra-module";
     }
+    # A worker that is no Nomad server registers no jobs, so nothing a job names reaches
+    # its closure that way: the runner has to be there for itself. And a job that named a
+    # store path would change with every bash or systemd in nixpkgs, and re-registering
+    # it restarts the app (lib/nomad.nix appRunner).
+    {
+      name = "every node, a Nomad server or not, has the app runner, and a job names it by a path no package bump changes";
+      ok =
+        let
+          hasRunner =
+            n:
+            lib.any (p: (p.meta.mainProgram or null) == "cluster-app-run") n.config.environment.systemPackages;
+          spec = n: n.config.system.build.nomadJobSpecs.probe;
+          task = (lib.head (spec node1).Job.TaskGroups).Tasks;
+          json = n: builtins.unsafeDiscardStringContext (builtins.toJSON (spec n));
+        in
+        !(lib.elem "nomad-server" topology.nodes.node2.tags)
+        && hasRunner node1
+        && hasRunner node2
+        &&
+          map (t: t.Config) task == [
+            {
+              command = "/run/current-system/sw/bin/cluster-app-run";
+              args = [ "probe" ];
+            }
+          ]
+        && !(lib.hasInfix "/nix/store/" (json node1))
+        && json node1 == json node2;
+    }
     {
       name = "grafanaDashboards overrides the default";
       ok = args.clusterSite.grafanaDashboards == dashboards;
