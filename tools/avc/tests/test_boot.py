@@ -14,7 +14,7 @@ from avc import actions
 from avc.cli import build_parser
 from avc.core import deploy_state
 from avc.core.node import Node
-from avc.errors import AvcError
+from avc.errors import Aborted, AvcError
 
 BASENAME = "0" * 32 + "-nixos-system-node1-26.05"
 
@@ -742,8 +742,9 @@ class DrainNode:
     name, host = "node1", "192.0.2.1"
 
     def __init__(self, *, others=(OTHER,), eligible="eligible", allocs=([alloc()], []), held=("demo", ""),
-                 drain_rc=0, undrain_rc=(0,), boots=("old", "new"), nomad_down=False):
+                 drain_rc=0, undrain_rc=(0,), boots=("old", "new"), nomad_down=False, me=None):
         self.others, self.eligible, self.nomad_down = list(others), eligible, nomad_down
+        self.me = me or {}
         self.allocs, self.held, self.drain_rc = list(allocs), list(held), drain_rc
         self.undrain_rc, self.boots = list(undrain_rc), list(boots)
         self.sent: list[str] = []
@@ -759,7 +760,7 @@ class DrainNode:
         if self.nomad_down:
             return cp(1, err="Error querying agent info: connection refused")
         if args == "node status -self -json":
-            return cp(0, json.dumps({"ID": NODE_ID, "Name": "node1", "SchedulingEligibility": self.eligible}))
+            return cp(0, json.dumps({"ID": NODE_ID, "Name": "node1", "SchedulingEligibility": self.eligible, **self.me}))
         if args == "node status -json":
             return cp(0, json.dumps([{"ID": NODE_ID, "Name": "node1", "Status": "ready", "SchedulingEligibility": self.eligible, "Drain": False}, *self.others]))
         if args == f"operator api /v1/node/{NODE_ID}/allocations":
@@ -968,3 +969,108 @@ def test_kill_timeout_reads_each_allocation_s_own_group():
 def test_left_on_names_what_still_runs_and_what_is_held(fast):
     n = DrainNode(allocs=[[alloc(), alloc("app-web", "pending"), alloc("app-old", "complete")]], held=["demo"])
     assert boot_flow.left_on(n, NODE_ID) == ["app-demo (running)", "app-web (pending)", "demo's state, not released"]
+
+
+# ── reboot: stopped part way, and a drain an earlier run left ─────────────
+
+
+def _aborted(*a, **k):
+    raise Aborted
+
+
+def test_escape_at_the_prompt_ends_the_drain(ctx, on, fast, monkeypatch):
+    # The drain does not finish, and the operator leaves the "Reboot anyway?" prompt
+    # (Esc or Ctrl-C there is Aborted): the node is not left drained.
+    monkeypatch.setattr(boot_flow, "DRAIN_MARGIN", 0)
+    n = on(DrainNode(allocs=[[alloc(kill_s=0)]], held=["demo"]))
+    monkeypatch.setattr(ui, "choose", _aborted)
+    with ui.scripted([True]), pytest.raises(Aborted):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted
+    assert n.sent[-1] == "nomad node drain -self -disable -yes"
+
+
+def test_ctrl_c_during_the_wait_ends_the_drain(ctx, on, monkeypatch):
+    n = on(DrainNode(allocs=[[alloc()]], held=["demo"]))
+
+    def interrupt(s):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(boot_flow.time, "sleep", interrupt)
+    with ui.scripted([True]), pytest.raises(KeyboardInterrupt):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted
+    assert n.sent[-1] == "nomad node drain -self -disable -yes"
+
+
+def test_ctrl_c_with_no_way_to_end_the_drain_says_how(ctx, on, monkeypatch, capsys):
+    n = on(DrainNode(allocs=[[alloc()]], held=["demo"], undrain_rc=[1]))
+
+    def interrupt(s):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(boot_flow.time, "sleep", interrupt)
+    with ui.scripted([True]), pytest.raises(KeyboardInterrupt):
+        boot_flow.reboot(ctx, "node1")
+    assert "still drained" in capsys.readouterr().err
+    assert not n.rebooted
+
+
+def test_ctrl_c_while_it_reboots_says_it_is_still_drained(ctx, on, fast, monkeypatch, capsys):
+    n = on(DrainNode())
+
+    def wait_back(node, before, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(boot_flow, "_wait_back", wait_back)
+    with ui.scripted([True]), pytest.raises(KeyboardInterrupt):
+        boot_flow.reboot(ctx, "node1")
+    # Rebooting: too late to end the drain from here, so it says how, once the node is up.
+    assert n.rebooted and n.index("nomad node drain -self -disable") == -1
+    out = " ".join(capsys.readouterr().err.split())
+    assert "still drained" in out and "nomad node drain -self -disable -yes" in out
+
+
+def _avc_drain(was="true", status="complete"):
+    return {"Status": status, "Meta": {"message": boot_flow.DRAIN_MESSAGE, boot_flow.WAS_ELIGIBLE: was}}
+
+
+def _events(*messages):
+    return [{"Message": m, "Subsystem": "Drain"} for m in messages]
+
+
+def test_the_drain_records_whether_the_node_was_eligible(ctx, on, fast):
+    for eligible, was in (("eligible", "true"), ("ineligible", "false")):
+        n = on(DrainNode(eligible=eligible))
+        with ui.scripted([True]):
+            boot_flow.reboot(ctx, "node1")
+        drain = n.sent[n.index("nomad node drain -self -enable")]
+        assert f"-m '{boot_flow.DRAIN_MESSAGE}'" in drain and f"-meta {boot_flow.WAS_ELIGIBLE}={was}" in drain
+
+
+def test_a_drain_an_earlier_run_left_is_ended_eligible(ctx, on, fast):
+    # An earlier run was stopped, or its node came back too slowly: the node is ineligible
+    # only because of avc's own drain, and was eligible before it.
+    me = {"LastDrain": _avc_drain(), "Events": _events("Node drain strategy set", "Node drain complete")}
+    n = on(DrainNode(eligible="ineligible", me=me))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    assert f"-meta {boot_flow.WAS_ELIGIBLE}=true" in n.sent[n.index("nomad node drain -self -enable")]
+    assert n.sent[n.index("nomad node drain -self -disable")] == "nomad node drain -self -disable -yes"
+
+
+def test_was_eligible_tells_avc_s_drain_from_an_operator_s_choice():
+    ineligible = {"SchedulingEligibility": "ineligible"}
+    assert boot_flow.was_eligible({"SchedulingEligibility": "eligible"})
+    assert not boot_flow.was_eligible(ineligible)
+    # avc's own drain, still running or complete: as it was before.
+    assert boot_flow.was_eligible({**ineligible, "LastDrain": _avc_drain(status="draining"), "Events": _events("Node drain strategy set")})
+    assert not boot_flow.was_eligible({**ineligible, "LastDrain": _avc_drain(was="false"), "Events": _events("Node drain complete")})
+    # An operator's drain.
+    assert not boot_flow.was_eligible({**ineligible, "LastDrain": {"Status": "draining", "Meta": {"message": "disk swap"}}})
+    # avc's drain ended, then an operator made it ineligible.
+    me = {**ineligible, "LastDrain": _avc_drain(), "Events": _events("Node drain complete", boot_flow.MADE_INELIGIBLE)}
+    assert not boot_flow.was_eligible(me)
+    # ...and later events that are not about eligibility do not hide that.
+    me["Events"] += [{"Message": "Node heartbeat missed", "Subsystem": "Cluster"}]
+    assert not boot_flow.was_eligible(me)

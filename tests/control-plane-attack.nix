@@ -1042,12 +1042,16 @@ pkgs.testers.runNixOSTest {
             [me1] = nomad_api(node1, CTRL, "/v1/nodes")
             eligible = ("POST", f"/v1/node/{me1['ID']}/eligibility",
                         json.dumps({"NodeID": me1["ID"], "Eligibility": me1["SchedulingEligibility"]}))
+            # And the drain endpoint itself, as avc ends a drain: no drain to end on node1,
+            # and its eligibility kept, so again nothing changes.
+            undrain = ("POST", f"/v1/node/{me1['ID']}/drain",
+                       json.dumps({"NodeID": me1["ID"], "DrainSpec": None, "MarkEligible": False}))
             # role: (policy, what it must be able to do, one thing it must be refused)
             SCOPE = {
                 "fence": ("fence", [("GET", f"/v1/allocations?namespace={NS}", None), ("GET", "/v1/agent/self", None)], jobs),
                 "node-meta": ("node-meta", [nodes], jobs),
                 "registrar": ("registrar", [jobs, ("GET", f"/v1/job/{A_JOB}?namespace={NS}", None), plan], nodes),
-                "avc": ("operator-read", [jobs, ("GET", f"/v1/job/{A_JOB}?namespace={NS}", None), nodes, operator, eligible], plan),
+                "avc": ("operator-read", [jobs, ("GET", f"/v1/job/{A_JOB}?namespace={NS}", None), nodes, operator, eligible, undrain], plan),
             }
             results: dict = {}
             ok = True
