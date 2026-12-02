@@ -456,6 +456,19 @@ let
       fi
     }
 
+    # How many option ROMs (UEFI drivers the firmware loaded from a device: PCR 2,
+    # EV_EFI_BOOT_SERVICES_DRIVER) this boot measured; what sbctl --tpm-eventlog enrolls.
+    measured_oproms() {
+      local yaml
+      yaml=$(tpm2_eventlog "$event_log" 2>/dev/null) || return 1
+      printf '%s\n' "$yaml" | awk '
+        /^- EventNum:/ { pcr = "" }
+        /^  PCRIndex:/ { pcr = $2 }
+        /^  EventType:/ && pcr == "2" && $2 == "EV_EFI_BOOT_SERVICES_DRIVER" { n++ }
+        END { print n + 0 }
+      '
+    }
+
     # How many TPM slots a leg's header holds.
     tpm_tokens() {
       cryptsetup luksDump --dump-json-metadata "$1" \
@@ -550,7 +563,29 @@ let
         # Option ROMs this boot measured go in db by hash, and nothing else. With Microsoft's
         # CA in db, a ROM it signed is logged in PCR 7 before our cert, and bind then refuses
         # (need_own_authority_only).
-        sbctl enroll-keys ${if cfg.enrollMicrosoftKeys then "--microsoft" else "--tpm-eventlog"}
+        ${
+          if cfg.enrollMicrosoftKeys then
+            "sbctl enroll-keys --microsoft"
+          else
+            ''
+              # sbctl's --tpm-eventlog fails when the log holds no option ROM ("could not
+              # find any OpROM entries"): firmware that loads none, or carries its NIC and
+              # NVMe drivers built in, as OVH's Advance servers do. Then there is nothing to
+              # allow by hash, and the node's own keys are the whole db. An unreadable log is
+              # a refusal: it can't say there are none.
+              if ! oproms=$(measured_oproms); then
+                echo "refusing: cannot read the TPM event log ($event_log), so not which option ROMs this boot ran" >&2
+                exit 1
+              fi
+              if [ "$oproms" = 0 ]; then
+                echo "This boot measured no option ROM: enrolling this node's own keys and nothing else."
+                sbctl enroll-keys
+              else
+                echo "This boot measured $oproms option ROM(s): enrolled by hash with the node's own keys."
+                sbctl enroll-keys --tpm-eventlog
+              fi
+            ''
+        }
         echo "Now reboot, and unlock by hand once."
         ;;
       bind)
