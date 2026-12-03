@@ -28,7 +28,8 @@
 # Then the scoped tokens (modules/nomad-acl.nix), from node1, which holds every role:
 #
 #   scoped-tokens                each role's token does its job, and is refused one
-#                                thing outside its policy; none is management
+#                                thing outside its policy; none is management. avc's
+#                                job includes a node write: `avc boot reboot` drains
 #   jwt-tampered-refused         node1's own fence JWT with the role rewritten
 #   jwt-wrong-audience-refused   signed by the real key, for another audience
 #   jwt-unbound-role-refused     signed by the real key, a role with no binding rule
@@ -1036,12 +1037,21 @@ pkgs.testers.runNixOSTest {
             nodes = ("GET", "/v1/nodes", None)
             # operator:read. (The raft configuration wants management.)
             operator = ("GET", "/v1/operator/scheduler/configuration", None)
+            # node:write, as `avc boot reboot` drains and makes eligible again: setting the
+            # eligibility node1 already has, which changes nothing and is still a write.
+            [me1] = nomad_api(node1, CTRL, "/v1/nodes")
+            eligible = ("POST", f"/v1/node/{me1['ID']}/eligibility",
+                        json.dumps({"NodeID": me1["ID"], "Eligibility": me1["SchedulingEligibility"]}))
+            # And the drain endpoint itself, as avc ends a drain: no drain to end on node1,
+            # and its eligibility kept, so again nothing changes.
+            undrain = ("POST", f"/v1/node/{me1['ID']}/drain",
+                       json.dumps({"NodeID": me1["ID"], "DrainSpec": None, "MarkEligible": False}))
             # role: (policy, what it must be able to do, one thing it must be refused)
             SCOPE = {
                 "fence": ("fence", [("GET", f"/v1/allocations?namespace={NS}", None), ("GET", "/v1/agent/self", None)], jobs),
                 "node-meta": ("node-meta", [nodes], jobs),
                 "registrar": ("registrar", [jobs, ("GET", f"/v1/job/{A_JOB}?namespace={NS}", None), plan], nodes),
-                "avc": ("operator-read", [jobs, ("GET", f"/v1/job/{A_JOB}?namespace={NS}", None), nodes, operator], plan),
+                "avc": ("operator-read", [jobs, ("GET", f"/v1/job/{A_JOB}?namespace={NS}", None), nodes, operator, eligible, undrain], plan),
             }
             results: dict = {}
             ok = True

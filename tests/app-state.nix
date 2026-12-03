@@ -23,6 +23,7 @@
 #     app's state on every node;
 #   - a directory from before datasets is adopted where it is, and refused elsewhere;
 #   - a new app is not started empty while a node that might hold it is silent;
+#   - `cluster-state held` names the app on the node that runs it, and on no other;
 #   - the timer does all of it by itself.
 #
 # Run: nix build .#checks.x86_64-linux.app-state -L   (needs KVM)
@@ -178,6 +179,9 @@ pkgs.testers.runNixOSTest {
         assert a.succeed("findmnt -n -o SOURCE /state/clients/demo").strip() == DS
         assert prop(a, "cluster:holder") == "a"
         assert prop(a, "readonly") == "off"
+        # What `avc boot reboot` waits on before it reboots a node: here, a holds it.
+        assert a.succeed("cluster-state held").strip() == "demo"
+        assert b.succeed("cluster-state held").strip() == ""
 
     with subtest("the others receive it: unmounted, read-only, the same snapshot"):
         write(a, "first")
@@ -217,6 +221,9 @@ pkgs.testers.runNixOSTest {
         b.succeed("test \"$(wc -l < /state/clients/demo/data/log)\" -gt 5")
         assert b.succeed("cluster-state where demo").strip() == ""
         assert a.succeed("cluster-state where demo").strip() == "b"
+        # Stopped and released: a has nothing a reboot could take down with it.
+        assert a.succeed("cluster-state held").strip() == ""
+        assert b.succeed("cluster-state held").strip() == "demo"
         # a is a replica now, from the snapshot it handed over.
         write(b, "on-b")
         replicate(b, a, c)
