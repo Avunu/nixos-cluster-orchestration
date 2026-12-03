@@ -275,6 +275,28 @@ let
         r=0
       fi
       echo "cluster_volume_identity_ok $r"
+      # Whether each leg is sealed to the PCR 7 this boot has. The seal itself is the
+      # record: a slot cluster-boot-seal binds holds the TPM policy it was sealed under
+      # (`tpm2-policy-hash`), and for a policy on PCR 7 alone that digest is
+      #   SHA-256(32 zero bytes || TPM_CC_PolicyPCR || one sha256 selection of PCR 7
+      #           || SHA-256(PCR 7's value))
+      # so working it out from the value the TPM holds now and comparing says whether the
+      # TPM would open the leg, without asking it. Read from the header, it is per leg,
+      # right after a --replace, there on nodes bound before this check existed, and gone
+      # with the header on a reinstall. Nothing in a normal boot extends PCR 7 once the
+      # firmware hands over (root could, and that reads as a mismatch, as it should), so
+      # the value now is the one this boot started with. Except after emergency mode's
+      # burn: that boot says so and reports no match at all, since the value the firmware
+      # left is no longer there to compare.
+      if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1; else burned=0; fi
+      echo "cluster_boot_pcr7_burned $burned"
+      policy=""
+      if pcr7=$(tr -dc 0-9A-Fa-f 2>/dev/null < /sys/class/tpm/tpm0/pcr-sha256/7) && [ "''${#pcr7}" = 64 ]; then
+        pcr7=$(printf %s "$pcr7" | tr a-f A-F)
+        digest=$(printf %s "$pcr7" | basenc --base16 -d | sha256sum | cut -d' ' -f1)
+        policy=$(printf '%064d0000017F00000001000B03800000%s' 0 "$digest" | tr a-f A-F \
+          | basenc --base16 -d | sha256sum | cut -d' ' -f1)
+      fi
       for d in ${
         lib.escapeShellArgs (lib.mapAttrsToList (_: v: v.device) config.boot.initrd.luks.devices)
       }; do
@@ -285,6 +307,25 @@ let
           # to no PCR 7, so it opens for whatever is booted on this machine.
           u=$(printf '%s' "$meta" | jq '[.tokens[] | select(.type == "systemd-tpm2") | select((."tpm2-pcrs" // []) | index(7) | not)] | length')
           echo "cluster_boot_tpm_unsealed_tokens{device=\"$d\"} ''${u:-1}"
+          # Only for a leg that is sealed at all: one that is not is TpmBindingMissing's or
+          # TpmBindingUnsealed's. A slot whose policy holds anything besides PCR 7 in the
+          # sha256 bank is none that bind makes, and counts as not matching; so does a PCR 7
+          # that could not be read.
+          sealed=$(printf '%s' "$meta" | jq '[.tokens[] | select(.type == "systemd-tpm2") | select((."tpm2-pcrs" // []) | index(7))] | length')
+          if [ "$burned" = 0 ] && [ "''${sealed:-0}" != 0 ]; then
+            matched=$(printf '%s' "$meta" | jq --arg p "$policy" '[.tokens[] | select(.type == "systemd-tpm2")
+              | select(."tpm2-pcrs" == [7] and (."tpm2-pcr-bank" // "sha256") == "sha256"
+                and (."tpm2-pin" // false) == false and (."tpm2_pcrlock" // false) == false
+                and ((."tpm2_pubkey_pcrs" // []) | length) == 0
+                and $p != "" and ."tpm2-policy-hash" == $p)] | length')
+            [ "''${matched:-0}" != 0 ] && r=1 || r=0
+            echo "cluster_boot_seal_pcr7_match{device=\"$d\"} $r"
+          fi
+        elif [ -e "$d" ]; then
+          # A leg that is there and whose header cannot be read shows neither a binding nor
+          # a seal to this PCR 7, so it reports neither: left out, it would read as fine.
+          echo "cluster_boot_tpm_tokens{device=\"$d\"} 0"
+          echo "cluster_boot_seal_pcr7_match{device=\"$d\"} 0"
         fi
       done
       # Which check the last bind took (cluster-boot-seal need_own_authority_only).
@@ -766,6 +807,12 @@ let
         check_tpm
         mkdir -p "$(dirname "$proof_file")"
         echo "$proof" > "$proof_file"
+        # The audit's metrics say whether each leg is sealed to this PCR 7 (Pcr7Changed), and
+        # they are only as new as its last run: rerun now, so the alert clears with the
+        # rebind and not up to five minutes after it. The bind is done either way.
+        if ! systemctl start cluster-boot-audit.service; then
+          echo "warning: cluster-boot-audit did not run; its metrics catch up within five minutes" >&2
+        fi
         echo "Bound (proof: $proof). Reboot and confirm it unlocks unattended."
         ;;
       check)
@@ -1372,6 +1419,15 @@ in
         };
         cluster-boot-audit = {
           description = "Audit boot security state (metrics)";
+          # Once at boot as well as on the timer. boot_audit.prom is in /var/lib and outlives
+          # a reboot, so until the audit runs, node_exporter would serve what the last boot
+          # found: a seal that matched then, on a boot whose firmware changed since. Before
+          # node_exporter, so that it never does. Not after the ESP mounts: they are nofail,
+          # and a missing disk's would hold multi-user.target for its device timeout. An ESP
+          # still mounting reads as unmounted for one run, which EspNotMounted's `for` absorbs.
+          wantedBy = [ "multi-user.target" ];
+          after = [ "cryptsetup.target" ];
+          before = [ "prometheus-node-exporter.service" ];
           serviceConfig = {
             Type = "oneshot";
             ExecStart = pkgs.writeShellScript "cluster-boot-audit" auditText;

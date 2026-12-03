@@ -159,13 +159,33 @@ def what_the_next_boot_needs():
         rc == 1 and f"{device}: its TPM slot does not open" in out and tokens_in(text)[name] == "1",
         f"rc={rc}\n{out}\n{text}",
     )
+    # The audit tells it from the header alone: that leg's seal is to another PCR 7, the
+    # other leg's to this one. It is what Pcr7Changed fires on.
+    matches, burned, text = seal_audit()
+    control(
+        "audit-sees-seal-to-another-pcr7",
+        matches[name] == "0"
+        and all(v == "1" for n, v in matches.items() if n != name)
+        and burned == "0",
+        f"{matches}\n{text}",
+    )
     # Bound already, so a plain bind refuses and leaves it. --replace is what puts it right,
     # and leaves one slot on each leg. The stale slot does not open, so it authorises
     # nothing: --replace with no key is refused, and the key is what renews it.
     rc_plain, out_plain = bind("--device", device)
     rc_nokey, out_nokey = bind("--replace", passphrase="")
     rc, out = bind("--replace")
+    # The audit's last run, just above, found the stale seal. The bind reruns it, so the
+    # metric is right before anything else runs the audit, and Pcr7Changed clears with the
+    # rebind rather than at the next tick of the timer.
+    left, _, left_text = seal_audit(run=False)
+    control(
+        "bind-reruns-the-audit",
+        rc == 0 and set(left.values()) == {"1"},
+        f"rc={rc} matches left by the bind={left}\n{left_text}",
+    )
     rc_check, out_check = seal_tool("check")
+    matches, _, _ = seal_audit()
     control(
         "bind-replace-renews-a-stale-slot",
         rc_plain != 0
@@ -176,9 +196,33 @@ def what_the_next_boot_needs():
         and recovery_key_opens()
         and rc == 0
         and rc_check == 0
-        and set(tpm_tokens().values()) == {1},
-        f"plain: rc={rc_plain} {out_plain.strip()}; replace: rc={rc} tokens={tpm_tokens()}\n{out}\n"
+        and set(tpm_tokens().values()) == {1}
+        and set(matches.values()) == {"1"},
+        f"plain: rc={rc_plain} {out_plain.strip()}; replace: rc={rc} tokens={tpm_tokens()} matches={matches}\n{out}\n"
         f"check: rc={rc_check}\n{out_check}",
+    )
+
+    # A leg whose header the audit cannot read: it shows neither a binding nor a seal to
+    # this PCR 7, so it must report both as missing, not leave them out and read as fine.
+    # The audit's own cryptsetup is swapped for one that fails, for that one run.
+    script = target.succeed(
+        "systemctl show -p ExecStart --value cluster-boot-audit.service | grep -o '/nix/store/[^ ;]*cluster-boot-audit'"
+    ).strip()
+    tool = target.succeed(
+        f"grep -o '/nix/store/[^:]*-cryptsetup-[^:/]*/bin' {script} | head -1"
+    ).strip() + "/cryptsetup"
+    target.succeed(
+        "printf '#!/bin/sh\\nexit 1\\n' > /root/no-cryptsetup && chmod +x /root/no-cryptsetup",
+        f"mount --bind /root/no-cryptsetup {tool}",
+    )
+    try:
+        unread, _, unread_text = seal_audit()
+    finally:
+        target.succeed(f"umount {tool}")
+    control(
+        "audit-fails-closed-on-unreadable-header",
+        set(unread.values()) == {"0"} and set(tokens_in(unread_text).values()) == {"0"},
+        f"{tool}: matches={unread} tokens={tokens_in(unread_text)}\n{unread_text}",
     )
 
     # The identity secret gone: every generation would halt at its check.
@@ -286,14 +330,16 @@ def install_slot_state():
     text = audit_all()
     unsealed = {n: audit_value(text, f'cluster_boot_tpm_unsealed_tokens{{device="{d}"}}') for n, d in legs}
     tokens = {n: audit_value(text, f'cluster_boot_tpm_tokens{{device="{d}"}}') for n, d in legs}
+    matches, _, _ = seal_audit()
     ok = (
         rc == 0
+        and set(matches.values()) == {None}
         and out.count("NOT SEALED") == len(legs)
         and set(unsealed.values()) == {"1"}
         and set(tokens.values()) == {"1"}
         and set(sealed_tokens().values()) == {0}
     )
-    return ok, f"rc={rc} unsealed={unsealed} tokens={tokens} sealed={sealed_tokens()}\n{out}"
+    return ok, f"rc={rc} unsealed={unsealed} tokens={tokens} sealed={sealed_tokens()} matches={matches}\n{out}"
 
 
 def main():
@@ -426,6 +472,10 @@ def main():
     text = audit_all()
     unsealed = {d: audit_value(text, f'cluster_boot_tpm_unsealed_tokens{{device="{d}"}}') for d in LUKS_DEVICES.values()}
     control("bind-leaves-nothing-unsealed", set(unsealed.values()) == {"0"}, f"{unsealed}\n{text}")
+    # Sealed against the PCR 7 this boot has, so Pcr7Changed stays quiet through the
+    # install's changes of PCR 7: unsealed before, matching from the bind on.
+    matches, _, text = seal_audit()
+    control("audit-seal-matches-after-bind", set(matches.values()) == {"1"}, f"{matches}\n{text}")
     # Bound twice is refused, with a key or without, and the slots stay as they were.
     rc, out = bind()
     rc_none, out_none = bind(passphrase="")
@@ -474,6 +524,12 @@ def main():
     target.wait_for_unit("multi-user.target")
 
     report_tpm()
+    matches, burned, text = seal_audit()
+    control(
+        "audit-seal-matches-the-booted-pcr7",
+        set(matches.values()) == {"1"} and burned == "0",
+        f"{matches}\n{text}",
+    )
 
     failed = target.succeed("systemctl list-units --state=failed,auto-restart --no-legend --plain")
     control("unattended-no-failed-units", failed.strip() == "", failed)

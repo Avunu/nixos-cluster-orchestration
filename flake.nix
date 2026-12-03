@@ -211,6 +211,29 @@
               }
               // args
             );
+          # A module that runs the boot audit with one edit to its text, for the mutants
+          # that take a control out of it.
+          auditEdit =
+            from: to:
+            {
+              config,
+              lib,
+              pkgs,
+              ...
+            }:
+            {
+              systemd.services.cluster-boot-audit.serviceConfig.ExecStart = lib.mkForce (
+                pkgs.writeShellScript "cluster-boot-audit" (
+                  let
+                    edited = lib.replaceStrings from to config.system.build.auditText;
+                  in
+                  # Fails loudly when the text moves, rather than proving nothing.
+                  assert edited != config.system.build.auditText;
+                  edited
+                )
+              );
+            };
+          sealAuditBlind = auditEdit [ ''[ "''${matched:-0}" != 0 ] && r=1 || r=0'' ] [ "r=1" ];
           # Nomad is BSL-licensed (unfree); allow it.
           pkgs = import nixpkgs {
             inherit system;
@@ -1201,6 +1224,54 @@
                       )
                     );
                   };
+              }
+            );
+            # The audit calls every sealed leg sealed to this boot's PCR 7, whatever its slot
+            # names: Pcr7Changed can never fire. A slot sealed to another PCR 7 must show.
+            seal-audit-blind = detach (
+              _:
+              bootTest ./tests/boot-install.nix {
+                mutant = "audit-sees-seal-to-another-pcr7";
+                extraModule = sealAuditBlind;
+              }
+            );
+            # The same, against firmware that changed after the bind.
+            seal-audit-blind-firmware = detach (
+              _:
+              bootTest ./tests/boot-attack.nix {
+                mutant = "sb-toggled-off-seal-audit";
+                extraModule = sealAuditBlind;
+              }
+            );
+            # The audit does not see emergency mode's burn, and compares the burned PCR 7
+            # with the seal: that boot pages as a firmware change.
+            seal-audit-ignores-burn = detach (
+              _:
+              bootTest ./tests/boot-attack.nix {
+                mutant = "audit-says-burned";
+                extraModule = auditEdit [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ] [
+                  "if false; then burned=1"
+                ];
+              }
+            );
+            # A leg whose header the audit cannot read is left out of its metrics, so
+            # Pcr7Changed and TpmBindingMissing read it as fine.
+            seal-audit-skips-unreadable = detach (
+              _:
+              bootTest ./tests/boot-install.nix {
+                mutant = "audit-fails-closed-on-unreadable-header";
+                extraModule = auditEdit [ ''elif [ -e "$d" ]; then'' ] [ "elif false; then" ];
+              }
+            );
+            # The bind leaves the audit's metrics as they were: Pcr7Changed stays up after the
+            # rebind until the timer next runs the audit.
+            bind-leaves-audit-stale = detach (
+              _:
+              bootTest ./tests/boot-install.nix {
+                mutant = "bind-reruns-the-audit";
+                sealEdit = builtins.replaceStrings [ "if ! systemctl start cluster-boot-audit.service; then" ] [
+                  "if false; then"
+                ];
               }
             );
             # ── TPM unlock ─────────────────────────────────────────────────────────

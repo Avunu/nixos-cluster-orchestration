@@ -808,6 +808,27 @@ def tpm_opens(device):
     )
 
 
+def seal_audit(machine=None, run=True):
+    """Runs the boot audit and returns, per leg, whether it finds the leg sealed against
+    this boot's PCR 7 (what Pcr7Changed reads: "1", "0", or None where it exports nothing,
+    a leg not sealed), whether it says PCR 7 was burned, and the whole file. With run=False
+    it reads what the last run left, which is what node_exporter serves."""
+    machine = machine or target
+    if run:
+        machine.succeed("systemctl start cluster-boot-audit.service")
+    text = machine.succeed("cat /var/lib/prometheus-node-exporter-text/boot_audit.prom")
+
+    def value(name):
+        found = re.search(rf"^{re.escape(name)} (\S+)$", text, re.M)
+        return found.group(1) if found else None
+
+    matches = {
+        name: value(f'cluster_boot_seal_pcr7_match{{device="{device}"}}')
+        for name, device in sorted(LUKS_DEVICES.items())
+    }
+    return matches, value("cluster_boot_pcr7_burned"), text
+
+
 def tpm_answer():
     """(rc, output) of asking the TPM for every leg's key from stage 2. rc is 0 only when it
     gives all of them."""
