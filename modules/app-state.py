@@ -4,9 +4,11 @@ The design is in modules/app-state.nix. In short: each app with `localState` has
 dataset of its own, <state>/apps/<app>, mounted at /state/clients/<app> on the one node
 that runs the app (its holder) and kept as an unmounted, read-only replica on the others.
 
-    acquire <app>     container@<app>'s ExecStartPre: stop the app wherever else it
-                      runs, bring the newest copy here, mount it read-write
-    release <app>     its ExecStopPost: a last snapshot, unmount, read-only
+    acquire <app>     cluster-state-hold@<app>'s start, before container@<app>: stop the
+                      app wherever else it runs, bring the newest copy here, mount it
+                      read-write
+    release <app>     its stop, after container@<app> has stopped: a last snapshot,
+                      unmount, read-only
     replicate         the timer: snapshot what this node holds, pull what it doesn't
     serve             one request from a peer, on the mesh (socket-activated)
     status            what this node and its peers hold
@@ -107,13 +109,20 @@ def snaps(name: str) -> list[list]:
     return rows
 
 
-def unit_state(app: str) -> str:
-    return run("systemctl", "show", "-p", "ActiveState", "--value", f"container@{app}.service", check=False).stdout.strip()
+def unit_state(app: str, unit: str = "container") -> str:
+    return run("systemctl", "show", "-p", "ActiveState", "--value", f"{unit}@{app}.service", check=False).stdout.strip()
+
+
+# The unit whose start is acquire and whose stop is release (modules/app-state.nix). It
+# is not the container's ExecStartPre, which runs inside the container's device policy
+# and cannot open /dev/zfs.
+HOLD = "cluster-state-hold"
 
 
 def running(app: str) -> bool:
-    """Starting and stopping count: the first is about to write, the second still is."""
-    return unit_state(app) not in ("inactive", "failed", "")
+    """Starting and stopping count: the first is about to write, the second still is. An
+    acquire in progress is a start (the container itself waits for it, inactive)."""
+    return any(unit_state(app, u) not in ("inactive", "failed", "") for u in ("container", HOLD))
 
 
 def legacy(app: str) -> bool:
@@ -568,7 +577,8 @@ def serve() -> None:
     if do == "release":
         if running(app):
             log(f"{app}: stopped at a peer's request (Nomad placed it there)")
-            run("systemctl", "stop", f"container@{app}.service", check=False, timeout=APPS[app]["fence"] + 30)
+            # Both: an acquire still under way is stopped with the start it was for.
+            run("systemctl", "stop", f"container@{app}.service", f"{HOLD}@{app}.service", check=False, timeout=APPS[app]["fence"] + 30)
         print(json.dumps(local_status()), flush=True)
     elif do == "send":
         since, to = request.get("from"), request.get("to")

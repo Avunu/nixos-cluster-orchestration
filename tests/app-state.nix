@@ -81,6 +81,8 @@ let
 
   app = name: {
     description = "stand-in for the ${name} container";
+    # As nixos-containers sets it on container@: the state's zfs calls must not need it.
+    serviceConfig.DevicePolicy = "closed";
     serviceConfig.ExecStart = pkgs.writeShellScript "app-${name}" ''
       mkdir -p /state/clients/${name}/data
       while true; do
@@ -121,6 +123,12 @@ let
     systemd.services."container@old" = app "old";
     systemd.services."container@fresh" = app "fresh";
 
+    # A release that takes a while, as a large last snapshot would: a restore started as
+    # soon as the stop returns must wait for it rather than be refused.
+    systemd.services."cluster-state-hold@demo".serviceConfig.ExecStop = lib.mkForce [
+      "${pkgs.coreutils}/bin/sleep 10"
+      "/run/current-system/sw/bin/cluster-state release demo"
+    ];
     systemd.timers.cluster-state-replicate.wantedBy = lib.mkForce [ ];
     environment.systemPackages = [ pkgs.jq ];
   };
@@ -203,7 +211,7 @@ pkgs.testers.runNixOSTest {
         assert prop(a, "cluster:holder") == "released" and prop(a, "readonly") == "on"
         assert prop(a, "mounted") == "no"
         b.succeed("grep -qx unsnapshotted /state/clients/demo/data/unsnapshotted")
-        b.fail("journalctl -u container@demo.service | grep -q 'not from a clean stop'")
+        b.fail("journalctl -u cluster-state-hold@demo.service | grep -q 'not from a clean stop'")
         assert prop(b, "cluster:holder") == "b"
         # The log a wrote until it was stopped is the log b goes on with.
         b.succeed("test \"$(wc -l < /state/clients/demo/data/log)\" -gt 5")
@@ -257,10 +265,10 @@ pkgs.testers.runNixOSTest {
         waited = time.time() - began
         # 60 s after a cut-off node's last heartbeat it stops its apps, in up to 5 s here.
         assert waited > 60, f"started after {waited:.0f}s, without waiting for b to have stopped"
-        a.succeed("journalctl -u container@demo.service | grep -q 'b not answering; waiting'")
-        a.succeed("journalctl -u container@demo.service | grep -q 'taking its state from c'")
+        a.succeed("journalctl -u cluster-state-hold@demo.service | grep -q 'b not answering; waiting'")
+        a.succeed("journalctl -u cluster-state-hold@demo.service | grep -q 'taking its state from c'")
         # And says that this start is not a handover, for whoever archives the database.
-        a.succeed("journalctl -u container@demo.service | grep -q 'not from a clean stop'")
+        a.succeed("journalctl -u cluster-state-hold@demo.service | grep -q 'not from a clean stop'")
         a.succeed("grep -qx c-has-it /state/clients/demo/data/c-has-it")
         a.fail("test -e /state/clients/demo/data/only-on-b")
 
@@ -292,7 +300,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a directory from before datasets is adopted where it is, and refused elsewhere"):
         c.succeed("mkdir -p /state/clients/old/data && echo legacy > /state/clients/old/data/row")
         a.fail("systemctl start container@old.service")
-        a.succeed("journalctl -u container@old.service | grep -q \"is a directory on c\"")
+        a.succeed("journalctl -u cluster-state-hold@old.service | grep -q \"is a directory on c\"")
         a.fail("zfs list tank/state/apps/old")
         c.succeed("systemctl start container@old.service")
         assert c.succeed("findmnt -n -o SOURCE /state/clients/old").strip() == "tank/state/apps/old"
@@ -305,7 +313,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a new app is not started empty while a node that might hold it is silent"):
         c.crash()
         a.fail("systemctl start container@fresh.service")
-        a.succeed("journalctl -u container@fresh.service | grep -q 'c cannot be asked for one'")
+        a.succeed("journalctl -u cluster-state-hold@fresh.service | grep -q 'c cannot be asked for one'")
         a.fail("zfs list tank/state/apps/fresh")
         # Said by a person, it is.
         a.succeed("cluster-state init fresh && systemctl start container@fresh.service")
