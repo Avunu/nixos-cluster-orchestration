@@ -311,8 +311,10 @@ in
         # Boot state changed since the bind, and the TPM will not open that leg again. From
         # the boot audit, which works the PCR 7 policy out of the leg's own TPM slot, so it
         # is per leg and true from the minute it is: a planned change (Setup Mode, enroll,
-        # bind) never has a sealed slot that disagrees, and a rebind clears it at the next
-        # audit. Not on how often PCR 7 moved: that paged for a day after every install.
+        # bind) never has a sealed slot that disagrees, and a rebind clears it (the bind
+        # reruns the audit). Not on how often PCR 7 moved: that paged for a day after every
+        # install. A leg whose header the audit cannot read reports 0 too: nothing shows it
+        # sealed to this PCR 7.
         # Silent on a leg that is not sealed (TpmBindingMissing, TpmBindingUnsealed) and on
         # a boot whose PCR 7 emergency mode burned (cluster_boot_pcr7_burned). A seal that
         # matches and still does not open, a cleared TPM, is UnlockTpmFailing's.
@@ -321,7 +323,7 @@ in
           expr = "cluster_boot_seal_pcr7_match == 0";
           severity = "critical";
           summary = "{{ $labels.device }} on {{ $labels.instance }} is sealed to a PCR 7 this boot does not have";
-          description = "Keys enrolled, cleared or added in firmware, or Secure Boot turned off, since the bind. The TPM will not open this leg until the change is explained and the node rebound: `avc boot bind <node> --replace --recovery-key`, the key because this slot no longer opens. The README's 'Who can do what, once sealed' (Recovery) has each firmware change.";
+          description = "Keys enrolled, cleared or added in firmware, or Secure Boot turned off, since the bind. The TPM will not open this leg until the change is explained and the node rebound: `avc boot bind <node> --replace --recovery-key`, the key because this slot no longer opens. The README's 'Who can do what, once sealed' (Recovery) has each firmware change. If the firmware did not change, `cryptsetup luksDump {{ $labels.device }}`: the audit reports a header it cannot read this way too.";
         })
         # From the boot report: the TPM opened every expected leg. The unlock that really ran
         # is the producer, not a trial of the TPM slot in stage 2 (design D24).
@@ -363,7 +365,7 @@ in
           for = "15m";
           severity = "critical";
           summary = "{{ $labels.device }} on {{ $labels.instance }} has no TPM binding";
-          description = "The next reboot waits for a passphrase. `avc boot bind <node> --device {{ $labels.device }}`.";
+          description = "The next reboot waits for a passphrase. `avc boot bind <node> --device {{ $labels.device }}`, or, if `cryptsetup luksDump {{ $labels.device }}` fails, the header is what is wrong.";
         })
         # The install's TPM slot is bound to no PCR, so the TPM gives the disk key to
         # whatever is booted on the machine: a rescue system, another disk. It is meant to

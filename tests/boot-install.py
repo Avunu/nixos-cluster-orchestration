@@ -175,6 +175,15 @@ def what_the_next_boot_needs():
     rc_plain, out_plain = bind("--device", device)
     rc_nokey, out_nokey = bind("--replace", passphrase="")
     rc, out = bind("--replace")
+    # The audit's last run, just above, found the stale seal. The bind reruns it, so the
+    # metric is right before anything else runs the audit, and Pcr7Changed clears with the
+    # rebind rather than at the next tick of the timer.
+    left, _, left_text = seal_audit(run=False)
+    control(
+        "bind-reruns-the-audit",
+        rc == 0 and set(left.values()) == {"1"},
+        f"rc={rc} matches left by the bind={left}\n{left_text}",
+    )
     rc_check, out_check = seal_tool("check")
     matches, _, _ = seal_audit()
     control(
@@ -191,6 +200,29 @@ def what_the_next_boot_needs():
         and set(matches.values()) == {"1"},
         f"plain: rc={rc_plain} {out_plain.strip()}; replace: rc={rc} tokens={tpm_tokens()} matches={matches}\n{out}\n"
         f"check: rc={rc_check}\n{out_check}",
+    )
+
+    # A leg whose header the audit cannot read: it shows neither a binding nor a seal to
+    # this PCR 7, so it must report both as missing, not leave them out and read as fine.
+    # The audit's own cryptsetup is swapped for one that fails, for that one run.
+    script = target.succeed(
+        "systemctl show -p ExecStart --value cluster-boot-audit.service | grep -o '/nix/store/[^ ;]*cluster-boot-audit'"
+    ).strip()
+    tool = target.succeed(
+        f"grep -o '/nix/store/[^:]*-cryptsetup-[^:/]*/bin' {script} | head -1"
+    ).strip() + "/cryptsetup"
+    target.succeed(
+        "printf '#!/bin/sh\\nexit 1\\n' > /root/no-cryptsetup && chmod +x /root/no-cryptsetup",
+        f"mount --bind /root/no-cryptsetup {tool}",
+    )
+    try:
+        unread, _, unread_text = seal_audit()
+    finally:
+        target.succeed(f"umount {tool}")
+    control(
+        "audit-fails-closed-on-unreadable-header",
+        set(unread.values()) == {"0"} and set(tokens_in(unread_text).values()) == {"0"},
+        f"{tool}: matches={unread} tokens={tokens_in(unread_text)}\n{unread_text}",
     )
 
     # The identity secret gone: every generation would halt at its check.

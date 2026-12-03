@@ -321,6 +321,11 @@ let
             [ "''${matched:-0}" != 0 ] && r=1 || r=0
             echo "cluster_boot_seal_pcr7_match{device=\"$d\"} $r"
           fi
+        elif [ -e "$d" ]; then
+          # A leg that is there and whose header cannot be read shows neither a binding nor
+          # a seal to this PCR 7, so it reports neither: left out, it would read as fine.
+          echo "cluster_boot_tpm_tokens{device=\"$d\"} 0"
+          echo "cluster_boot_seal_pcr7_match{device=\"$d\"} 0"
         fi
       done
       # Which check the last bind took (cluster-boot-seal need_own_authority_only).
@@ -802,6 +807,12 @@ let
         check_tpm
         mkdir -p "$(dirname "$proof_file")"
         echo "$proof" > "$proof_file"
+        # The audit's metrics say whether each leg is sealed to this PCR 7 (Pcr7Changed), and
+        # they are only as new as its last run: rerun now, so the alert clears with the
+        # rebind and not up to five minutes after it. The bind is done either way.
+        if ! systemctl start cluster-boot-audit.service; then
+          echo "warning: cluster-boot-audit did not run; its metrics catch up within five minutes" >&2
+        fi
         echo "Bound (proof: $proof). Reboot and confirm it unlocks unattended."
         ;;
       check)
@@ -1409,6 +1420,15 @@ in
         };
         cluster-boot-audit = {
           description = "Audit boot security state (metrics)";
+          # Once at boot as well as on the timer. boot_audit.prom is in /var/lib and outlives
+          # a reboot, so until the audit runs, node_exporter would serve what the last boot
+          # found: a seal that matched then, on a boot whose firmware changed since. Before
+          # node_exporter, so that it never does. Not after the ESP mounts: they are nofail,
+          # and a missing disk's would hold multi-user.target for its device timeout. An ESP
+          # still mounting reads as unmounted for one run, which EspNotMounted's `for` absorbs.
+          wantedBy = [ "multi-user.target" ];
+          after = [ "cryptsetup.target" ];
+          before = [ "prometheus-node-exporter.service" ];
           serviceConfig = {
             Type = "oneshot";
             ExecStart = pkgs.writeShellScript "cluster-boot-audit" auditText;

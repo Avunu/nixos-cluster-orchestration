@@ -808,12 +808,14 @@ def tpm_opens(device):
     )
 
 
-def seal_audit(machine=None):
+def seal_audit(machine=None, run=True):
     """Runs the boot audit and returns, per leg, whether it finds the leg sealed against
     this boot's PCR 7 (what Pcr7Changed reads: "1", "0", or None where it exports nothing,
-    a leg not sealed), whether it says PCR 7 was burned, and the whole file."""
+    a leg not sealed), whether it says PCR 7 was burned, and the whole file. With run=False
+    it reads what the last run left, which is what node_exporter serves."""
     machine = machine or target
-    machine.succeed("systemctl start cluster-boot-audit.service")
+    if run:
+        machine.succeed("systemctl start cluster-boot-audit.service")
     text = machine.succeed("cat /var/lib/prometheus-node-exporter-text/boot_audit.prom")
 
     def value(name):

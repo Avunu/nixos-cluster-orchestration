@@ -222,7 +222,12 @@
             {
               systemd.services.cluster-boot-audit.serviceConfig.ExecStart = lib.mkForce (
                 pkgs.writeShellScript "cluster-boot-audit" (
-                  lib.replaceStrings from to config.system.build.auditText
+                  let
+                    edited = lib.replaceStrings from to config.system.build.auditText;
+                  in
+                  # Fails loudly when the text moves, rather than proving nothing.
+                  assert edited != config.system.build.auditText;
+                  edited
                 )
               );
             };
@@ -1167,6 +1172,26 @@
                 mutant = "audit-says-burned";
                 extraModule = auditEdit [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ] [
                   "if false; then burned=1"
+                ];
+              }
+            );
+            # A leg whose header the audit cannot read is left out of its metrics, so
+            # Pcr7Changed and TpmBindingMissing read it as fine.
+            seal-audit-skips-unreadable = detach (
+              _:
+              bootTest ./tests/boot-install.nix {
+                mutant = "audit-fails-closed-on-unreadable-header";
+                extraModule = auditEdit [ ''elif [ -e "$d" ]; then'' ] [ "elif false; then" ];
+              }
+            );
+            # The bind leaves the audit's metrics as they were: Pcr7Changed stays up after the
+            # rebind until the timer next runs the audit.
+            bind-leaves-audit-stale = detach (
+              _:
+              bootTest ./tests/boot-install.nix {
+                mutant = "bind-reruns-the-audit";
+                sealEdit = builtins.replaceStrings [ "if ! systemctl start cluster-boot-audit.service; then" ] [
+                  "if false; then"
                 ];
               }
             );
