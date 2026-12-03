@@ -1,1 +1,82 @@
 # Changelog
+
+## 1.0.0 (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* the kind needs wordpress-nix v3's NixOS module (package, environmentFiles, settings, profile, migrate); the library's flake.lock must move to that release in the same change. A `wordpress` app file of the v2 shape no longer evaluates, and `wpdb` apps are refused.
+* **avc:** boot install runs the site's installer; stage, identity, and a bind that sends no key
+* an install leaves each leg a TPM slot and the recovery key, and the bind seals it
+* **avc:** secrets on the library's own runner, with age and agenix-rekey; no clan call is left
+* a site's flake, its secrets' layout and every node's decryption key change. Not yet replaced: the tool that runs the generators, the install that makes a node's TPM identity, and avc, which still calls `clan`.
+* a JuiceFS volume per app: its own bucket, keys and metadata database
+* the JuiceFS metadata database on every node (Patroni), no juicefs-meta node
+* every Nomad server registers jobs and applies ACLs; no nomad-leader
+* monitoring on every node; no metrics node, no autoscaler
+* retire the database archive; a state backup to a second target
+* Nomad places every app, and its local state follows it
+* cluster.boot.tang.*, cluster.boot.network.trunk.interface, cluster.boot.clevisPackage, nixosModules.tangServer, topology security.tang and a node's tangIp are removed. Metrics, alerts and boot-event fields that named Clevis or Tang are renamed or removed (cluster_boot_unlock_tpm_devices, cluster_unlock_tpm_ok, cluster_boot_tpm_refusals, cluster_boot_tpm_tokens, TpmBindingMissing, UnlockTpmFailing; boot event field tpm_devices, unlock value tpm). `avc boot bind` takes no advertisement and `avc audit tang-clients` is gone. A bound node needs `avc boot bind --replace` to get its TPM slot.
+
+### Features
+
+* a binary cache for the cluster, an Attic server Nomad places ([98f68dd](https://github.com/Avunu/nixos-cluster-orchestration/commit/98f68dd7e5269ab4bc399cf5e66911de1d26f280))
+* a JuiceFS volume per app: its own bucket, keys and metadata database ([0c39a83](https://github.com/Avunu/nixos-cluster-orchestration/commit/0c39a838a1220911619e649030818570fd85065b))
+* a node's swap partition size, from the topology (swapPerDiskGiB) ([f74e994](https://github.com/Avunu/nixos-cluster-orchestration/commit/f74e994651b2fa296a831f2e9c2e9da406abfc96))
+* a node's swap partition size, from the topology (swapPerDiskGiB) ([4837728](https://github.com/Avunu/nixos-cluster-orchestration/commit/483772813a0c935ff097ae7818bc7e0d1aa67c49))
+* a week of reach in the database archive, and dropping earlier generations ([f2df257](https://github.com/Avunu/nixos-cluster-orchestration/commit/f2df257d32c1e7f804d557b76c50e2603d9ccf74))
+* **alerts:** GitHubTokenStale, before a node's tokens run out ([6a088af](https://github.com/Avunu/nixos-cluster-orchestration/commit/6a088af0fcf62a19c8ff536b02809e1783d218c4))
+* an install leaves each leg a TPM slot and the recovery key, and the bind seals it ([02e6f25](https://github.com/Avunu/nixos-cluster-orchestration/commit/02e6f2571b38a0074a85aaf8e1cc5fab9ac2dbdd))
+* an installer per node, from nixos-install-helper ([3b1c47f](https://github.com/Avunu/nixos-cluster-orchestration/commit/3b1c47ff42c9af7629621874f1b9489d7a1ef9b3))
+* archive app databases to object storage, encrypted in the container ([9a492fb](https://github.com/Avunu/nixos-cluster-orchestration/commit/9a492fb19f0f5a2e2934d70d3746fa01f3e9384a))
+* archive app databases to object storage, encrypted in the container ([975022f](https://github.com/Avunu/nixos-cluster-orchestration/commit/975022fc3c993279d5494d84adaac64b6a813636))
+* **avc:** a host key pin for one run, and an ssh that holds other programs to it ([ab5091a](https://github.com/Avunu/nixos-cluster-orchestration/commit/ab5091ae4ba82b5dcd714d1191f66f1e24059a5f))
+* **avc:** boot install runs the site's installer; stage, identity, and a bind that sends no key ([96fbb05](https://github.com/Avunu/nixos-cluster-orchestration/commit/96fbb05ce6e04e24fdf52b75e251f1a0c1d650b6))
+* **avc:** boot install verifies the rescue system's host key and pins it for the run ([d88d29d](https://github.com/Avunu/nixos-cluster-orchestration/commit/d88d29d59e244739edbe87b79e2385a35880acc6))
+* **avc:** boot install verifies the rescue system's host key, pins it for the whole run, and confirms a new recipient ([2958a2f](https://github.com/Avunu/nixos-cluster-orchestration/commit/2958a2f1886b24b575595958d19425eb2f5dd007))
+* **avc:** secrets on the library's own runner, with age and agenix-rekey; no clan call is left ([4cc46ba](https://github.com/Avunu/nixos-cluster-orchestration/commit/4cc46ba849826995cb07de0464ffbef0c1a81799))
+* **avc:** secrets replace, the one way to a new data-bound key ([cd5835d](https://github.com/Avunu/nixos-cluster-orchestration/commit/cd5835dffad0535320abac2f01268d1c7dcc3f14))
+* **avc:** ship every change by pull request ([f5b308f](https://github.com/Avunu/nixos-cluster-orchestration/commit/f5b308f9c446094f6778d3d6bfe4e6ee6cb6a913))
+* **avc:** ship every change by pull request ([b9a436a](https://github.com/Avunu/nixos-cluster-orchestration/commit/b9a436a20ff0e67be27339d7f8330cadbc218f95))
+* **avc:** the App's values for the Worker, github-repos.json, and who installed the App ([575f74a](https://github.com/Avunu/nixos-cluster-orchestration/commit/575f74a76acb47e3060bf54a8e6a092af0983eff))
+* **cluster-ci:** hand nodes read-only tokens for the site's repositories ([f9cfcf0](https://github.com/Avunu/nixos-cluster-orchestration/commit/f9cfcf073a1c94618c04087077d532339ca119ff))
+* **console:** btop on tty1 instead of a login prompt ([#24](https://github.com/Avunu/nixos-cluster-orchestration/issues/24)) ([10c753a](https://github.com/Avunu/nixos-cluster-orchestration/commit/10c753a4bbfc6331435434be43035671e0a197bf))
+* every Nomad server registers jobs and applies ACLs; no nomad-leader ([6412a04](https://github.com/Avunu/nixos-cluster-orchestration/commit/6412a04a69969258414246f13d57895c2097933f))
+* **fs:** support only the filesystems a node mounts ([#35](https://github.com/Avunu/nixos-cluster-orchestration/issues/35)) ([01c731e](https://github.com/Avunu/nixos-cluster-orchestration/commit/01c731e947881f29659339c4f4077ba85322c28f))
+* initial public release ([e9c8a4d](https://github.com/Avunu/nixos-cluster-orchestration/commit/e9c8a4dc11a988cde374ca939fae9109a7ec8d7a))
+* monitoring on every node; no metrics node, no autoscaler ([77e8a2c](https://github.com/Avunu/nixos-cluster-orchestration/commit/77e8a2cba88714d12fc41f357643a33bec32107b))
+* nodes read GitHub with short-lived tokens from the cluster-ci Worker ([cbfc88b](https://github.com/Avunu/nixos-cluster-orchestration/commit/cbfc88b22029063a7ac2223b9c6890542bcb42ed))
+* Nomad places every app, and its local state follows it ([1c24232](https://github.com/Avunu/nixos-cluster-orchestration/commit/1c242327c5552fee9873fe8e58379c83c6a2ac58))
+* previews per pull request and deploys on merge, from a GitHub App ([3e596b7](https://github.com/Avunu/nixos-cluster-orchestration/commit/3e596b7687336f84b3359c0a6af186c90d08a01a))
+* provision OVH and Cloudflare with OpenTofu, from the topology ([2af2c7e](https://github.com/Avunu/nixos-cluster-orchestration/commit/2af2c7efaf25c748ab3d5ade285b33fa12bc742a))
+* **release:** release the library, and let sites follow a release branch ([#28](https://github.com/Avunu/nixos-cluster-orchestration/issues/28)) ([14a90bc](https://github.com/Avunu/nixos-cluster-orchestration/commit/14a90bc3b7c2aaa8581841023b98ec78f0ea59cb))
+* retire the database archive; a state backup to a second target ([b67da16](https://github.com/Avunu/nixos-cluster-orchestration/commit/b67da16d3251028f8284129a30b6f8c43912a2b1))
+* secrets are the library's own generators, on agenix and agenix-rekey; clan-core is gone ([cb0f70f](https://github.com/Avunu/nixos-cluster-orchestration/commit/cb0f70fbeb954cff56f2ae6a20ab173d7039b1cf))
+* **secrets:** a node's identity file is kept in the repository, encrypted to the operators ([b31ee4d](https://github.com/Avunu/nixos-cluster-orchestration/commit/b31ee4d7cc43f48d9696491d65524fa67be5d3f9))
+* **secrets:** the export names the script's derivation, the master recipients and where a validation hash is recorded ([156d966](https://github.com/Avunu/nixos-cluster-orchestration/commit/156d9662ddbf1d137bed9c932122dd3934823c76))
+* single-plane wordpress kind, tunnel.accountId, flake-update hold/split ([#15](https://github.com/Avunu/nixos-cluster-orchestration/issues/15)) ([16296b0](https://github.com/Avunu/nixos-cluster-orchestration/commit/16296b07c617d058fff3b4ba5b04873f643b3d7e))
+* the JuiceFS metadata database on every node (Patroni), no juicefs-meta node ([5b8484c](https://github.com/Avunu/nixos-cluster-orchestration/commit/5b8484c8f1e1f59e055541a373e481a02d3e90cf))
+* unlock from the TPM alone, without Tang and Clevis ([30c3d37](https://github.com/Avunu/nixos-cluster-orchestration/commit/30c3d378799d262af4787208ba977fff26862618))
+
+
+### Bug Fixes
+
+* a node with no way to the metadata database finishes booting; a mount that ends comes back ([a4764de](https://github.com/Avunu/nixos-cluster-orchestration/commit/a4764de204eea7a146a462134e0209146d1f51bb))
+* **alerts:** Pcr7Changed fires on a seal to another PCR 7, not on PCR 7 moving ([#36](https://github.com/Avunu/nixos-cluster-orchestration/issues/36)) ([a5ea8cd](https://github.com/Avunu/nixos-cluster-orchestration/commit/a5ea8cdd348a1fab607c075d00f9e419e8c9ce4b))
+* **app-state:** acquire and release outside the container's device policy ([#26](https://github.com/Avunu/nixos-cluster-orchestration/issues/26)) ([355c902](https://github.com/Avunu/nixos-cluster-orchestration/commit/355c902f0cb3ac4b3593c844e749ad81b3bb4f51))
+* **avc:** a generator runs as a user with a passwd entry ([28528a8](https://github.com/Avunu/nixos-cluster-orchestration/commit/28528a83e1c534316b8e6dca3c1693c702baed7d))
+* **avc:** boot reboot drains the node first, so a planned reboot moves its apps ([#30](https://github.com/Avunu/nixos-cluster-orchestration/issues/30)) ([d5c815c](https://github.com/Avunu/nixos-cluster-orchestration/commit/d5c815c1829c2bc0dcdf657b4cf0596ee168987e))
+* **avc:** provision leaves the key pairs avc cloud apply issues to it ([796d44e](https://github.com/Avunu/nixos-cluster-orchestration/commit/796d44efdda37496198c1d0b77e79e0bd3fac96b))
+* **avc:** provision leaves the key pairs avc cloud apply issues to it ([1dcd209](https://github.com/Avunu/nixos-cluster-orchestration/commit/1dcd2092ee4d8eabc9b05e82e88268bb53181fcb))
+* **avc:** provision makes a new app's volume key on a running cluster ([#23](https://github.com/Avunu/nixos-cluster-orchestration/issues/23)) ([2153a31](https://github.com/Avunu/nixos-cluster-orchestration/commit/2153a3132e88db6a814a9eca30c46e016b396d0c))
+* **boot:** enroll the node's own keys alone when the boot measured no option ROM ([#21](https://github.com/Avunu/nixos-cluster-orchestration/issues/21)) ([fdaf0e7](https://github.com/Avunu/nixos-cluster-orchestration/commit/fdaf0e78f32738467aa2db9d5c32fa05ad464ce7))
+* **boot:** seal on db when the firmware's event log can't say who verified the boot ([#22](https://github.com/Avunu/nixos-cluster-orchestration/issues/22)) ([9ba4fd3](https://github.com/Avunu/nixos-cluster-orchestration/commit/9ba4fd3ed3ef8610fab46240bfa7018510c251d9))
+* br-wan takes the WAN NIC's MAC; avc boot status says when SSH fails ([#17](https://github.com/Avunu/nixos-cluster-orchestration/issues/17)) ([c342a3c](https://github.com/Avunu/nixos-cluster-orchestration/commit/c342a3c67f2afe48075d3bcc37410ad5b89184f6))
+* **ci:** refuse a GitHub App key the Worker cannot read, and say why ([#20](https://github.com/Avunu/nixos-cluster-orchestration/issues/20)) ([5de1c96](https://github.com/Avunu/nixos-cluster-orchestration/commit/5de1c96a5d31cdcaafc156c4bd560e16c2fd2a48))
+* **cluster-ci:** a report's state is one of ours; a malformed body is refused; a missing App key is named ([870dd62](https://github.com/Avunu/nixos-cluster-orchestration/commit/870dd62ec2711c21410c67b3ad79337f4b1c31b7))
+* **deploy:** key the canary boot stack on built boot outputs, not library sources ([#27](https://github.com/Avunu/nixos-cluster-orchestration/issues/27)) ([699cc4f](https://github.com/Avunu/nixos-cluster-orchestration/commit/699cc4ff2ca3236fd211902a8bd8a3a29ea287d9))
+* jfs-meta-dump-age on a volume with no dump yet ([b6ade38](https://github.com/Avunu/nixos-cluster-orchestration/commit/b6ade381cae3fff2c2a2a8c706a52e00d2cd54b3))
+* **jfs:** a deploy that changes an app's JuiceFS units no longer bounces the app ([#29](https://github.com/Avunu/nixos-cluster-orchestration/issues/29)) ([efa8f4c](https://github.com/Avunu/nixos-cluster-orchestration/commit/efa8f4c997968a1a376f832aab5a07bd15683665))
+* **state:** stopped jobs stay stopped, and a state restore holds the app down ([#31](https://github.com/Avunu/nixos-cluster-orchestration/issues/31)) ([3d0cc8d](https://github.com/Avunu/nixos-cluster-orchestration/commit/3d0cc8df9d3a7bd5f7a7d6bcd660401561325920))
+
+## Changelog
