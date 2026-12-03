@@ -496,6 +496,17 @@ let
 
   net = clusterLib.net;
 
+  # Every app's Nomad task (lib/nomad.nix appRunner). On every node, a worker that
+  # registers no jobs included: Nomad may place an app on any of them.
+  appRunner = pkgs.writeShellApplication {
+    name = "cluster-app-run";
+    runtimeInputs = [
+      config.systemd.package
+      pkgs.coreutils
+    ];
+    text = builtins.readFile ./app-runner.sh;
+  };
+
   # Apps whose tunnel is in another Cloudflare account than the cluster's (tunnel.accountId),
   # and the zones whose records `avc cloud` makes (lib/cloud.nix).
   cf = (topology.cloud or { }).cloudflare or null;
@@ -530,10 +541,11 @@ in
     default = lib.filterAttrs (_: a: a.preview.of == null) config.clusterApps;
   };
 
-  # Keep `config`'s TOP-LEVEL keys static (containers / systemd / system) so the
-  # module system can resolve "does this module define clusterApps?" WITHOUT
-  # forcing config.clusterApps — otherwise the unmatched-definitions / freeform
-  # check recurses (attr-names depending on the very option being merged).
+  # Keep `config`'s TOP-LEVEL keys static (containers / systemd / system /
+  # environment) so the module system can resolve "does this module define
+  # clusterApps?" WITHOUT forcing config.clusterApps — otherwise the
+  # unmatched-definitions / freeform check recurses (attr-names depending on the
+  # very option being merged).
   config =
     let
       frags = mapAttrsToList (
@@ -607,6 +619,9 @@ in
       # conflicting definitions rather than deep-merge (unlike containers /
       # systemd.services, which are attrsOf). Union them into ONE definition.
       system.build.nomadJobs = lib.foldl' (acc: f: acc // (f.system.build.nomadJobs or { })) { } frags;
+      # What tests read the runner's text from (tests/freeipa.nix).
+      system.build.appRunner = appRunner;
+      environment.systemPackages = [ appRunner ];
       system.build.nomadJobSpecs = lib.foldl' (
         acc: f: acc // (f.system.build.nomadJobSpecs or { })
       ) { } frags;
@@ -614,7 +629,7 @@ in
       # What a raw_exec task (nomad-apps, lib/mk-app-container.nix) may ask of
       # systemd: start and stop a container@ unit this host declares, and nothing
       # else. Not restart or reload (a restart is a stop and a start, which is what
-      # `nomad job restart` does through the wrapper), not another unit, not an
+      # `nomad job restart` does through the runner), not another unit, not an
       # undeclared container@ instance (`container@evil` would load from the
       # template). No other rule names this account, so everything else it asks is
       # polkit's default: refused, since no agent can ever answer for it.

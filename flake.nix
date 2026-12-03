@@ -261,6 +261,68 @@
               // args
             );
 
+          # The control plane's own failures, and an app run on the worker
+          # (tests/control-plane-failure.nix).
+          controlPlaneFailure =
+            args:
+            import ./tests/control-plane-failure.nix (
+              {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+              }
+              // args
+            );
+          # control-plane-failure with one string of the fence, or of the app runner,
+          # replaced: the mutant whose named control must go false. Each fails loudly when
+          # the string has moved, rather than proving nothing.
+          fenceEdit =
+            mutant: from: to:
+            controlPlaneFailure {
+              inherit mutant;
+              extraModule =
+                { config, pkgs, ... }:
+                {
+                  systemd.services.nomad-fence.serviceConfig.ExecStart = lib.mkForce (
+                    let
+                      text = config.system.build.nomadFenceText;
+                      edited = builtins.replaceStrings [ from ] [ to ] text;
+                    in
+                    assert edited != text;
+                    "${pkgs.writeShellScript "nomad-fence" edited}"
+                  );
+                };
+            };
+          runnerEdit =
+            mutant: from: to:
+            controlPlaneFailure {
+              inherit mutant;
+              extraModule =
+                { config, pkgs, ... }:
+                let
+                  text = builtins.readFile ./modules/app-runner.sh;
+                  edited = builtins.replaceStrings [ from ] [ to ] text;
+                  runner = pkgs.writeShellApplication {
+                    name = "cluster-app-run";
+                    runtimeInputs = [
+                      config.systemd.package
+                      pkgs.coreutils
+                    ];
+                    text =
+                      assert edited != text;
+                      edited;
+                  };
+                in
+                {
+                  environment.extraSetup = "ln -sfn ${runner}/bin/cluster-app-run $out/bin/cluster-app-run";
+                };
+            };
+
           # One voter to three on the real modules: a single-voter site and the commit that
           # adds two voters, switched on the running nodes (tests/voter-growth.nix).
           voterGrowth =
@@ -1588,6 +1650,168 @@
                     );
                   };
               }
+            );
+
+            # ── The app runner ─────────────────────────────────────────────────────
+            # The runner only where jobs are registered, as when it was a store path the
+            # jobs alone referred to: node2, a worker, has no cluster-app-run, and an app
+            # Nomad places there cannot start.
+            runner-on-servers-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "worker-only-runs-an-app";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    environment.extraSetup = lib.mkIf (
+                      config.networking.hostName == "node2"
+                    ) "rm $out/bin/cluster-app-run";
+                  };
+              }
+            );
+
+            # The runner blocked in `systemctl start`: a stop during the start runs its
+            # trap only once the start has returned, long after Nomad gave up on it.
+            runner-blocking-start = detach (
+              _:
+              clusterTest {
+                mutant = "stop-during-start";
+                extraModule = ./tests/lib/blocking-runner.nix;
+              }
+            );
+            # The same runner counts only `active` as alive: systemd's own restart of a
+            # guest that rebooted ends the task, and Nomad counts a failure.
+            runner-active-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "guest-reboot-restarts-in-place";
+                extraModule = ./tests/lib/blocking-runner.nix;
+              }
+            );
+
+            # container@ as nixos-containers makes it, Restart=on-failure: systemd brings a
+            # killed container back by itself, the runner stays through it, and Nomad
+            # never hears of the failure.
+            systemd-restarts-containers = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "container-failure-is-nomads";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services."container@solo".serviceConfig.Restart = lib.mkOverride 10 "on-failure";
+                  };
+              }
+            );
+            # The fence as it was: only an `active` container is an orphan, so a start
+            # with no allocation runs on until it is up.
+            fence-active-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "fence-stops-starting-orphan";
+                extraModule =
+                  {
+                    config,
+                    lib,
+                    pkgs,
+                    ...
+                  }:
+                  {
+                    systemd.services.nomad-fence.serviceConfig.ExecStart = lib.mkForce (
+                      let
+                        text = config.system.build.nomadFenceText;
+                        edited =
+                          builtins.replaceStrings
+                            [
+                              ''if up "$state" || { [ -n "$job" ] && [ "$state" != deactivating ]; } || up "$hold_state"; then''
+                            ]
+                            [ ''if [ "$state" = active ]; then'' ]
+                            text;
+                      in
+                      # Fails loudly when the states move, rather than proving nothing.
+                      assert edited != text;
+                      "${pkgs.writeShellScript "nomad-fence" edited}"
+                    );
+                  };
+              }
+            );
+
+            # container@ restarting through inactive after a guest's reboot: the unit bound
+            # to it, holding its state, stops there and takes the restart with it.
+            restart-through-inactive = detach (
+              _:
+              controlPlaneFailure {
+                mutant = "guest-reboot-restarts-in-place";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services."container@solo".serviceConfig.RestartMode = lib.mkForce "normal";
+                  };
+              }
+            );
+            # The fence that looks at the container alone: an acquire still running after
+            # the start it was for was cancelled is not its business, and runs on.
+            fence-ignores-hold = detach (
+              _: fenceEdit "fence-stops-orphan-hold" ''|| up "$hold_state"; then'' "; then"
+            );
+            # The fence that clears every failed container with no allocation here, even of
+            # an app Nomad runs nowhere: AppUnitFailed can never fire for it.
+            fence-clears-any-failed = detach (
+              _: fenceEdit "fence-keeps-failed-unplaced" ''&& elsewhere "$app" "$work/allocs"; then'' "; then"
+            );
+            # The runner's start as it was, bare under errexit: refused, it exits with
+            # systemctl's status and says nothing of its own.
+            runner-start-unreported = detach (
+              _:
+              runnerEdit "runner-reports-refusal"
+                ''
+                  if ! systemctl start --no-block "$unit"; then
+                    report
+                    echo "cluster-app-run: systemd would not start $unit"
+                    exit 1
+                  fi
+                ''
+                ''
+                  systemctl start --no-block "$unit"
+                ''
+            );
+            # The runner that calls any end it never saw running a failure.
+            runner-unseen-is-failure = detach (
+              _:
+              runnerEdit "runner-cancelled-start-exits-3" ''if [ -n "$dep_failed" ]; then''
+                ''if [ -n "$dep_failed" ] || [ -z "$seen" ]; then''
             );
 
             # ── A late control VLAN (review fix after WS10) ────────────────────────

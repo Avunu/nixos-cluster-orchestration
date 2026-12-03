@@ -29,6 +29,7 @@
   # (modules/overlay-network.nix), so the uid is a constant too, not looked up.
   # modules/boot-security.nix refuses any other account at this uid.
   appsUser = "nomad-apps";
+
   appsUid = 4096;
 
   # raw_exec refuses every uid in these ranges, which leaves exactly appsUid and
@@ -37,4 +38,11 @@
   # closed in Nix instead: modules/boot-security.nix refuses any account there, and a
   # task can only run as an account that exists.
   rawExecDeniedUids = "0-4095,4097-65535";
+
+  # What every app's task runs, with the app's name as its one argument
+  # (modules/app-runner.sh). A path in the node's own generation, not a store path: a
+  # jobspec names it, so a store path would change every jobspec with every bash or
+  # systemd in nixpkgs, and re-registering them all restarts every app at once. And
+  # every node has it (modules/app-container.nix), a worker that registers no jobs too.
+  appRunner = "/run/current-system/sw/bin/cluster-app-run";
 }

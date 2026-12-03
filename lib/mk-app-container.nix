@@ -4,8 +4,8 @@
 # config fragment with BOTH halves of the design:
 #   (a) a DORMANT systemd-nspawn container (autoStart=false) deployed to every
 #       node, pre-compiled but off until Nomad starts it; and
-#   (b) a rendered Nomad jobspec (a raw_exec wrapper, run as nomad-apps, that
-#       starts and stops container@<name>) collected into
+#   (b) a rendered Nomad jobspec (a raw_exec task, cluster-app-run <name> as
+#       nomad-apps, that starts and stops container@<name>) collected into
 #       system.build.nomadJobs.<name>.
 #
 # Nomad chooses the node. An app with `localState` runs as one allocation, and its
@@ -28,6 +28,7 @@ let
     stopOnClientAfterSeconds
     appsNamespace
     appsUser
+    appRunner
     ;
 in
 {
@@ -251,27 +252,6 @@ let
     # initialises, and the clone would mount over a running database.
     ++ optional isPreview previewRunDir;
 
-  # The raw_exec wrapper: task-alive == container running; SIGTERM stops it
-  # cleanly within kill_timeout. The node-local fencing reconciler (Phase 7)
-  # handles SIGKILL/crash orphans.
-  #
-  # It runs as nomad-apps, not root (`User` below), so it asks systemd over D-Bus,
-  # and polkit allows that account exactly `start` and `stop` of the declared
-  # container@ units (modules/app-container.nix). Not `nixos-container start`: as
-  # anyone but root it fails on `mkdir /var/lib/nixos-containers` [RAN, the
-  # design's spike], and it is only `systemctl start` underneath. `systemctl stop`
-  # waits for the stop, as before, so the stops still nest (tests/freeipa.nix).
-  wrapper = pkgs.writeShellScript "run-${n}" ''
-    set -euo pipefail
-    systemctl=${config.systemd.package}/bin/systemctl
-    cleanup() { "$systemctl" stop container@${n}.service || true; }
-    trap cleanup TERM INT
-    "$systemctl" start container@${n}.service
-    # Block while the unit is active; exit non-zero if it fails => reschedule.
-    while "$systemctl" is-active --quiet container@${n}.service; do sleep 2; done
-    exit 1
-  '';
-
   constraints =
     app.nomad.constraints
     ++ optional usesJfs {
@@ -285,6 +265,64 @@ let
     };
 
   count = if stateful then 1 else app.nomad.count;
+
+  # Nomad's JSON job API takes durations in NANOSECONDS.
+  seconds = x: x * 1000000000;
+  minutes = x: seconds (x * 60);
+
+  # One supervisor: Nomad. container@ restarts by itself only for a guest's reboot (the
+  # unit's Restart, below), and every other end is the runner's exit, which Nomad
+  # restarts or reschedules by these policies, written down rather than left to Nomad's
+  # defaults, which a Nomad upgrade may change.
+  #
+  # Both modes are "fail": after two restarts in 30 minutes the allocation fails, and
+  # the reschedule policy places it again, on another node if one will take it. For a
+  # stateful app too, whose state then moves with it (modules/app-state.nix). A start
+  # refused because of where it is has nowhere else to go but another node: the
+  # acquire of an app whose state is a legacy directory on another node, or one with no
+  # copy here and a peer that cannot be asked. Mode = "delay" would keep such an
+  # allocation restarting, for good, on the node that refuses it.
+  #
+  # A stateful app's restarts wait longer than stopOnClientAfter. A node cut off from
+  # the servers, whose copy another node's acquire has just stopped, would otherwise
+  # start it again, stop the new copy in turn, and hand the app back and forth until its
+  # own allocation is stopped; with the delay its allocation is stopped first. The cost
+  # is that every failure of a stateful app, a crash or an OOM kill too, is down for
+  # that long before its restart: Nomad applies one delay to every exit.
+  #
+  # A stateless app is cheap to move: Nomad's defaults, two restarts 15 s apart.
+  restartPolicy = {
+    Attempts = 2;
+    Interval = minutes 30;
+    Delay = if stateful then seconds (stopOnClientAfterSeconds + 30) else seconds 15;
+    Mode = "fail";
+  };
+  # Nomad's own for a service, written down: again and again, 30 s apart and doubling
+  # to an hour.
+  reschedulePolicy = {
+    Attempts = 0;
+    Interval = 0;
+    Delay = seconds 30;
+    DelayFunction = "exponential";
+    MaxDelay = minutes 60;
+    Unlimited = true;
+  };
+  # A changed job replaces one allocation at a time, by Nomad's defaults written down.
+  # What this cannot promise: an app has no health checks, so "healthy" is only the
+  # runner having run for MinHealthyTime, and the runner runs from the moment it queues
+  # the start. A replacement counts as healthy while its container may still be starting
+  # (up to startTimeout), and the next one is replaced then: an app with several
+  # allocations can have more than one starting at once. No deadline tied to startTimeout
+  # would change that, so there is none.
+  update = {
+    MaxParallel = 1;
+    HealthCheck = "task_states";
+    MinHealthyTime = seconds 10;
+    HealthyDeadline = minutes 5;
+    ProgressDeadline = minutes 10;
+    AutoRevert = false;
+    Stagger = seconds 30;
+  };
 
   # Nomad jobspec (JSON) — submitted by nomad-bootstrap.service (Phase 7).
   job = {
@@ -302,6 +340,9 @@ let
             Name = n;
             Count = count;
             Constraints = constraints;
+            RestartPolicy = restartPolicy;
+            ReschedulePolicy = reschedulePolicy;
+            Update = update;
             Tasks = [
               {
                 Name = "activate";
@@ -309,10 +350,16 @@ let
                 # The one account raw_exec does not refuse (modules/cluster-common.nix).
                 # Without it the task would run as the agent, root, and be refused.
                 User = appsUser;
-                Config.command = "${wrapper}";
+                # The one runner every node has (modules/app-runner.sh), at a path that
+                # no nixpkgs bump changes, so a jobspec changes only when what the app
+                # asks of Nomad does (lib/nomad.nix). Which unit it starts is its
+                # argument; polkit is what limits it to the declared ones.
+                Config = {
+                  command = appRunner;
+                  args = [ n ];
+                };
                 KillSignal = "SIGTERM";
-                # Nomad's JSON job API takes durations in NANOSECONDS.
-                KillTimeout = app.nomad.killTimeoutSeconds * 1000000000;
+                KillTimeout = seconds app.nomad.killTimeoutSeconds;
                 Resources = {
                   CPU = app.resources.cpu;
                   MemoryMB = app.resources.memoryMB;
@@ -335,8 +382,8 @@ let
           }
           // optionalAttrs stateful {
             # Cut off from the servers, this node stops the app by itself, because
-            # they will have started it elsewhere (lib/nomad.nix). Nanoseconds.
-            Disconnect.StopOnClientAfter = stopOnClientAfterSeconds * 1000000000;
+            # they will have started it elsewhere (lib/nomad.nix).
+            Disconnect.StopOnClientAfter = seconds stopOnClientAfterSeconds;
           }
           // optionalAttrs (app.nomad.max > app.nomad.min && !stateful) {
             Scaling = {
@@ -484,7 +531,7 @@ let
   };
 in
 assert lib.assertMsg (app.nomad.killTimeoutSeconds >= app.stopTimeoutSeconds)
-  "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) is shorter than stopTimeoutSeconds (${toString app.stopTimeoutSeconds}) — Nomad would SIGKILL the wrapper while the container is still stopping cleanly.";
+  "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) is shorter than stopTimeoutSeconds (${toString app.stopTimeoutSeconds}) — Nomad would SIGKILL the runner while the container is still stopping cleanly.";
 assert lib.assertMsg (app.nomad.killTimeoutSeconds <= maxKillTimeoutSeconds)
   "clusterApps.${n}: nomad.killTimeoutSeconds (${toString app.nomad.killTimeoutSeconds}) exceeds the Nomad client's max_kill_timeout (${toString maxKillTimeoutSeconds}s), which would silently cap it.";
 assert lib.assertMsg (app.tunnel.ingress != { } -> hasTunnel)
@@ -641,6 +688,27 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       ExecStartPost = optional peerPort "${pkgs.iproute2}/bin/ip link set dev ${peerIf} master br-app up";
       ExecReload = lib.mkForce reloadScript;
       TimeoutStopSec = app.stopTimeoutSeconds;
+      # One supervisor, Nomad, through the runner (restartPolicy above). nixos-containers
+      # restarts a container that fails by itself (Restart=on-failure), and that restart
+      # ran whether or not Nomad still wanted the app here: an allocation Nomad had given
+      # up on and placed elsewhere came back on this node, through acquire again, outside
+      # any allocation, and unfenced while it started. Now a failure ends the unit, the
+      # runner exits 1, and Nomad decides.
+      #
+      # Except a guest's reboot (nspawn exits 133), which upstream's
+      # RestartForceExitStatus=133 still restarts, whatever Restart says: nothing for
+      # Nomad to decide, and the runner stays through it (modules/app-runner.sh). Not
+      # left to the runner to see and start again: systemd may unload a unit that
+      # stopped cleanly within moments, and with it the exit status that says it was a
+      # reboot [RAN].
+      Restart = lib.mkForce "no";
+      # And through that restart the unit goes straight back to activating, rather than
+      # through a stop: a unit that is PartOf the container, as one holding an app's
+      # state has to be, then stays up, where otherwise it was stopped and started
+      # again, a release and an acquire for a reboot. (A unit bound to it with BindsTo
+      # takes the restart down with it either way, and the guest's reboot became a
+      # runner's exit and a Nomad restart [RAN, systemd 262].)
+      RestartMode = "direct";
       MemoryMax = "${toString app.resources.memoryMB}M";
       CPUWeight = 100; # relative fairness; hard CPU quotas revisited in Phase 10
     };

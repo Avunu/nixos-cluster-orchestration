@@ -32,6 +32,27 @@
 #   management-absent-from-workers
 #                                node2, a client-only worker: no management token in
 #                                what it was given or in /var/lib/nomad, and no raft
+#   worker-only-runs-an-app      an app's own job, placed on node2, which is no Nomad
+#                                server and so registers no jobs: its task is the
+#                                runner from node2's own system, and the container
+#                                starts (lib/nomad.nix appRunner)
+#   guest-reboot-restarts-in-place
+#                                that app's guest reboots: systemd starts the container
+#                                again, and its Nomad task neither exits nor restarts
+#   container-failure-is-nomads  its container killed: systemd leaves it failed, and
+#                                Nomad restarts the task, which starts it again
+#   runner-reports-refusal       the runner, refused a unit this node does not declare,
+#                                exits 1 with its report
+#   runner-cancelled-start-exits-3
+#                                on node1, the runner run by hand: a start queued behind
+#                                solo's stand-in acquire, cancelled, is exit 3
+#   runner-dependency-failed-exits-1
+#                                and one whose acquire failed is exit 1, naming it
+#   fence-stops-starting-orphan  on node1, where it has no allocation, solo started and
+#                                held in its boot: the fence stops it while activating
+#   fence-stops-orphan-hold      and the state a failed one leaves held
+#   fence-clears-failed-orphan   and a failed one is reset while solo runs on node2
+#   fence-keeps-failed-unplaced  but left failed once solo runs nowhere
 #   control-vlan-late-nomad-waits
 #                                node2 boots with its vRack trunk's link off for a
 #                                minute: Nomad can't bind, waits instead of hitting the
@@ -47,7 +68,8 @@
 #                                database is back with nothing else done by hand
 #
 # Every job is held off the fixture's own apps (node pool `ci-hold`), as in
-# tests/cluster-single.nix; the test places its own.
+# tests/cluster-single.nix; the test places its own, and one app of its own
+# (`soloApp`), whose registered job it moves into that pool.
 #
 # Run: nix build .#checks.x86_64-linux.control-plane-failure -L   (needs KVM; ~7 GB RAM)
 {
@@ -169,6 +191,62 @@ let
         )}
       '';
 
+  # An app of the test's own, on both nodes like every app: no state, no JuiceFS, no
+  # tunnel, so its start is the container's own, after a stand-in for a unit that holds
+  # a stateful app's state (cluster-state-hold@), wired as such a unit has to be: the
+  # container requires it and starts after it, and it is PartOf the container, so the
+  # container's stop is its stop. Not BindsTo: when nspawn exits for a guest's reboot
+  # and systemd still has the guest's leftover processes to kill (KillMode=mixed), a
+  # unit bound to the container stops it, and its restart with it, whatever its
+  # RestartMode [RAN, systemd 262]. A failed container leaves the state held, which
+  # the fence releases once Nomad has no allocation here. It acquires nothing: it
+  # succeeds at once, unless
+  # /run/ci-hold-solo says to hang ("sleep") or fail ("fail"), which the runner and
+  # fence subtests use for a start queued behind an acquire, and one whose acquire
+  # failed.
+  soloApp = {
+    systemd.services."container@solo" = {
+      requires = [ "cluster-state-hold@solo.service" ];
+      after = [ "cluster-state-hold@solo.service" ];
+    };
+    systemd.services."cluster-state-hold@solo" = {
+      partOf = [ "container@solo.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        case "$(cat /run/ci-hold-solo 2>/dev/null || true)" in
+          sleep) sleep 600 ;;
+          fail) exit 1 ;;
+        esac
+      '';
+    };
+    clusterApps.solo = {
+      resources = {
+        cpu = 100;
+        memoryMB = 128;
+      };
+      module = {
+        systemd.services.solo = {
+          wantedBy = [ "multi-user.target" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          # The fence subtests hold the guest's boot here, and with it the container's
+          # start (nspawn waits for the guest to say it is ready).
+          script = ''
+            if [ -e /var/lib/ci-slow-start ]; then
+              touch /var/lib/ci-slow-started
+              sleep "$(cat /var/lib/ci-slow-start)"
+            fi
+          '';
+        };
+      };
+    };
+  };
+
   # node1 can be booted with its mesh key removed, by a marker file on its disk: the
   # fixture writer puts every secret back at each activation.
   noKeyModule =
@@ -192,6 +270,7 @@ pkgs.testers.runNixOSTest {
         site.machineModules.node1
         (harness.nodeModule { memoryMB = 3584; })
         noKeyModule
+        soloApp
         extraModule
       ];
       services.nomad.settings.client.node_pool = "ci-hold";
@@ -200,6 +279,7 @@ pkgs.testers.runNixOSTest {
       imports = [
         site.machineModules.node2
         (harness.nodeModule { memoryMB = 2048; })
+        soloApp
         extraModule
       ];
       services.nomad.settings.client.node_pool = "ci-hold";
@@ -235,6 +315,12 @@ pkgs.testers.runNixOSTest {
     NODES = [node1, node2]
     VRACK2 = "${testTopology.nodes.node2.vrackInterface}"
     CTRL_VLAN = ${toString testTopology.vlans.control.id}
+
+    def journal_mark(n):
+        # Where the journal ends now, as a cursor for `--after-cursor` (as in tests/cluster.nix).
+        out = n.succeed("journalctl -q -n 1 --show-cursor --no-pager | tail -n 1").strip()
+        assert out.startswith("-- cursor: "), f"{n.name}: no journal cursor: {out!r}"
+        return out[len("-- cursor: "):]
 
     def mesh_up(a, b, timeout=90):
         a.wait_until_succeeds(f"ping -c1 -W2 {MESH[b.name]}", timeout=timeout)
@@ -345,6 +431,262 @@ pkgs.testers.runNixOSTest {
                     not present and readers == [] and no_raft
                     and held and "registrar" not in held
                     and "client" in kinds.values() and "management" not in kinds.values(),
+                    detail)
+
+        with subtest("worker-only-runs-an-app: node2, no Nomad server, runs an app's task with the runner it has itself"):
+            # node1 registered app-solo for the default pool, where neither client is: the
+            # same job, in this test's pool and held to node2.
+            spec = nomad_api(node1, NODE1, f"/v1/job/app-solo?namespace={NS}")
+            spec["NodePool"] = "ci-hold"
+            group = spec["TaskGroups"][0]
+            group["Constraints"] = (group.get("Constraints") or []) + [
+                {"LTarget": "''${node.unique.name}", "Operand": "=", "RTarget": "node2"}]
+            code, body = as_token(node1, NODE1, NOMAD_TOKEN, "/v1/jobs", "POST", json.dumps({"Job": spec}))
+            assert code == 200, body
+            def solo_allocs():
+                return [a for a in nomad_api(node1, NODE1, f"/v1/job/app-solo/allocations?namespace={NS}")
+                        if a["ClientStatus"] == "running"]
+            started = True
+            try:
+                retry(lambda _: [a["NodeName"] for a in solo_allocs()] == ["node2"], timeout_seconds=180)
+                node2.wait_until_succeeds("systemctl is-active --quiet container@solo.service", timeout=300)
+            except Exception as e:
+                started = False
+                print(f"worker-only-runs-an-app: not running: {e}")
+            [task] = group["Tasks"]
+            no_bootstrap = node2.execute("systemctl cat nomad-bootstrap.service")[0] != 0
+            runner_uids = sorted(set(node2.succeed(
+                "ps -eo uid=,args= | awk '$0 ~ /cluster-app-run/ && $NF == \"solo\" {print $1}'").split()))
+            events = [(e["Type"], e.get("DisplayMessage", "")) for a in nomad_api(node1, NODE1, f"/v1/job/app-solo/allocations?namespace={NS}")
+                      for e in (a.get("TaskStates") or {}).get("activate", {}).get("Events", [])][-6:]
+            detail = (f"task {task['Config']}; node2 registers no jobs={no_bootstrap}; running on node2 with the container up={started};"
+                      f" runners' uids {runner_uids}; task events {events}")
+            print(f"worker-only-runs-an-app: {detail}")
+            control("worker-only-runs-an-app",
+                    task["Config"] == {"command": "${clusterLib.nomad.appRunner}", "args": ["solo"]}
+                    and no_bootstrap and started and runner_uids == ["${toString clusterLib.nomad.appsUid}"],
+                    detail)
+
+        with subtest("guest-reboot-restarts-in-place: a guest that reboots is back, and Nomad saw nothing"):
+            # nspawn exits 133 for a guest's reboot, and systemd starts the unit again by
+            # itself (RestartForceExitStatus). The runner rides that out: activating is
+            # alive. A runner that counted only `active` exited 1, and every reboot was a
+            # task failure, and the third in 30 minutes a reschedule.
+            # And solo's stand-in hold, part of the container, stays up through it
+            # (RestartMode=direct): without that, the restart passes through a stop of
+            # the container, and the hold is released and acquired again.
+            def solo_unit():
+                return dict(l.split("=", 1) for l in node2.succeed(
+                    "systemctl show -p ActiveState -p InvocationID -p NRestarts container@solo.service").splitlines())
+            def solo_task():
+                # (allocation, task restarts); (None, -1) while it has no running allocation.
+                running = solo_allocs()
+                if len(running) != 1:
+                    return None, -1
+                return running[0]["ID"], running[0]["TaskStates"]["activate"]["Restarts"]
+            before, task_before = solo_unit(), solo_task()
+            hold_inv = "systemctl show -p InvocationID --value cluster-state-hold@solo.service"
+            hold_before = node2.succeed(hold_inv).strip()
+            runner_before = node2.succeed("pgrep -o -u ${toString clusterLib.nomad.appsUid} -f cluster-app-run").split()
+            node2.execute("timeout 30 nixos-container run solo -- systemctl reboot")
+            back = True
+            try:
+                node2.wait_until_succeeds(
+                    "systemctl is-active --quiet container@solo.service"
+                    f" && test \"$(systemctl show -p InvocationID --value container@solo.service)\" != {before['InvocationID']}",
+                    timeout=300)
+            except Exception:
+                back = False
+            time.sleep(5)
+            after, task_after = solo_unit(), solo_task()
+            runner_after = node2.succeed("pgrep -o -u ${toString clusterLib.nomad.appsUid} -f cluster-app-run || true").split()
+            hold_after = node2.succeed(hold_inv).strip()
+            detail = (f"unit {before} -> {after}, back={back}; allocation and task restarts {task_before} -> {task_after};"
+                      f" runner {runner_before} -> {runner_after}; hold invocation {hold_before} -> {hold_after}")
+            print(f"guest-reboot-restarts-in-place: {detail}")
+            control("guest-reboot-restarts-in-place",
+                    back and int(after["NRestarts"]) == int(before["NRestarts"]) + 1
+                    and task_after == task_before and runner_after == runner_before
+                    and hold_before != "" and hold_after == hold_before,
+                    detail)
+
+        with subtest("container-failure-is-nomads: a container that dies is not restarted by systemd, but by Nomad"):
+            # Restart=no on container@ (lib/mk-app-container.nix): the runner exits 1,
+            # and Nomad's restart policy decides. systemd's own Restart=on-failure would
+            # bring it back with the runner staying through it, so Nomad would never
+            # know, and on a node Nomad had moved on from, it came back unasked.
+            before, task_before = solo_unit(), solo_task()
+            # The guest's init killed: the container dies, and nspawn exits with a failure.
+            # Not nspawn itself: killed, it leaves its unix-export mount behind, and the
+            # next start refuses on it once ("Mount point ... exists already").
+            node2.succeed("kill -KILL $(machinectl show solo -p Leader --value)")
+            back = True
+            try:
+                node2.wait_until_succeeds(
+                    "systemctl is-active --quiet container@solo.service"
+                    f" && test \"$(systemctl show -p InvocationID --value container@solo.service)\" != {before['InvocationID']}",
+                    timeout=300)
+                retry(lambda _: solo_task()[1] > task_before[1], timeout_seconds=60)
+            except Exception:
+                back = False
+            after, task_after = solo_unit(), solo_task()
+            [alloc] = [a for a in nomad_api(node1, NODE1, f"/v1/job/app-solo/allocations?namespace={NS}") if a["ClientStatus"] == "running"]
+            events = [(e["Type"], e.get("ExitCode")) for e in alloc["TaskStates"]["activate"]["Events"]][-5:]
+            detail = (f"unit {before} -> {after}, back={back}; allocation and task restarts {task_before} -> {task_after};"
+                      f" task events {events}")
+            print(f"container-failure-is-nomads: {detail}")
+            control("container-failure-is-nomads",
+                    # A start by hand (the runner's) counts from 0; one systemd made would be 1.
+                    back and after["NRestarts"] == "0"
+                    and task_after[0] == task_before[0] and task_after[1] > task_before[1]
+                    and ("Terminated", 1) in events,
+                    detail)
+
+        # On node1, where Nomad has no allocation of solo (it runs on node2): the timer
+        # stopped, so that only the runs below act, and nothing left held or failed.
+        SOLO_ROOT = "/var/lib/nixos-containers/solo/var/lib"
+        def solo_starting():
+            node1.succeed(f"mkdir -p {SOLO_ROOT} && rm -f {SOLO_ROOT}/ci-slow-started && echo 600 > {SOLO_ROOT}/ci-slow-start"
+                          " && systemctl start --no-block container@solo.service")
+            node1.wait_until_succeeds(f"test -e {SOLO_ROOT}/ci-slow-started", timeout=300)
+            return node1.succeed("systemctl show -p ActiveState --value container@solo.service").strip()
+        def fence_once():
+            mark = journal_mark(node1)
+            node1.succeed("systemctl start nomad-fence.service")
+            return node1.succeed(f"journalctl -u nomad-fence.service --after-cursor='{mark}' --no-pager -o cat")
+        def solo1(unit="container"):
+            return dict(l.split("=", 1) for l in node1.succeed(
+                f"systemctl show -p ActiveState -p Result -p Job {unit}@solo.service").splitlines())
+        def solo1_clean():
+            node1.succeed(f"rm -f /run/ci-hold-solo {SOLO_ROOT}/ci-slow-start {SOLO_ROOT}/ci-slow-started"
+                          " && systemctl stop container@solo.service cluster-state-hold@solo.service"
+                          " && systemctl reset-failed container@solo.service cluster-state-hold@solo.service ci-runner.service || true")
+        def run_by_hand():
+            # The runner as its task runs it: nomad-apps, through polkit. Its status and
+            # what it said, once it has ended.
+            node1.succeed("systemd-run --unit=ci-runner -p User=${clusterLib.nomad.appsUser} -p RemainAfterExit=yes"
+                          " ${clusterLib.nomad.appRunner} solo")
+        def runner_ended():
+            node1.wait_until_succeeds("test \"$(systemctl show -p SubState --value ci-runner.service)\" = exited"
+                                      " || systemctl is-failed --quiet ci-runner.service", timeout=120)
+            code = int(node1.succeed("systemctl show -p ExecMainStatus --value ci-runner.service").strip())
+            said = node1.succeed("journalctl -u ci-runner.service --no-pager -o cat")
+            return code, said
+        node1.succeed("systemctl stop nomad-fence.timer")
+
+        with subtest("runner-reports-refusal: a start systemd refuses ends like any other, with the runner's report"):
+            # polkit refuses the start of a unit this node does not declare, as on a node
+            # still on a generation without the app. The runner used to die there by
+            # errexit, with systemctl's status and nothing of its own.
+            rc, out = node1.execute("runuser -u ${clusterLib.nomad.appsUser} -- ${clusterLib.nomad.appRunner} undeclared 2>&1")
+            print(f"runner-reports-refusal: exit {rc}: {out!r}")
+            control("runner-reports-refusal",
+                    rc == 1 and "cluster-app-run: systemd would not start container@undeclared.service" in out
+                    and "cluster-app-run: container@undeclared.service: ActiveState=" in out,
+                    f"exit {rc}: {out!r}")
+
+        with subtest("runner-cancelled-start-exits-3: a start cancelled while queued behind its acquire is a stop, not a failure"):
+            # An end the runner never saw running, with nothing it needs failed: the start
+            # job cancelled (`systemctl cancel`, which stops nothing else), as a start that
+            # came and went between two polls also looks. The runner used to call any end
+            # it had not seen running "never started", exit 1.
+            node1.succeed("echo sleep > /run/ci-hold-solo")
+            run_by_hand()
+            node1.wait_until_succeeds("systemctl show -p ActiveState --value cluster-state-hold@solo.service | grep -qx activating", timeout=60)
+            queued = solo1()
+            node1.succeed(f"systemctl cancel {queued['Job']}")
+            code, said = runner_ended()
+            detail = f"queued {queued}; runner exit {code}: {said.strip()[-400:]!r}"
+            print(f"runner-cancelled-start-exits-3: {detail}")
+            solo1_clean()
+            control("runner-cancelled-start-exits-3",
+                    queued["ActiveState"] == "inactive" and queued["Job"] != ""
+                    and code == 3 and "before it was seen running" in said,
+                    detail)
+
+        with subtest("runner-dependency-failed-exits-1: a start whose acquire failed is a failure, and says which"):
+            node1.succeed("echo fail > /run/ci-hold-solo")
+            run_by_hand()
+            code, said = runner_ended()
+            detail = f"runner exit {code}: {said.strip()[-400:]!r}"
+            print(f"runner-dependency-failed-exits-1: {detail}")
+            solo1_clean()
+            control("runner-dependency-failed-exits-1",
+                    code == 1 and "never started: cluster-state-hold@solo.service failed" in said,
+                    detail)
+
+        with subtest("fence-stops-starting-orphan: a container still starting, with no allocation, is stopped"):
+            # A start a SIGKILLed runner left behind, or systemd's restart after a guest
+            # reboot with no runner left: the fence used to look only at `active`, so a
+            # start of up to startTimeout ran unfenced.
+            state = solo_starting()
+            said = fence_once()
+            after = solo1()
+            detail = f"before the fence {state}; after {after}; the fence said {said.strip()[-300:]!r}"
+            print(f"fence-stops-starting-orphan: {detail}")
+            solo1_clean()
+            control("fence-stops-starting-orphan",
+                    state == "activating" and after["ActiveState"] in ("inactive", "failed") and after["Job"] == ""
+                    and "fencing orphan container@solo (activating" in said,
+                    detail)
+
+        def solo_failed():
+            solo_starting()
+            # The guest's init, not nspawn: killed, nspawn leaves its unix-export mount
+            # behind and the next start refuses on it once (container-failure-is-nomads).
+            node1.succeed("kill -KILL $(machinectl show solo -p Leader --value)")
+            node1.wait_until_succeeds("systemctl is-failed --quiet container@solo.service", timeout=60)
+            return solo1(), solo1("cluster-state-hold")
+
+        with subtest("fence-stops-orphan-hold: the state a failed container leaves held, with no allocation, is released"):
+            # A container's failure is no stop, so the unit holding its state stays up
+            # (PartOf); and where that unit is bound to the container instead, an acquire
+            # outlives a cancelled start. Either way the state is held for no allocation.
+            before = solo_failed()
+            said = fence_once()
+            after = (solo1(), solo1("cluster-state-hold"))
+            detail = f"before the fence {before}; after {after}; the fence said {said.strip()[-300:]!r}"
+            print(f"fence-stops-orphan-hold: {detail}")
+            solo1_clean()
+            control("fence-stops-orphan-hold",
+                    before[0]["ActiveState"] == "failed" and before[1]["ActiveState"] == "active"
+                    and after[1]["ActiveState"] in ("inactive", "failed") and after[1]["Job"] == ""
+                    and "state hold active" in said,
+                    detail)
+
+        with subtest("fence-clears-failed-orphan: a failed container Nomad runs elsewhere is cleared, not left to page"):
+            solo_failed()
+            node1.succeed("systemctl stop cluster-state-hold@solo.service")
+            before = solo1()
+            said = fence_once()
+            after = solo1()
+            running = [a["NodeName"] for a in solo_allocs()]
+            detail = f"solo runs on {running}; before the fence {before}; after {after}; the fence said {said.strip()[-300:]!r}"
+            print(f"fence-clears-failed-orphan: {detail}")
+            solo1_clean()
+            control("fence-clears-failed-orphan",
+                    running == ["node2"] and before["ActiveState"] == "failed" and after["ActiveState"] == "inactive"
+                    and "clearing failed container@solo" in said and "fencing orphan" not in said,
+                    detail)
+
+        with subtest("solo stopped: the rest of this test places its own jobs"):
+            code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-solo?namespace={NS}&purge=true", "DELETE")
+            assert code == 200, body
+            node2.wait_until_fails("systemctl is-active --quiet container@solo.service", timeout=180)
+
+        with subtest("fence-keeps-failed-unplaced: a failed container of an app Nomad runs nowhere stays failed"):
+            # Cleared, AppUnitFailed could never fire for it, and for an app with no
+            # public hostname, failing on every node, nothing else would say it is down.
+            before = solo_failed()[0]
+            said = fence_once()
+            after = solo1()
+            detail = f"before the fence {before}; after {after}; the fence said {said.strip()[-300:]!r}"
+            print(f"fence-keeps-failed-unplaced: {detail}")
+            solo1_clean()
+            node1.succeed("systemctl start nomad-fence.timer")
+            control("fence-keeps-failed-unplaced",
+                    before["ActiveState"] == "failed" and after["ActiveState"] == "failed"
+                    and "clearing failed" not in said,
                     detail)
 
         with subtest("wg-key-rotation-restarts-networkd: a new private key needs a restart, and the switch gives it one"):
