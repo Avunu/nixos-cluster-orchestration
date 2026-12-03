@@ -14,7 +14,7 @@
 # from this repository, never from what is asked.
 #
 # Written for the steps after this one, through $GITHUB_ENV:
-#   NIX_CONFIG       `access-tokens = github.com/<owner>/<repo>=<token> …`, which Nix's
+#   NIX_CONFIG       `extra-access-tokens = github.com/<owner>/<repo>=<token> …`, which Nix's
 #                    `github:` fetcher reads (one entry per repository: Nix takes the
 #                    longest prefix, so a public repository of the same owner is
 #                    fetched with no token)
@@ -46,6 +46,7 @@ branch=${1:-}
 umask 077
 dir="$RUNNER_TEMP/cluster-github"
 rm -rf "$dir"
+case $dir in *"'"*) warn "RUNNER_TEMP has a quote in it: $dir"; exit 0 ;; esac
 mkdir -p "$dir/repos"
 # The bearer token by file, never on a command line another process could read.
 printf 'Authorization: Bearer %s\n' "$CLUSTER_CI_TOKEN" >"$dir/auth"
@@ -86,6 +87,8 @@ jq -r '.tokens[].token' "$dir/answer" | while IFS= read -r t; do echo "::add-mas
 pairs=()
 while IFS=' ' read -r repo token; do
   pairs+=("github.com/$repo=$token")
+  # Nix matches the key as the lock spells the repository, and case counts there.
+  [ "${repo,,}" = "$repo" ] || pairs+=("github.com/${repo,,}=$token")
   for name in "$repo" "${repo,,}"; do
     mkdir -p "$dir/repos/${name%%/*}"
     printf '%s\n' "$token" >"$dir/repos/$name"
@@ -128,13 +131,24 @@ delim="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 {
   echo "NIX_CONFIG<<$delim"
   [ -z "${NIX_CONFIG:-}" ] || printf '%s\n' "$NIX_CONFIG"
-  [ "${#pairs[@]}" = 0 ] || echo "access-tokens = ${pairs[*]}"
+  # extra-: added to the runner's own (a host-wide github.com token in its nix.conf, for
+  # the API's rate limit on public inputs), which Nix then still sends where no
+  # repository's entry is a longer match.
+  [ "${#pairs[@]}" = 0 ] || echo "extra-access-tokens = ${pairs[*]}"
   echo "$delim"
-  echo "GIT_CONFIG_COUNT=2"
-  echo "GIT_CONFIG_KEY_0=credential.https://github.com.useHttpPath"
-  echo "GIT_CONFIG_VALUE_0=true"
-  echo "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
-  echo "GIT_CONFIG_VALUE_1=$dir/credential"
+  # After any GIT_CONFIG_* the job already has. The empty helper first: it clears the
+  # helpers the runner's own git configuration names, which git would ask first and
+  # stop at, so that for github.com this one is asked alone. As a shell command (`!`),
+  # quoted: git runs a helper through the shell, and only a bare absolute path is
+  # taken as a path.
+  n=${GIT_CONFIG_COUNT:-0}
+  echo "GIT_CONFIG_COUNT=$((n + 3))"
+  echo "GIT_CONFIG_KEY_$n=credential.https://github.com.useHttpPath"
+  echo "GIT_CONFIG_VALUE_$n=true"
+  echo "GIT_CONFIG_KEY_$((n + 1))=credential.https://github.com.helper"
+  echo "GIT_CONFIG_VALUE_$((n + 1))="
+  echo "GIT_CONFIG_KEY_$((n + 2))=credential.https://github.com.helper"
+  echo "GIT_CONFIG_VALUE_$((n + 2))=!'$dir/credential'"
 } >>"$GITHUB_ENV"
 
 jq -r '

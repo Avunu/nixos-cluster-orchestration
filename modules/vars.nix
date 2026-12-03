@@ -432,7 +432,9 @@ in
     # GitHub repository, CLUSTER_CI_TOKEN; never deployed to a node. Regenerating it
     # needs both pushed again (`avc ci reader`), or the runners read public
     # repositories only until they are.
-    ci-reader = lib.mkIf ((topology.ci.url or null) != null) {
+    # Only with `ci.reader = true` in the topology: a site that did not ask for it is not
+    # held up by a secret it has not provisioned.
+    ci-reader = lib.mkIf ((topology.ci.url or null) != null && (topology.ci.reader or false)) {
       share = true;
       files.token.deploy = false;
       runtimeInputs = [

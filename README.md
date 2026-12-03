@@ -990,7 +990,7 @@ Generators run offline, so anything a third party issues is a `prompt`, filled o
 | `wg-ctrl/{private,public}` | Each machine's mesh key (per machine); every peer reads the public half | Generated |
 | `audit/token` | Each machine's token for the audit trail (per machine), listed in the Worker's `AUDIT_TOKENS` | Generated |
 | `ci/token` | Each machine's token for the cluster-ci Worker (per machine), listed in the Worker's `AGENT_TOKENS`: what the pipeline's agent and the node's GitHub token refresh sign in with. Only with `ci.url` | Generated |
-| `ci-reader/token` | The site's CI runners' token for the cluster-ci Worker, listed in its `READER_TOKENS` and set as the site repository's `CLUSTER_CI_TOKEN` (`avc ci reader`): read tokens for the site's repositories, and nothing else; never deployed to a node. Only with `ci.url` | Generated |
+| `ci-reader/token` | The site's CI runners' token for the cluster-ci Worker, listed in its `READER_TOKENS` and set as the site repository's `CLUSTER_CI_TOKEN` (`avc ci reader`): read tokens for the site's repositories, and nothing else; never deployed to a node. Only with `ci.url` and `ci.reader = true` | Generated |
 | `canary/value` | The string the [canary scan](#canary-scan) plants and looks for | Generated |
 | `github-app/{app-id,private-key,webhook-secret}` | The site's GitHub App, for the cluster-ci Worker and for `avc ci installations`; never deployed to a node. `avc ci app <value>` prints one for `wrangler secret put`. Only with `ci.url` | Prompt for the id and the private key, from the App's settings; the webhook secret is generated |
 | `restic/password` | Every app's backup repositories, nightly and state. Never regenerate it: a new one opens none of them, and `avc` refuses to rotate it | Generated |
@@ -1166,15 +1166,15 @@ Setting it up, once per site:
    avc ci app private-key    | wrangler secret put GITHUB_APP_PRIVATE_KEY   # one YubiKey touch
    avc ci app webhook-secret | wrangler secret put GITHUB_WEBHOOK_SECRET    # one touch
    avc ci tokens             | wrangler secret put AGENT_TOKENS             # one touch per node
-   avc ci reader worker      | wrangler secret put READER_TOKENS            # one touch
+   avc ci reader worker      | wrangler secret put READER_TOKENS            # one touch; with ci.reader
    wrangler secret put CF_API_TOKEN          # Cloudflare Tunnel: Edit, and DNS: Edit on the preview zone
    ```
    A secret put after the first deploy needs `wrangler deploy` again: the Worker's one Durable Object reads its secrets when it starts, and the nodes' agents keep it from ever idling out, so until a deploy restarts it, it goes on using the old value.
    In the App's settings, point its webhook at the Worker's `/webhook/github` and paste the webhook secret (`avc ci app webhook-secret`).
-   The site's CI runners read its private repositories the same way (below): give the site's GitHub repository the reader token and the Worker's address.
+   The site's CI runners read its private repositories the same way (below): set `ci.reader = true` beside `ci.url`, run `avc secrets provision`, and give the site's GitHub repository the reader token and the Worker's address.
    ```sh
    avc ci reader secret | gh secret set CLUSTER_CI_TOKEN --repo OWNER/site   # one touch
-   gh variable set CLUSTER_CI_URL --repo OWNER/site --body https://<ci.url>
+   gh variable set CLUSTER_CI_URL --repo OWNER/site --body <ci.url>
    ```
 4. Install the App on the site's repository and on each private repository the site uses, then `avc ci installations`: it lists who has installed the App and, for every repository the site uses, whether an installation covers it (one touch: it signs in as the App with the private key, on your machine, and only reads).
 5. Add `preview` to an app and ship it. The slots exist once the nodes have deployed.

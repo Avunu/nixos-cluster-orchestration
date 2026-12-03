@@ -501,7 +501,7 @@ pkgs.runCommand "ci-workflows-checks"
       || fail "cluster-github-access: the bearer token is on curl's command line, or not sent"
     grep -qx '::add-mask::ghs_acme' out && grep -qx '::add-mask::ghs_cust' out || fail "cluster-github-access: tokens not masked: $(cat out)"
     grep -q 'refused, of an owner main does not read: mallory/secret' out || fail "cluster-github-access: refused not said: $(cat out)"
-    [ "$(genv NIX_CONFIG)" = "access-tokens = github.com/Acme/Shop=ghs_acme github.com/acme/erp=ghs_acme github.com/cust/content=ghs_cust" ] \
+    [ "$(genv NIX_CONFIG)" = "extra-access-tokens = github.com/Acme/Shop=ghs_acme github.com/acme/shop=ghs_acme github.com/acme/erp=ghs_acme github.com/cust/content=ghs_cust" ] \
       || fail "cluster-github-access: NIX_CONFIG $(genv NIX_CONFIG)"
     ok "cluster-github-access.sh: asks for the branch with the bearer token by file; masks the tokens; access-tokens per repository"
 
@@ -509,19 +509,27 @@ pkgs.runCommand "ci-workflows-checks"
     cred() {
       printf 'protocol=https\nhost=%s\npath=%s\n\n' "$1" "$2" \
         | env -i PATH="${pkgs.git}/bin" HOME=/nonexistent GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
-            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT="$(genv GIT_CONFIG_COUNT)" \
+            GIT_CONFIG_GLOBAL="$PWD/runner-gitconfig" GIT_CONFIG_COUNT="$(genv GIT_CONFIG_COUNT)" \
             GIT_CONFIG_KEY_0="$(genv GIT_CONFIG_KEY_0)" GIT_CONFIG_VALUE_0="$(genv GIT_CONFIG_VALUE_0)" \
             GIT_CONFIG_KEY_1="$(genv GIT_CONFIG_KEY_1)" GIT_CONFIG_VALUE_1="$(genv GIT_CONFIG_VALUE_1)" \
+            GIT_CONFIG_KEY_2="$(genv GIT_CONFIG_KEY_2)" GIT_CONFIG_VALUE_2="$(genv GIT_CONFIG_VALUE_2)" \
             git credential fill 2>/dev/null | sed -n 's/^password=//p'
     }
+    # The runner's own git configuration has a helper of its own, which must not answer.
+    printf '[credential]\n\thelper = "!f() { echo username=u; echo password=runner-own; }; f"\n' >runner-gitconfig
     [ "$(cred github.com Acme/Shop.git)" = ghs_acme ] && [ "$(cred github.com acme/shop)" = ghs_acme ] \
       && [ "$(cred github.com cust/content.git)" = ghs_cust ] || fail "cluster-github-access: the helper did not answer a repository's token"
-    [ -z "$(cred github.com acme/other.git)" ] && [ -z "$(cred github.com ../repos/acme/erp)" ] \
-      && [ -z "$(cred gitlab.com acme/erp)" ] && [ -z "$(cred github.com acme/erp/x)" ] \
-      || fail "cluster-github-access: the helper answered another repository, a path out of its directory or another host"
+    # A path out of the helper's directory, asked of the helper itself: git would not
+    # take such a URL as github.com's.
+    [ -z "$(printf 'host=github.com\npath=../repos/acme/erp\n\n' | rt/cluster-github/credential get)" ] \
+      && [ -z "$(printf 'host=github.com\npath=repos/acme\n\n' | rt/cluster-github/credential get)" ] \
+      || fail "cluster-github-access: the helper answered a path out of its directory"
+    [ -z "$(cred github.com acme/other.git)" ] \
+      && [ -z "$(cred github.com acme/erp/x)" ] && [ "$(cred gitlab.com acme/erp)" = runner-own ] \
+      || fail "cluster-github-access: the helper answered another repository or a path out of its directory, or the runner's own helper answered github.com or not another host"
     [ "$(stat -c %a rt/cluster-github)" = 700 ] && [ "$(stat -c %a rt/cluster-github/repos/acme/erp)" = 600 ] \
       || fail "cluster-github-access: modes $(stat -c %a rt/cluster-github rt/cluster-github/repos/acme/erp)"
-    ok "cluster-github-access.sh: git's helper answers each repository with its token, either spelling, and nothing else"
+    ok "cluster-github-access.sh: git's helper answers each repository with its token, either spelling, and nothing else; the runner's own helpers keep other hosts"
 
     printf '404 %s\n200 %s\n' "$PWD/notfound.json" "$PWD/answer.json" >answers
     GA_BRANCH=v1.0 ga_run env CLUSTER_CI_TOKEN=rdr-secret

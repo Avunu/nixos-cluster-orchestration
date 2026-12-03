@@ -83,7 +83,7 @@ READER_NAME = "site-ci"
 def reader_token(ctx: Ctx) -> str:
     got = secretstore.get_value(ctx.root, ctx.index.reference, "ci-reader/token").strip()
     if not got:
-        raise AvcError("ci-reader/token is empty; run `avc secrets provision` (it needs topology.ci.url)")
+        raise AvcError("ci-reader/token is empty; set `ci.reader = true` in topology.nix (beside ci.url) and run `avc secrets provision`")
     return got
 
 
