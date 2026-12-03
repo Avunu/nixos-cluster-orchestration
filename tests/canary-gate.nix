@@ -153,7 +153,7 @@ pkgs.testers.runNixOSTest {
   name = "canary-gate";
 
   nodes.canary =
-    { lib, ... }:
+    { lib, pkgs, ... }:
     {
       imports = [
         common
@@ -166,6 +166,53 @@ pkgs.testers.runNixOSTest {
       };
       # The real timer, sooner. The driver never starts the publisher after a boot.
       systemd.timers.cluster-deploy-canary-publish.timerConfig.OnBootSec = lib.mkForce "20s";
+      # A shared filesystem that is mounted and answers a lookup, but answers a mkdir only
+      # after 90s, and then with an error: JuiceFS while its metadata database changes
+      # members (voter-growth). Past the publisher's 60s, and not forever: a request the
+      # filesystem never answers holds its caller past SIGKILL, and the unit with it.
+      environment.systemPackages = [
+        (pkgs.runCommandCC "canary-gate-stall-fs"
+          {
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.fuse3 ];
+            src = pkgs.writeText "stall-fs.c" ''
+              #define FUSE_USE_VERSION 31
+              #include <errno.h>
+              #include <fuse.h>
+              #include <string.h>
+              #include <sys/stat.h>
+              #include <unistd.h>
+
+              static int stall_getattr(const char *path, struct stat *st, struct fuse_file_info *fi)
+              {
+                (void)fi;
+                memset(st, 0, sizeof(*st));
+                if (strcmp(path, "/") != 0)
+                  return -ENOENT;
+                st->st_mode = S_IFDIR | 0755;
+                st->st_nlink = 2;
+                return 0;
+              }
+
+              static int stall_mkdir(const char *path, mode_t mode)
+              {
+                (void)path;
+                (void)mode;
+                sleep(90);
+                return -EIO;
+              }
+
+              static const struct fuse_operations ops = { .getattr = stall_getattr, .mkdir = stall_mkdir };
+
+              int main(int argc, char *argv[]) { return fuse_main(argc, argv, &ops, NULL); }
+            '';
+          }
+          ''
+            mkdir -p $out/bin
+            $CC -O2 -Wall -Werror -o $out/bin/canary-gate-stall-fs $src $(pkg-config --cflags --libs fuse3)
+          ''
+        )
+      ];
     };
 
   nodes.follower = {
@@ -453,6 +500,26 @@ pkgs.testers.runNixOSTest {
                 and m.get("cluster_deploy_canary_published") == "0",
                 f"{rc=} {m=}",
             )
+
+        with subtest("canary-waits-out-a-stalled-filesystem"):
+            # Mounted, so not the case above: the write itself stalls past its bound. That
+            # is the next run's to retry, as a hung mount is, and no failed unit.
+            canary.succeed("systemd-run --unit=stall-fs canary-gate-stall-fs -f /tmp/shared")
+            canary.wait_until_succeeds("mountpoint -q /tmp/shared", timeout=30)
+            canary.succeed("systemctl reset-failed cluster-deploy-canary-publish.service || true")
+            rc = canary.execute("systemctl start cluster-deploy-canary-publish.service")[0]
+            m = metrics(canary, PUBLISH)
+            state = canary.execute("systemctl show -P ActiveState cluster-deploy-canary-publish.service")[1].strip()
+            control(
+                "canary-waits-out-a-stalled-filesystem",
+                rc == 0
+                and state != "failed"
+                and logged(canary, "cluster-deploy-canary-publish.service", "did not answer within 60s") >= 1
+                and not published(key_b)
+                and m.get("cluster_deploy_canary_published") == "0",
+                f"{rc=} {state=} {m=}",
+            )
+            canary.succeed("systemctl stop stall-fs; umount -l /tmp/shared || true")
 
 
     run_main(main)
