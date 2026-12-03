@@ -132,7 +132,7 @@ let
     let
       c = system.config;
       on = filesystems.enabledIn;
-      unusedModules = lib.concatLists (lib.attrValues filesystems.unused);
+      inherit (filesystems) unusedModules;
       bl = c.boot.blacklistedKernelModules;
       inInitrd = c.boot.initrd.availableKernelModules ++ c.boot.initrd.kernelModules;
       tools = lib.unique (map (p: p.pname or p.name) c.system.fsPackages);

@@ -230,7 +230,7 @@ Unattended unlock needs no person and no network, and never stands in a person's
 
 Two records watch this: each node's **boot report** (`modules/boot-report.nix`: how it unlocked, Secure Boot state, PCR 7, initrd SSH logins) becomes metrics and alerts, and an **off-host audit trail** sends boots, deploys, SSH logins, Nomad ACL changes and canary hits to a Cloudflare Worker that only appends (see [Audit trail](#audit-trail)). Both are the node's own account. Nothing off the node sees a disk key released, so a machine that boots where it reaches neither leaves no record: see [A node left your control](#a-node-left-your-control).
 
-A node supports only the filesystems it mounts: ZFS, vfat for the two ESPs, FUSE for JuiceFS, and overlay for podman in the FreeIPA guest (`lib/filesystems.nix`). Every other filesystem driver the kernel builds is blacklisted, so a `mount` cannot load one, and the initrd carries none but ZFS. An operator who needs one on a running node, say to read an ext4 or ISO image, runs `modprobe` for it first. The app containers carry no filesystem tools at all.
+A node supports only the filesystems it mounts: ZFS, vfat for the two ESPs, FUSE for JuiceFS, and overlay for podman in the FreeIPA guest (`lib/filesystems.nix`). Every other filesystem driver the kernel builds is blacklisted, so a `mount` cannot load one, and the initrd carries none but ZFS. A check reads the kernel's own list of filesystem types, so one the list misses, or a new one from a kernel update, fails the tests instead of staying loadable. An operator who needs one on a running node, say to read an ext4 or ISO image, runs `modprobe` for it first. The app containers carry no filesystem tools at all.
 
 ### What the private repository holds
 

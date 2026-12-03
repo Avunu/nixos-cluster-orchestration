@@ -36,6 +36,31 @@ in
 
   boot.bcache.enable = lib.mkDefault false;
 
+  # The kernel's own list of filesystem drivers: every `alias fs-<type> <module>` in the
+  # modules tree must name a module the library keeps or blacklists. The library's lists
+  # are written by hand, and a mount loads whatever an alias names, so a driver they miss,
+  # or one a kernel bump adds, would stay loadable without this. A function of the known
+  # modules so tests/boot-closure.nix can show one left out fails; built there, for the
+  # same reason as initrdFilesystems below.
+  system.build.filesystemAliasesFor =
+    known:
+    pkgs.runCommand "check-filesystem-aliases" { } ''
+      cat ${config.system.modulesTree}/lib/modules/*/modules.alias \
+        | awk '$1 == "alias" && $2 ~ /^fs-/ { print $3 }' | sort -u > found
+      test -s found || { echo "no fs-* alias at all: is this the modules tree?"; exit 1; }
+      printf '%s\n' ${lib.escapeShellArgs known} | sort -u > known
+      missing=$(comm -23 found known)
+      if [ -n "$missing" ]; then
+        echo "NEITHER KEPT NOR BLACKLISTED:" $missing
+        exit 1
+      fi
+      echo "fs-* aliases, every one kept or blacklisted:" $(cat found)
+      touch $out
+    '';
+  system.build.filesystemAliases = config.system.build.filesystemAliasesFor (
+    fs.keptModules ++ fs.aliasHelpers ++ fs.unusedModules
+  );
+
   # The built initrd's own list: every filesystem driver in it (kernel/fs) must be one the
   # library allows there, autofs4 and efivarfs, which systemd needs. ZFS is out of tree,
   # under extra/. Not in system.checks, because a test VM's initrd rightly holds ext4,

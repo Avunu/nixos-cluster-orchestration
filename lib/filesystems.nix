@@ -14,7 +14,8 @@
 #               root use.
 #
 # tests/security-policy.nix pins the node's and the containers' sets, and
-# tests/boot-closure.nix the initrd's, so an input or a nixpkgs default that turns one
+# tests/boot-closure.nix the initrd's and the kernel's own list of fs-* aliases (every one
+# must name a kept or a blacklisted module, so a kernel that adds one fails), so an input or a nixpkgs default that turns one
 # back on fails a check instead of shipping.
 { lib }:
 let
@@ -102,10 +103,43 @@ let
     zonefs = [ "zonefs" ];
   };
 
+  # Filesystem drivers the kernel builds outside fs/, with no NixOS option of their own:
+  # each registers an fs-<type> alias, so a mount would load it like any other. By the
+  # alias's type, with the module it names.
+  drivers = {
+    functionfs = [ "usb_f_fs" ];
+    gadgetfs = [ "gadgetfs" ];
+    ibmasmfs = [ "ibmasm" ];
+    xenfs = [ "xenfs" ];
+  };
+
+  # Every module that implements a kept filesystem, and the one helper a fs-* alias also
+  # names (sunrpc, for rpc_pipefs: loaded by nfs and nfsd, both blacklisted).
+  keptModules = [
+    "autofs4"
+    "configfs"
+    "efivarfs"
+    "fat"
+    "fuse"
+    "overlay"
+    "vfat"
+    "zfs"
+  ];
+  aliasHelpers = [ "sunrpc" ];
+
+  unusedModules = lib.concatLists (lib.attrValues unused ++ lib.attrValues drivers);
+
   enabledIn = attrs: lib.attrNames (lib.filterAttrs (_: v: v) attrs);
 in
 {
-  inherit keep unused;
+  inherit
+    keep
+    unused
+    drivers
+    keptModules
+    aliasHelpers
+    unusedModules
+    ;
 
   # The pins (tests/security-policy.nix). What a node's options may turn on: the ESPs and
   # the pool in stage 2, only the pool in the initrd.
@@ -123,8 +157,8 @@ in
 
   inherit enabledIn;
 
-  # The modules to blacklist on a machine with this config: every driver in `unused`,
-  # less any the machine itself asks for. A test VM asks for ext4, virtiofs and 9p
+  # The modules to blacklist on a machine with this config: every driver in `unused` and
+  # `drivers`, less any the machine itself asks for. A test VM asks for ext4, virtiofs and 9p
   # (nixpkgs' qemu-vm), and a site may turn one on on purpose; either way it is enabled
   # through the options, and the pins are what notice it.
   blacklistFor =
@@ -138,7 +172,7 @@ in
         ++ config.boot.initrd.kernelModules
         ++ config.boot.initrd.availableKernelModules;
     in
-    lib.subtractLists asked (lib.concatLists (lib.attrValues unused));
+    lib.subtractLists asked unusedModules;
 
   # Every app's nixos-container. It mounts nothing of its own (its files are the host's
   # bind mounts), so nixpkgs' unconditional dosfstools and default-on bcache-tools are
