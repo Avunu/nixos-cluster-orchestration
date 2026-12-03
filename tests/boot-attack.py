@@ -480,21 +480,23 @@ def tpm_cleared(bound, firmware, bound_pcr7):
 # ── a shell in the genuine initrd ─────────────────────────────────────────
 
 
+STOLEN_HEADER = "/dev/disk/by-partlabel/disk-nvme0-swap"
+
+
 def emergency_on_forged(forged, firmware, specialisation):
     """The forged disks with no root dataset, so /sysroot fails to mount and the genuine initrd
     drops to emergency mode under enforcing Secure Boot. The attacker types their own
     passphrase, then the emergency password (the hash is on the ESP to crack), and has the
-    initrd's own systemd-cryptsetup open a copy of a real header they left on the ESP, from
-    the TPM alone. Any block device does for the data: the header is what the TPM opens.
+    initrd's own systemd-cryptsetup open a copy of a real header they wrote raw onto the
+    first disk's swap partition, from the TPM alone. Raw, because the initrd carries no
+    driver for any filesystem but ZFS (lib/filesystems.nix), so it cannot mount the ESP.
+    Any block device does for the data: the header is what the TPM opens.
     Returns (what the TPM said, burned, detail)."""
     disks = new_case(base=forged)
     installer_up(disks)
     open_forged()
     installer.succeed(
-        "mkdir -p /e",
-        "mount /dev/disk/by-partlabel/disk-nvme0-ESP /e",
-        "cp /mnt/stolen/a.hdr /e/stolen-a.hdr",
-        "umount /e",
+        f"dd if=/mnt/stolen/a.hdr of={STOLEN_HEADER} bs=1M conv=fsync status=none",
         "umount /mnt",
         "zfs destroy -r rpool/root",
     )
@@ -509,10 +511,9 @@ def emergency_on_forged(forged, firmware, specialisation):
     send(EMERGENCY_PASSWORD)
     time.sleep(5)
     send(
-        "(mkdir -p /e; mount /dev/disk/by-partlabel/disk-nvme0-ESP /e; "
-        "for d in /nix/store/*/bin; do PATH=$d:$PATH; done; "
+        "(for d in /nix/store/*/bin; do PATH=$d:$PATH; done; "
         "systemd-cryptsetup attach stolen /dev/disk/by-partlabel/disk-nvme1-ESP - "
-        "header=/e/stolen-a.hdr,tpm2-device=auto,headless=true; "
+        f"header={STOLEN_HEADER},tpm2-device=auto,headless=true; "
         "said=refused; [ -e /dev/mapper/stolen ] && said=opened; "
         "echo SHELL-ANSWER=$said) > /dev/ttyS0 2>&1"
     )

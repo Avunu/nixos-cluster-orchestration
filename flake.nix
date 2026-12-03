@@ -90,6 +90,8 @@
       # Everything mkCluster imports on every machine, and what `nixosModules` exports.
       clusterModuleSet = {
         zfsHost = ./modules/zfs-host.nix;
+        # The filesystems a node supports: the ones it mounts (lib/filesystems.nix).
+        filesystems = ./modules/filesystems.nix;
         bootSecurity = ./modules/boot-security.nix;
         clusterCommon = ./modules/cluster-common.nix;
         overlayNetwork = ./modules/overlay-network.nix;

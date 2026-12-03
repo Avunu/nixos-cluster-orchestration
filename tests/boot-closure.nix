@@ -138,6 +138,29 @@ let
   };
   contentsWithoutTpm = pkgs.testers.testBuildFailure (contentsOf withoutTpm);
 
+  # initrd-filesystems (modules/filesystems.nix): the fixture's initrd holds no filesystem
+  # driver but autofs4 and efivarfs (and ZFS, out of tree), and one with vfat put back, the
+  # way the boot core used to have it, fails for vfat.
+  filesystemsOf = system: system.config.system.build.initrdFilesystems;
+  filesystemsPass = filesystemsOf (node { });
+  filesystemsWithVfat = pkgs.testers.testBuildFailure (
+    filesystemsOf (node {
+      modules = [ { boot.initrd.availableKernelModules = [ "vfat" ]; } ];
+    })
+  );
+
+  # filesystem-aliases (modules/filesystems.nix): every fs-* alias the fixture's kernel
+  # registers names a kept or a blacklisted module, and a list that leaves xenfs out fails
+  # for it.
+  fsLib = import ../lib/filesystems.nix { inherit lib; };
+  aliasesFor = (node { }).config.system.build.filesystemAliasesFor;
+  aliasesPass = (node { }).config.system.build.filesystemAliases;
+  aliasesWithoutXenfs = pkgs.testers.testBuildFailure (
+    aliasesFor (
+      lib.subtractLists [ "xenfs" ] (fsLib.keptModules ++ fsLib.aliasHelpers ++ fsLib.unusedModules)
+    )
+  );
+
   fail = name: detail: ''
     echo ${lib.escapeShellArg "FAILED: ${name}: ${detail}"} >&2
     bad=1
@@ -180,6 +203,24 @@ pkgs.runCommand "boot-closure-checks" { } ''
     bad=1
   fi
 
+  # initrd-filesystems: the fixture passes, and vfat put back into the initrd fails it.
+  test -e ${filesystemsPass} || { echo "FAILED: initrd-filesystems: no result for the fixture" >&2; bad=1; }
+  if [ "$(cat ${filesystemsWithVfat}/testBuildFailure.exit)" = 0 ] \
+    || ! grep -q 'UNEXPECTED in the initrd: fat vfat' ${filesystemsWithVfat}/testBuildFailure.log; then
+    echo "FAILED: initrd-filesystems: an initrd with vfat did not fail for it" >&2
+    cat ${filesystemsWithVfat}/testBuildFailure.log >&2
+    bad=1
+  fi
+
+  # filesystem-aliases: the fixture's kernel passes, and a list without xenfs fails for it.
+  test -e ${aliasesPass} || { echo "FAILED: filesystem-aliases: no result for the fixture" >&2; bad=1; }
+  if [ "$(cat ${aliasesWithoutXenfs}/testBuildFailure.exit)" = 0 ] \
+    || ! grep -q 'NEITHER KEPT NOR BLACKLISTED: xenfs$' ${aliasesWithoutXenfs}/testBuildFailure.log; then
+    echo "FAILED: filesystem-aliases: a list without xenfs did not fail for it" >&2
+    cat ${aliasesWithoutXenfs}/testBuildFailure.log >&2
+    bad=1
+  fi
+
   if [ "$bad" != 0 ]; then
     exit 1
   fi
@@ -187,6 +228,10 @@ pkgs.runCommand "boot-closure-checks" { } ''
   echo "esp-budget: fails for a synthetic limit"
   echo "initrd-contents: passes for the fixture"
   echo "initrd-contents: an initrd without TPM support fails it: $(grep -o 'MISSING .*' ${contentsWithoutTpm}/testBuildFailure.log | head -n 1)"
+  echo "initrd-filesystems: passes for the fixture"
+  echo "initrd-filesystems: an initrd with vfat fails it: $(grep -o 'UNEXPECTED .*' ${filesystemsWithVfat}/testBuildFailure.log | head -n 1)"
+  echo "filesystem-aliases: passes for the fixture"
+  echo "filesystem-aliases: a list without xenfs fails it: $(grep -o 'NEITHER .*' ${aliasesWithoutXenfs}/testBuildFailure.log | head -n 1)"
   echo "boot-contract: stable across kernel ${kernelVersion { }} to ${kernelVersion otherKernel}"
   echo "boot-contract: changes with: ${lib.concatStringsSep ", " (lib.attrNames mustDiffer)}"
   touch $out
