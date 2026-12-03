@@ -88,6 +88,11 @@ let
       nixosImages.nixosModules.noninteractive
       {
         system.kexec-installer.name = "nixos-kexec-installer-noninteractive";
+        # nixos-images turns bcachefs on (mkDefault) for its installer, and bcachefs's
+        # out-of-tree module 1.39.7 does not build against Linux 6.18.64, which
+        # backported the inode_state helpers it defines itself ("redefinition of
+        # inode_state_read"). Nothing here uses bcachefs: the layout is ZFS on LUKS.
+        boot.supportedFilesystems.bcachefs = false;
         disabledModules = [ "${nixosImages}/nix/restore-remote-access.nix" ];
         imports = [ ./lib/kexec-restore-remote-access.nix ];
       }
