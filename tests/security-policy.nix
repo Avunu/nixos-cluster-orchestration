@@ -822,6 +822,116 @@ let
           ]
         )
 
+        # ── a switch bounces no running app ───────────────────────────────────────
+        # A deploy reaches a running container by reload (lib/mk-app-container.nix), and
+        # container@<app> is restartIfChanged = false for that. But systemd passes a stop
+        # or restart of a unit on to every unit that requires it, is bound to it or is
+        # part of it, so a switch that stopped one of those (the default for a changed
+        # unit) took the app down behind Nomad's back all the same: the app's JuiceFS
+        # mount, until it was restartIfChanged = false too. So every service a
+        # container@ reaches that way, on every fixture node, must be restartIfChanged =
+        # false.
+        #
+        # The edges followed, from a unit U to a service S whose stop reaches U: U's
+        # Requires, BindsTo, Requisite, PartOf and StopPropagatedFrom (read from
+        # unitConfig, where NixOS puts the typed options as well), and from the other
+        # side S's requiredBy (a .requires/ link to U) and PropagatesStopTo. An instance
+        # with no unit of its own is judged by its template's, as switch-to-configuration
+        # judges it. Services only: a .mount that RequiresMountsFor names (/state,
+        # /var/lib/nixos-containers, the JuiceFS cache) is not followed. A switch remounts
+        # a changed file system in place, but one whose device or type changed is
+        # restarted and one no longer declared is stopped, and either would reach the
+        # container too. That is a change to the node's disks, not a deploy, and this
+        # check does not cover it.
+        (
+          let
+            forward = [
+              "Requires"
+              "BindsTo"
+              "Requisite"
+              "PartOf"
+              "StopPropagatedFrom"
+            ];
+            rows = lib.concatMap (
+              name:
+              let
+                services = (fixtureNode name).config.systemd.services;
+                unitsIn = v: if builtins.isList v then v else lib.splitString " " (toString v);
+                isService = lib.hasSuffix ".service";
+                serviceOf =
+                  unit:
+                  let
+                    base = lib.removeSuffix ".service" unit;
+                    template = lib.head (lib.splitString "@" base) + "@";
+                  in
+                  services.${base} or (if lib.hasInfix "@" base then services.${template} or null else null);
+                # S -> the units S's stop reaches from S's own side.
+                reverse = lib.zipAttrs (
+                  lib.concatLists (
+                    lib.mapAttrsToList (
+                      n: s:
+                      map (u: { ${u} = "${n}.service"; }) (
+                        (s.requiredBy or [ ]) ++ unitsIn (s.unitConfig.PropagatesStopTo or [ ])
+                      )
+                    ) services
+                  )
+                );
+                deps =
+                  unit:
+                  let
+                    s = serviceOf unit;
+                  in
+                  lib.filter isService (
+                    lib.optionals (s != null) (lib.concatMap (k: unitsIn (s.unitConfig.${k} or [ ])) forward)
+                    ++ reverse.${unit} or [ ]
+                  );
+                closure =
+                  seen: todo:
+                  if todo == [ ] then
+                    seen
+                  else
+                    let
+                      next = lib.subtractLists seen (lib.unique (lib.concatMap deps todo));
+                    in
+                    closure (seen ++ next) next;
+                containers = lib.filter (n: lib.hasPrefix "container@" n && n != "container@") (
+                  lib.attrNames services
+                );
+              in
+              map (
+                c:
+                let
+                  reached = lib.remove "${c}.service" (closure [ "${c}.service" ] [ "${c}.service" ]);
+                in
+                {
+                  node = name;
+                  container = c;
+                  inherit reached;
+                  restarted = lib.filter (
+                    u:
+                    (
+                      let
+                        s = serviceOf u;
+                      in
+                      if s == null then { restartIfChanged = true; } else s
+                    ).restartIfChanged
+                  ) reached;
+                }
+              ) containers
+            ) fixtureNodes;
+          in
+          [
+            {
+              name = "a switch stops no service a running container requires or is bound to";
+              ok =
+                lib.all (r: r.restarted == [ ]) rows
+                # Not vacuous: the fixture's apps on JuiceFS are bound to their mounts.
+                && lib.any (r: lib.any (lib.hasPrefix "juicefs-mount-") r.reached) rows;
+              detail = lib.filter (r: r.restarted != [ ]) rows ++ [ { reached = map (r: r.reached) rows; } ];
+            }
+          ]
+        )
+
         # ── etcd's member count (review fix after WS10) ───────────────────────────
         # etcd has no member add: it is created once from the tags, and a one-member etcd
         # tagged two more nodes later becomes two clusters (modules/storage-etcd.nix). So

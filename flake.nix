@@ -313,6 +313,26 @@
               // args
             );
 
+          # A deploy that changes an app's JuiceFS units does not bounce the app: the real
+          # JuiceFS modules and a stand-in container bound as the real one is
+          # (tests/jfs-app-switch.nix).
+          jfsAppSwitch =
+            args:
+            import ./tests/jfs-app-switch.nix (
+              {
+                inherit pkgs lib;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                inherit secretsModule;
+                fixtureNode = fixtureCluster.nixosConfigurations.node1;
+              }
+              // args
+            );
+
           # The JuiceFS volume's encryption, its refusals and its restore path: the real
           # JuiceFS modules on one VM, S3 on another (tests/jfs-encrypted.nix).
           jfsEncrypted =
@@ -749,6 +769,10 @@
           # mount; restore works with the key, only with the key, and from escrow alone
           # (design WS11).
           checks.jfs-encrypted = detach (_: jfsEncrypted { });
+
+          # A switch that changes an app's JuiceFS mount or format unit leaves the running
+          # app alone; the change takes effect at its next start.
+          checks.jfs-app-switch = detach (_: jfsAppSwitch { });
 
           # Per class: plant the canary, scan, found; remove it, scan, not found. Swap plain
           # against dm-crypt, the bucket of a plaintext volume against the encrypted one, a
@@ -1642,6 +1666,89 @@
             # a normal green build when order B works, which is what run-mutants.sh asks of
             # everything here.
             voter-growth-order-b = detach (_: voterGrowth { order = "b"; });
+
+            # ── A deploy does not bounce an app on JuiceFS ─────────────────────────
+            # Each puts back one piece of what bounced it, or of what the fix must keep.
+            #
+            # The mount restarted by a switch, as before: the container goes with it.
+            jfs-app-mount-restarts = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "switch-keeps-app";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services.juicefs-mount-demo-erp.restartIfChanged = lib.mkForce true;
+                  };
+              }
+            );
+            # The mount requiring its format again: the switch's stop of the format is
+            # passed on to the mount, and from it to the container.
+            jfs-app-format-required = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "switch-keeps-app";
+                extraModule = {
+                  systemd.services.juicefs-mount-demo-erp.requires = [ "juicefs-format-demo-erp.service" ];
+                };
+              }
+            );
+            # The fix taken too far: a format a switch leaves alone, so a new S3 pair
+            # would not reach a running app's volume.
+            jfs-app-format-no-rerun = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "format-reruns-on-switch";
+                extraModule = {
+                  systemd.services.juicefs-format-demo-erp.restartIfChanged = false;
+                };
+              }
+            );
+            # A format that re-runs but never puts the new pair into the settings: the
+            # running mount keeps the old one, and fails once it is revoked.
+            jfs-app-rotation-dropped = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "rotation-reaches-running-mount";
+                formatEdit =
+                  text:
+                  let
+                    needle = ''put_s3_back "$why"'';
+                  in
+                  assert lib.assertMsg (lib.hasInfix needle text)
+                    "jfs-app-rotation-dropped: ${needle} not in the format script";
+                  lib.replaceStrings [ needle ] [ ":" ] text;
+              }
+            );
+            # A format that does not look for a live mount before it replaces the volume's
+            # metadata: it drops JuiceFS's tables under the running client.
+            jfs-app-restore-under-mount = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "no-restore-under-live-mount";
+                formatEdit =
+                  text:
+                  let
+                    needle = "is-active --quiet juicefs-mount-demo-erp.service";
+                  in
+                  assert lib.assertMsg (lib.hasInfix needle text)
+                    "jfs-app-restore-under-mount: ${needle} not in the format script";
+                  lib.replaceStrings [ needle ] [ "is-active --quiet no-such-unit.service" ] text;
+              }
+            );
+            # Wanting the format without looking whether it succeeded: a refused volume
+            # is mounted anyway.
+            jfs-app-format-unchecked = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "failed-format-blocks-mount";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services.juicefs-mount-demo-erp.serviceConfig.ExecStartPre = lib.mkForce [ ];
+                  };
+              }
+            );
 
             # ── Encrypted JuiceFS (WS11) ───────────────────────────────────────────
             # Each edits one script's text through `cluster.juicefs.scriptEdit`, and
