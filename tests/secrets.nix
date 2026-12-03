@@ -296,10 +296,21 @@ let
 
   bad = lib.filter (x: !x.ok) checks;
 in
-pkgs.runCommand "secrets-checks" { } (
+pkgs.runCommand "secrets-checks"
+  {
+    # The frappe kind's generator, run as avc runs it ($out, nothing else): its
+    # encryption key must be one Fernet accepts, or the site encrypts nothing.
+    nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.cryptography ])) ];
+    frappeGenerator = gens.demo-erp.finalScript;
+  }
+  (
   if bad == [ ] then
     ''
-      echo "${toString (builtins.length checks)} secrets checks passed"
+      mkdir gen
+      env -i out="$PWD/gen" HOME=/var/empty "$frappeGenerator"
+      python3 -c 'import sys; from cryptography.fernet import Fernet; Fernet(open(sys.argv[1], "rb").read())' gen/encryption-key \
+        || { echo "FAILED: the frappe kind's encryption key is not a Fernet key" >&2; exit 1; }
+      echo "${toString (builtins.length checks)} secrets checks passed, and the frappe kind's generated key is a Fernet key"
       touch $out
     ''
   else
