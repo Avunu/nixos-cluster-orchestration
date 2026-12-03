@@ -87,6 +87,24 @@ let
     };
   };
 
+  # What every node names as its boot stack (modules/pull-deploy.nix, lib/boot-stack.nix):
+  # every provisioned node's system, and the library's agenix by its lock's narHash. From
+  # nixosConfigurations and not from a machine module, so a VM test that boots these
+  # machines with a harness on top still renders the same stack on every node. Lazy: a
+  # check that never reads a stack never evaluates another node's system.
+  #
+  # The narHash, never `outPath`: with lazy trees (Determinate Nix's default) an input's
+  # outPath is a virtual store path that differs on every evaluation, so no follower would
+  # match the canary's key.
+  clusterBoot = {
+    agenix =
+      libraryInputs.agenix.narHash
+        or (throw "mkCluster: the library input agenix has no narHash, so it cannot name a boot stack the same way on every node.");
+    systems = lib.mapAttrs (n: _: nixosConfigurations.${n}.config) (
+      lib.filterAttrs (_: n: n.provisioned or true) topology.nodes
+    );
+  };
+
   # A machine as a module, so a test can boot it with what a VM needs on top
   # (tests/lib/cluster-harness.nix). nixosConfigurations.<name> is this and nothing else.
   machineModules = lib.mapAttrs (
@@ -94,7 +112,7 @@ let
     { ... }:
     {
       _module.args = {
-        inherit node;
+        inherit node clusterBoot;
         nodeName = name;
       };
       imports = clusterModules ++ hostModule name ++ extraModules;
@@ -106,59 +124,6 @@ let
         machine = name;
         extraEncryptionPubkeys = extraRecipients;
       };
-
-      # The library-side half of the boot stack (modules/pull-deploy-core.nix, design D22):
-      # the inputs this library's modules come from, as this site's lock resolved them,
-      # and this library's own modules/ and lib/. The same on every node, and a bump of any
-      # is a new boot stack, which a follower activates only after the canary has booted
-      # it. modules/pull-deploy.nix adds nixpkgs and the kernel.
-      #
-      # Every value must be a pure function of the sources, the same on every evaluation
-      # and on every Nix, or followers never match the canary's key and per-closure
-      # approval, skip and the rollback denylist stop holding. So the inputs are named
-      # by their lock's narHash, never by `outPath`: with lazy trees (Determinate Nix's
-      # default) an input's outPath is a virtual store path that differs on every
-      # evaluation, and with its context discarded nothing ever turns it into the real
-      # one. checks.security-policy holds each value to the lock.
-      #
-      # modules/ and lib/ rather than the whole library: a bump that changes only the
-      # README, the tests or avc changes nothing a node boots, and must not hold the fleet
-      # for a canary reboot. It also keeps this flake's own VM checks cached across such
-      # edits, which the whole source would not.
-      cluster.deploy.bootStack =
-        lib.mapAttrs
-          (
-            n: i:
-            i.narHash
-              or (throw "mkCluster: the library input ${n} has no narHash, so it cannot name a boot stack the same way on every node.")
-          )
-          {
-            # agenix and agenix-rekey: what decrypts a node's secrets at every boot.
-            inherit (libraryInputs)
-              agenix
-              agenix-rekey
-              lanzaboote
-              disko
-              ;
-          }
-        // {
-          # A copy into the store, so a content-addressed path, the same on every
-          # evaluation (lazy or not). A plain string: it pulls nothing into the closure.
-          library = builtins.unsafeDiscardStringContext (
-            toString (
-              builtins.path {
-                name = "cluster-library-modules";
-                path = ../.;
-                filter =
-                  let
-                    root = toString ../.;
-                    under = d: p: p == "${root}/${d}" || lib.hasPrefix "${root}/${d}/" p;
-                  in
-                  p: _: under "modules" p || under "lib" p;
-              }
-            )
-          );
-        };
     }
   ) topology.nodes;
 

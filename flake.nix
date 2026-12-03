@@ -769,15 +769,6 @@
                 fixtureCluster
                 fixtureTopology
                 ;
-              libraryInputs = {
-                inherit (inputs)
-                  agenix
-                  agenix-rekey
-                  lanzaboote
-                  disko
-                  nixpkgs
-                  ;
-              };
             }
           );
 

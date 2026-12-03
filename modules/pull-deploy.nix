@@ -25,8 +25,9 @@
 # the gate is what stands between a topology edit and a node that cannot unlock.
 #
 # The staged rollout (design D22) is the same problem for what every node shares: a
-# nixpkgs, kernel, Lanzaboote, agenix or library bump changes no contract, reaches every
-# node within the pull interval, and first runs at the next reboot, on all of them. So
+# nixpkgs, Lanzaboote or library bump that changes the kernel, the initrd or the
+# bootloader changes no contract, reaches every node within the pull interval, and first
+# runs at the next reboot, on all of them (lib/boot-stack.nix). So
 # one node, `topology.nodes.<n>.canary = true`, takes each new boot stack first and is
 # rebooted into it with someone watching; when that boot unlocked cleanly it publishes
 # the stack on /mnt/jfs, and only then do the others activate it. Their profile and
@@ -36,11 +37,11 @@
 {
   config,
   lib,
-  pkgs,
   topology,
   node,
   nodeName,
   clusterLib,
+  clusterBoot,
   ...
 }:
 let
@@ -94,7 +95,7 @@ in
       assertion = lib.length provisioned <= 1 || canaries != [ ] || isReason withoutCanary;
       message =
         "topology: a site with more than one node needs a canary. Set `canary = true` on one node: "
-        + "it takes each new boot stack (nixpkgs, kernel, Lanzaboote, agenix, this library) first, and the others "
+        + "it takes each new boot stack (a new kernel, initrd, bootloader or mount) first, and the others "
         + "activate it only once that node has rebooted into it with a clean unlock (modules/pull-deploy.nix). "
         + "Without one, a bump that cannot boot reaches every node at once. To go without, set "
         + "deploy.withoutCanary = \"<reason>\".";
@@ -111,30 +112,15 @@ in
     }
   ];
 
-  # What a boot is built from, besides the library inputs lib/mk-cluster.nix adds. The
-  # nixpkgs this node really evaluates (mkCluster takes the site's, not the library's) and its
-  # kernel, which a host file or a site-wide setting can change without any bump. Store
-  # paths as plain strings: they name, they do not pull anything into the closure.
-  #
-  # Each must be the same on every evaluation (lib/mk-cluster.nix says why). `pkgs.path`
-  # is not: with lazy trees it can be a virtual store path that differs per evaluation,
-  # and discarding its context means nothing ever replaces it with the real one. Copied
-  # into the store under a fixed name, it is the content-addressed path of the nixpkgs
-  # source, the path the lock's narHash names. Cost: cached by the input's fingerprint
-  # under lazy trees; otherwise one NAR hash of the nixpkgs source per evaluation (about
-  # 5 s), memoised for every node of it. The kernel's outPath is a derivation
-  # output, a function of its .drv, which keeps its context until the .drv is written.
-  cluster.deploy.bootStack = {
-    nixpkgs = builtins.unsafeDiscardStringContext (
-      toString (
-        builtins.path {
-          path = pkgs.path;
-          name = "source";
-        }
-      )
-    );
-    kernel = builtins.unsafeDiscardStringContext config.boot.kernelPackages.kernel.outPath;
-  };
+  # The boot stack (lib/boot-stack.nix says what is in it and why): every provisioned
+  # node's boot, the same file on every node, so the key a follower looks for is the one
+  # the canary publishes, and a change that reaches only a follower's boot still holds the
+  # followers. `clusterBoot` comes from mkCluster and is read only here. This node's own
+  # entry is nixosConfigurations' system, not `config`: they are the same on a node, but
+  # not in a VM test that adds a harness on top, where every node must still render the
+  # same file. A node's build evaluates the others as far as their kernel, initrd,
+  # bootloader and boot units' store paths, not their toplevels.
+  cluster.deploy.bootStack = (import ../lib/boot-stack.nix { inherit lib; }).stack clusterBoot;
 
   cluster.deploy.canary = {
     inherit role;

@@ -32,9 +32,6 @@
   mkFixtureCluster,
   fixtureCluster,
   fixtureTopology,
-  # This library's flake inputs the boot stack names (agenix, agenix-rekey, lanzaboote,
-  # disko, nixpkgs), to hold each stack value to the lock.
-  libraryInputs,
 }:
 let
   # ── the secure fixture ────────────────────────────────────────────────────
@@ -216,15 +213,29 @@ let
         # ── the staged rollout (design D22, modules/pull-deploy.nix) ─────────────
         (
           let
-            stackKeys = [
-              "agenix"
-              "agenix-rekey"
-              "disko"
+            nodeKeys = [
+              "ageBin"
+              "bootUnits"
+              "bootloader"
+              "firmware"
+              "initrd"
+              "initrdSecrets"
               "kernel"
-              "lanzaboote"
-              "library"
-              "nixpkgs"
+              "kernelModules"
+              "kernelParams"
+              "mounts"
             ];
+            # What lib/boot-stack.nix names, read straight from it.
+            bootStack = import ../lib/boot-stack.nix { inherit lib; };
+            bootOf = bootStack.of;
+            stackOf = system: system.config.cluster.deploy.bootStack;
+            # The keys node1's entries in two stacks differ in, and whether anything outside
+            # node1's entry differs.
+            changed =
+              a: b:
+              lib.filter (k: a.nodes.node1.${k} != b.nodes.node1.${k}) nodeKeys
+              ++ lib.optional (removeAttrs a [ "nodes" ] != removeAttrs b [ "nodes" ]) "agenix"
+              ++ lib.optional (removeAttrs a.nodes [ "node1" ] != removeAttrs b.nodes [ "node1" ]) "other nodes";
             canaryOf = n: (fixtureNode n).config.cluster.deploy.canary;
             # node2 made real, so the site has two nodes.
             twoNodes = lib.recursiveUpdate secureTopology { nodes.node2.provisioned = true; };
@@ -254,52 +265,224 @@ let
               detail = map canaryOf fixtureNodes;
             }
             {
-              name = "every fixture node renders one boot stack, naming its sources by the lock and holding no store reference";
+              name = "every fixture node renders the same boot stack: each provisioned node's boot, by built store paths and no string context";
               ok =
                 let
-                  stacks = map (n: (fixtureNode n).config.cluster.deploy.bootStack) fixtureNodes;
+                  stacks = map (n: stackOf (fixtureNode n)) fixtureNodes;
                   first = builtins.head stacks;
                   c = (fixtureNode "node1").config;
-                  # The real, content-addressed store path of a source. Under lazy trees
-                  # an input's outPath is a virtual path that differs per evaluation; this
-                  # is the path its narHash names, the same on every evaluation.
-                  stored =
-                    p:
-                    builtins.unsafeDiscardStringContext (
-                      toString (
-                        builtins.path {
-                          path = p;
-                          name = "source";
-                        }
-                      )
-                    );
+                  own = first.nodes.node1;
                 in
                 lib.all (x: x == first) stacks
-                && lib.attrNames first == stackKeys
-                # The library inputs by the lock's narHash, never by outPath: an outPath
-                # with its context discarded is, under lazy trees, a path that exists in
-                # no store and changes on every evaluation, so no follower would ever
-                # match the canary's key.
-                && lib.all (n: first.${n} == libraryInputs.${n}.narHash && lib.hasPrefix "sha256-" first.${n}) [
-                  "agenix"
-                  "agenix-rekey"
-                  "disko"
-                  "lanzaboote"
+                &&
+                  lib.attrNames first == [
+                    "agenix"
+                    "nodes"
+                  ]
+                # node2 and node3 are placeholders: no boot of theirs runs.
+                && lib.attrNames first.nodes == [ "node1" ]
+                && lib.attrNames own == nodeKeys
+                && own == bootOf c
+                && own.kernel == toString c.boot.kernelPackages.kernel
+                && own.initrd == toString c.system.build.initialRamdisk
+                && own.bootloader == toString c.system.build.installBootLoader
+                && lib.all (k: lib.hasPrefix "${builtins.storeDir}/" own.${k}) [
+                  "ageBin"
+                  "bootloader"
+                  "firmware"
+                  "initrd"
+                  "initrdSecrets"
+                  "kernel"
+                  "kernelModules"
                 ]
-                # nixpkgs (the fixture's is the library's) by the store path the lock names.
-                && first.nixpkgs == stored libraryInputs.nixpkgs.outPath
-                && first.nixpkgs == stored pkgs.path
-                && first.kernel == toString c.boot.kernelPackages.kernel
-                && lib.hasSuffix "-cluster-library-modules" first.library
-                && lib.all (v: lib.hasPrefix builtins.storeDir v) [
-                  first.nixpkgs
-                  first.kernel
-                  first.library
-                ]
-                && lib.all (v: !builtins.hasContext v) (lib.attrValues first)
-                # The secure node shares it: boot security changes no source.
-                && baseline.config.cluster.deploy.bootStack == first;
-              detail = map (n: (fixtureNode n).config.cluster.deploy.bootStack) fixtureNodes;
+                # agenix by the lock's narHash: the same on every evaluation and every Nix.
+                && lib.hasPrefix "sha256-" first.agenix
+                # A name, never a dependency: nothing here may pull another node's boot into
+                # this node's closure.
+                && lib.all (v: !builtins.hasContext v) (lib.attrValues own ++ [ first.agenix ]);
+              detail = map (n: stackOf (fixtureNode n)) fixtureNodes;
+            }
+            {
+              name = "boot security is a different boot stack: Lanzaboote's guarded install, the signed command line";
+              ok =
+                lib.hasSuffix "-lzbt-guarded" (stackOf baseline).nodes.node1.bootloader
+                && lib.elem "bootloader" (changed (stackOf baseline) (stackOf (fixtureNode "node1")))
+                && lib.elem "kernelParams" (changed (stackOf baseline) (stackOf (fixtureNode "node1")));
+              detail = [
+                (stackOf baseline)
+                (stackOf (fixtureNode "node1"))
+              ];
+            }
+            {
+              # The case that held a real site's followers for a canary reboot: a fix to a
+              # userspace tool in modules/boot-security-core.nix. A cluster-boot-seal of
+              # another content, a new unit, a changed pull-loop unit (restartIfChanged =
+              # false, but run again by its timer) and a file in /etc change what the node
+              # runs (the positive control: system.path and etc differ) and nothing its next
+              # boot runs.
+              name = "a userspace-only change is the same boot stack, so no follower waits for the canary";
+              ok =
+                let
+                  changedNode = secureWith [
+                    (
+                      { pkgs, ... }:
+                      {
+                        environment.systemPackages = [
+                          (lib.hiPrio (pkgs.writeShellScriptBin "cluster-boot-seal" "echo another cluster-boot-seal"))
+                        ];
+                        systemd.services.boot-stack-probe = {
+                          wantedBy = [ "multi-user.target" ];
+                          script = "true";
+                        };
+                        systemd.services.cluster-upgrade.environment.BOOT_STACK_PROBE = "1";
+                        environment.etc."boot-stack-probe".text = "a userspace change";
+                      }
+                    )
+                  ];
+                in
+                toString changedNode.config.system.path != toString baseline.config.system.path
+                && toString changedNode.config.system.build.etc != toString baseline.config.system.build.etc
+                && stackOf changedNode == stackOf baseline;
+              detail = stackOf baseline;
+            }
+            (
+              let
+                cases = [
+                  {
+                    module =
+                      { pkgs, ... }:
+                      {
+                        boot.kernelPackages = lib.mkForce pkgs.linuxPackages_6_12;
+                      };
+                    # A kernel rebuilds its modules and the initrd that carries them.
+                    keys = [
+                      "initrd"
+                      "kernel"
+                      "kernelModules"
+                    ];
+                  }
+                  {
+                    module.boot.initrd.availableKernelModules = [ "dummy" ];
+                    keys = [ "initrd" ];
+                  }
+                  {
+                    module.boot.initrd.systemd.services.boot-stack-probe = {
+                      wantedBy = [ "initrd.target" ];
+                      script = "true";
+                    };
+                    keys = [ "initrd" ];
+                  }
+                  {
+                    module.boot.kernelParams = [ "boot_stack_probe=1" ];
+                    keys = [ "kernelParams" ];
+                  }
+                  {
+                    module.fileSystems."/boot-stack-probe" = {
+                      device = "none";
+                      fsType = "tmpfs";
+                    };
+                    keys = [ "mounts" ];
+                  }
+                  {
+                    module.boot.lanzaboote.configurationLimit = lib.mkForce 3;
+                    keys = [ "bootloader" ];
+                  }
+                  {
+                    # Once per boot, never on a switch: the secrets gate and the guard the
+                    # pull loop requires.
+                    module.systemd.services.cluster-secrets.environment.BOOT_STACK_PROBE = "1";
+                    keys = [ "bootUnits" ];
+                  }
+                  {
+                    module.systemd.services.cluster-upgrade-rollback-guard.environment.BOOT_STACK_PROBE = "1";
+                    keys = [ "bootUnits" ];
+                  }
+                  {
+                    # What decrypts the secrets from the initrd at boot.
+                    module =
+                      { pkgs, ... }:
+                      {
+                        age.ageBin = lib.mkForce "${pkgs.age}/bin/age";
+                      };
+                    keys = [ "ageBin" ];
+                  }
+                ];
+                got = map (c: changed (stackOf baseline) (stackOf (secureWith [ c.module ]))) cases;
+              in
+              {
+                # Each one first runs at a reboot, so each must hold the followers for the
+                # canary's. Each names the keys it must change, and must change no other, or
+                # a key that changes with everything would pass.
+                name = "a new kernel, initrd, command line, mount, bootloader, boot-time unit or decrypter is a new boot stack";
+                ok = got == map (c: c.keys) cases;
+                detail = got;
+              }
+            )
+            {
+              # A boot change that reaches only a follower (its host file here; as well a code
+              # path only its hardware takes, or its opted-out bootloader) is a new stack on
+              # every node, the canary's included: the followers wait for the canary's reboot
+              # as they did for any library change before, and nothing that could stop a
+              # follower's next boot goes out unheld.
+              name = "a change to a follower's boot alone is a new boot stack on every node";
+              ok =
+                let
+                  site =
+                    modules:
+                    mkSecure {
+                      topology = twoNodes;
+                      extraModules = modules;
+                    };
+                  before = site [ ];
+                  after = site [
+                    (
+                      { nodeName, ... }:
+                      {
+                        boot.kernelParams = lib.mkIf (nodeName == "node2") [ "boot_stack_probe=1" ];
+                      }
+                    )
+                  ];
+                  s = n: stackOf after.nixosConfigurations.${n};
+                  b = n: stackOf before.nixosConfigurations.${n};
+                in
+                after.nixosConfigurations.node2.config.cluster.deploy.canary.role == "follower"
+                &&
+                  lib.attrNames (s "node1").nodes == [
+                    "node1"
+                    "node2"
+                  ]
+                # One file on both nodes, before and after.
+                && s "node1" == s "node2"
+                && b "node1" == b "node2"
+                # Why one file holding every node's boot, and not each node's own: an initrd
+                # carries per-node values, so no node's own boot would match another's.
+                && (b "node1").nodes.node1.initrd != (b "node1").nodes.node2.initrd
+                # The change: node2's command line, and nothing of node1's.
+                && (s "node1").nodes.node1 == (b "node1").nodes.node1
+                && (s "node1").nodes.node2.kernelParams != (b "node1").nodes.node2.kernelParams
+                &&
+                  removeAttrs (s "node1").nodes.node2 [ "kernelParams" ]
+                  == removeAttrs (b "node1").nodes.node2 [ "kernelParams" ];
+              detail = null;
+            }
+            {
+              # A new once-per-boot unit in this library has to be named in
+              # lib/boot-stack.nix, one way or the other, or a change to it reaches every
+              # node and first runs at their next reboots.
+              name = "every cluster-* unit a switch does not restart is classed in lib/boot-stack.nix";
+              ok =
+                let
+                  services = baseline.config.systemd.services;
+                  unrestarted = lib.filter (n: lib.hasPrefix "cluster-" n && !services.${n}.restartIfChanged) (
+                    lib.attrNames services
+                  );
+                in
+                lib.sort lib.lessThan unrestarted
+                == lib.sort lib.lessThan (bootStack.bootUnits ++ bootStack.notBootUnits)
+                && lib.all (n: services ? ${n}) bootStack.bootUnits;
+              detail = lib.filter (
+                n: lib.hasPrefix "cluster-" n && !baseline.config.systemd.services.${n}.restartIfChanged
+              ) (lib.attrNames baseline.config.systemd.services);
             }
             (refuses "two canaries" (withTopology (
               lib.recursiveUpdate twoNodes { nodes.node2.canary = true; }
