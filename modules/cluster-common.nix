@@ -36,7 +36,10 @@ let
 in
 {
   # Every node, host and containers alike: no core dump is ever written.
-  imports = [ ./coredumps-off.nix ];
+  imports = [
+    ./coredumps-off.nix
+    ./console-monitor.nix
+  ];
 
   networking.hostName = node.hostName;
 
