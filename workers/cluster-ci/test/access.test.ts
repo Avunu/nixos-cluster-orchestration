@@ -281,3 +281,110 @@ test("what the App asks of GitHub for a narrowed token", async () => {
   assert.equal(new Set(seen.map((s) => s[3])).size, 1);
   assert.equal(seen[0]![3].split(".").length, 3);
 });
+
+// ── a reader: a CI runner, which asks for a branch of the site's repository ──
+
+const READER_ENV = { ...ENV, READER_TOKENS: JSON.stringify({ "ci-1": "merge-gate" }) };
+const read = (h: Harness, body: unknown, { token = "ci-1", path = "/agent/token" }: { token?: string; path?: string } = {}) =>
+  handle(
+    new Request(`https://ci.example.com${path}`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify(body) }),
+    READER_ENV,
+    h.pipeline,
+  );
+const NEW_LOCK: FlakeLock = {
+  root: "root",
+  nodes: {
+    root: { inputs: { shop: "shop", erp: "erp", stranger: "stranger" } },
+    shop: { original: { type: "git", url: "https://github.com/acme/shop.git", ref: "main", submodules: true } },
+    erp: { original: { type: "git", url: "https://github.com/acme/erp.git", ref: "main", submodules: true } },
+    stranger: { original: { type: "github", owner: "mallory", repo: "secret" } },
+  },
+};
+
+test("a reader asks for tokens and for nothing else, and a node's body is still not read", async () => {
+  const h = harness({ installs: { acme: 1, mallory: 6 }, branches: { "feat/erp": { lock: NEW_LOCK } } });
+  assert.equal((await read(h, {}, { token: "nope" })).status, 401);
+  // A reader is no node: no report, no previews.
+  assert.equal((await read(h, { version: 0, apps: [], previews: [] }, { path: "/agent/sync" })).status, 401);
+  // A node naming a branch is answered as a node: the deployed set.
+  const node = (await (await ask(h, { body: { branch: "feat/erp" } })).json()) as TokensAnswer;
+  assert.equal(node.ref, "main");
+  assert.deepEqual(node.tokens.map((t) => t.repositories), [["acme/cluster", "acme/other", "acme/shop"]]);
+  assert.equal(h.of("api").filter((c) => c[3].startsWith("/branches/")).length, 0);
+  // A reader naming no branch is answered as a node is, with the nodes' own token.
+  const plain = (await (await read(h, {})).json()) as TokensAnswer;
+  assert.deepEqual(plain.tokens, node.tokens);
+  assert.equal(h.of("mint").length, 1);
+});
+
+test("a branch adds its repositories of an owner the site reads, and no other owner's", async () => {
+  const h = harness({ installs: { acme: 1, mallory: 6 }, branches: { "feat/erp": { lock: NEW_LOCK } } });
+  const nodes = await h.pipeline.tokens();
+  const res = await read(h, { branch: "feat/erp" });
+  assert.equal(res.status, 200);
+  const got = (await res.json()) as TokensAnswer;
+  assert.equal(got.ref, "feat/erp");
+  assert.deepEqual(got.tokens.map((t) => t.repositories), [["acme/cluster", "acme/erp", "acme/other", "acme/shop"]]);
+  assert.deepEqual(got.refused, ["mallory/secret"]);
+  // Read at the branch's head, never at a name the asker could make a commit of.
+  assert.deepEqual(h.of("read").slice(-2), [
+    ["read", SITE, "flake.lock", "sha-feat/erp"],
+    ["read", SITE, "github-repos.json", "sha-feat/erp"],
+  ]);
+  // Another owner's installation is not asked about, nor minted for.
+  assert.doesNotMatch(JSON.stringify([h.of("covers"), h.of("mint")]), /mallory|,6,/);
+  assert.deepEqual(h.of("mint").at(-1), ["mint", 1, ["cluster", "erp", "other", "shop"], PERMISSIONS]);
+  // The nodes' token is theirs still: the next node is handed it, and nothing is minted.
+  const mints = h.of("mint").length;
+  assert.deepEqual((await h.pipeline.tokens()).tokens, nodes.tokens);
+  assert.equal(h.of("mint").length, mints);
+  // And the branch's is held apart, until it is spent.
+  assert.deepEqual(((await (await read(h, { branch: "feat/erp" })).json()) as TokensAnswer).tokens, got.tokens);
+  assert.equal(h.of("mint").length, mints);
+  h.clock.t += 31 * MIN;
+  await read(h, { branch: "feat/erp" });
+  // Replaced at under half an hour left, as the nodes' is: theirs is not touched.
+  assert.equal(h.of("mint").length, mints + 1);
+  assert.equal(Object.keys(h.stored.access!.branchTokens ?? {}).length, 1);
+  // Spent, it is dropped at the next question, whoever asks.
+  h.clock.t += 50 * MIN;
+  await h.pipeline.tokens();
+  assert.deepEqual(h.stored.access!.branchTokens, {});
+});
+
+test("a branch that adds nothing is handed the nodes' token", async () => {
+  const h = harness({ branches: { "flake-update/cluster": {} } });
+  const nodes = await h.pipeline.tokens();
+  const got = (await (await read(h, { branch: "flake-update/cluster" })).json()) as TokensAnswer;
+  assert.deepEqual(got.tokens, nodes.tokens);
+  assert.deepEqual(got.refused, []);
+  assert.equal(h.of("mint").length, 1);
+});
+
+test("what is no branch of the site's repository is refused, and GitHub away is not that", async () => {
+  const h = harness({ branches: { "no-lock": { lock: null }, "bad-list": { extra: { not: "a list" } as unknown as unknown[] } } });
+  for (const [branch, status] of [
+    ["nope", 404],
+    ["../main", 400],
+    ["-x", 400],
+    ["a//b", 400],
+    ["x.lock", 400],
+    ["no-lock", 422],
+    ["bad-list", 422],
+  ] as const) {
+    const res = await read(h, { branch });
+    assert.equal(res.status, status, branch);
+    assert.match(((await res.json()) as { error: string }).error, /./);
+  }
+  for (const body of [[], "main", { branch: 7 }]) assert.equal((await read(h, body)).status, 400, JSON.stringify(body));
+  // Only the site's repository's branches are looked up, and none of the refused names.
+  assert.deepEqual(
+    h.of("api").filter((c) => c[3].startsWith("/branches/")).map((c) => [c[1], c[3]]),
+    [[SITE, "/branches/nope"], [SITE, "/branches/no-lock"], [SITE, "/branches/bad-list"]],
+  );
+  assert.equal(h.of("mint").length, 0);
+  await h.pipeline.tokens();
+  h.fail.site = true;
+  h.clock.t += 6 * MIN;
+  assert.equal((await read(h, { branch: "no-lock" })).status, 502);
+});

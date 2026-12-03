@@ -50,6 +50,27 @@ def test_a_site_without_the_pipeline_says_so(ctx, index, monkeypatch):
         ci.agent_tokens(ctx)
 
 
+# ── the CI runners' reader token ─────────────────────────────────────────────
+
+
+def test_the_reader_token_is_printed_for_the_worker_and_for_the_repository(ctx, monkeypatch, capsys):
+    asked = app_secrets(monkeypatch, {"ci-reader/token": "rdr\n"})
+    ci.reader(ctx, "worker")
+    assert json.loads(capsys.readouterr().out) == {"rdr": "site-ci"}
+    ci.reader(ctx, "secret")
+    assert capsys.readouterr().out.strip() == "rdr"
+    # The site's, at the reference node, as the App's values are: no node's ci/token is read.
+    assert asked == [(ctx.index.reference, "ci-reader/token")] * 2
+
+
+def test_an_empty_reader_token_or_another_word_is_refused(ctx, monkeypatch):
+    app_secrets(monkeypatch, {"ci-reader/token": "\n"})
+    with pytest.raises(AvcError, match="avc secrets provision"):
+        ci.reader(ctx, "worker")
+    with pytest.raises(AvcError, match="worker, secret"):
+        ci.reader(ctx, "all")
+
+
 # ── the GitHub App ───────────────────────────────────────────────────────────
 
 

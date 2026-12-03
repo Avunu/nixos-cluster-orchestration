@@ -19,8 +19,8 @@
 // configuration (SITE_FLAKE), never a node's report, and a repository the site does not
 // use (src/access.ts) gets nothing: no preview, no lock update, no token.
 
-import { Access } from "./access.ts";
-import type { AccessGitHub, FlakeLock, FlakeRef, TokensAnswer } from "./access.ts";
+import { Access, Refused } from "./access.ts";
+import type { AccessGitHub, FlakeLock, FlakeRef, TokensAnswer, TokensRefused } from "./access.ts";
 import type { MadeTunnel } from "./cloudflare.ts";
 import type { RepositoryAnswer, Status } from "./github.ts";
 import { previewHost, previewLabel } from "./slug.ts";
@@ -537,6 +537,17 @@ export class Pipeline {
   // the site gets the same answer: what it may read is the site's, not the node's.
   tokens(): Promise<TokensAnswer> {
     return this.access.tokens();
+  }
+
+  // A reader's (src/http.ts): the same, and what `branch`, a branch of the site's
+  // repository, adds to it.
+  async branchTokens(branch: string): Promise<TokensAnswer | TokensRefused> {
+    try {
+      return await this.access.tokens(branch);
+    } catch (e) {
+      if (e instanceof Refused) return { refused: { status: e.status, error: e.message } };
+      throw e;
+    }
   }
 
   // The node's report in, what it should run out. Held open up to `waitMs` when the

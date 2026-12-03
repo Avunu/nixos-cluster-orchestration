@@ -434,6 +434,111 @@ pkgs.runCommand "ci-workflows-checks"
       || fail "refresh: the open batch was not made again on main: rc $rc $(cat err) $(cat "$GHCALLS")"
     ok "flake-update.sh refresh: the open batch is made again on the moved main"
 
+    # ── the template's cluster-github-access.sh, against a stand-in Worker ──
+    # A stub curl: answers from $CURL_ANSWERS (one "<code> <file>" line per call, in
+    # order), and records its arguments and the body it sent.
+    ga="$template/cluster-github-access.sh"
+    shellcheck "$ga" || fail "shellcheck cluster-github-access.sh"
+    ok "shellcheck passes the template's cluster-github-access.sh"
+    mkdir -p curlstub
+    cat >curlstub/curl <<'STUB'
+    #!${pkgs.runtimeShell}
+    out= body= n=$(wc -l <"$CURL_CALLS")
+    echo "$*" >>"$CURL_CALLS"
+    while [ $# -gt 0 ]; do
+      case $1 in
+        -o) out=$2; shift ;;
+        --data-binary) body=$2; shift ;;
+        -H) case $2 in @*) cat "''${2#@}" >>"$CURL_HEADERS" ;; esac; shift ;;
+      esac
+      shift
+    done
+    echo "$body" >>"$CURL_BODIES"
+    line=$(sed -n "$((n + 1))p" "$CURL_ANSWERS")
+    cp "''${line#* }" "$out"
+    printf '%s' "''${line%% *}"
+    STUB
+    chmod +x curlstub/curl
+    cat >answer.json <<'JSON'
+    {"site":"acme/cluster","ref":"feat/erp","tokens":[{"owner":"Acme","token":"ghs_acme","expires_at":"2099-01-01T00:00:00.000Z","repositories":["Acme/Shop","acme/erp"]},{"owner":"cust","token":"ghs_cust","expires_at":"2099-01-01T00:00:00.000Z","repositories":["cust/content"]}],"uncovered":["acme/public"],"errors":[],"refused":["mallory/secret"]}
+    JSON
+    echo '{"error":"x has no branch v1.0"}' >notfound.json
+    jq '.tokens[0].token = "ghs_a\nattack = 1"' answer.json >bad.json
+    ga_run() {
+      : >"$CURL_CALLS"; : >"$CURL_BODIES"; : >"$CURL_HEADERS"; rm -rf rt; mkdir rt; : >genv
+      rc=0
+      env -u NIX_CONFIG PATH="$PWD/curlstub:$PATH" RUNNER_TEMP="$PWD/rt" GITHUB_ENV="$PWD/genv" \
+        CLUSTER_CI_URL=https://ci.example.com/ "$@" bash "$ga" "''${GA_BRANCH:-}" >out 2>err || rc=$?
+    }
+    # What a later step's environment is: $GITHUB_ENV read as the runner reads it.
+    genv() {
+      python3 - "$PWD/genv" "$1" <<'PY'
+    import sys
+    lines = open(sys.argv[1]).read().split("\n"); env = {}; i = 0
+    while i < len(lines):
+        l = lines[i]; i += 1
+        if "<<" in l and "=" not in l.split("<<")[0]:
+            k, d = l.split("<<", 1); v = []
+            while lines[i] != d: v.append(lines[i]); i += 1
+            i += 1; env[k] = "\n".join(v)
+        elif "=" in l:
+            k, v = l.split("=", 1); env[k] = v
+    print(env.get(sys.argv[2], ""))
+    PY
+    }
+    export CURL_CALLS=$PWD/ccalls CURL_BODIES=$PWD/cbodies CURL_HEADERS=$PWD/cheaders
+
+    echo "200 $PWD/answer.json" >answers; export CURL_ANSWERS=$PWD/answers
+    ga_run env CLUSTER_CI_TOKEN=
+    [ "$rc" = 0 ] && [ ! -s genv ] && [ ! -s "$CURL_CALLS" ] || fail "cluster-github-access: no token still asked, or wrote: rc $rc"
+    ok "cluster-github-access.sh: without CLUSTER_CI_TOKEN it asks nothing and writes nothing"
+
+    GA_BRANCH=feat/erp ga_run env CLUSTER_CI_TOKEN=rdr-secret
+    [ "$rc" = 0 ] || fail "cluster-github-access: rc $rc $(cat err)"
+    [ "$(cat "$CURL_BODIES")" = '{"branch":"feat/erp"}' ] || fail "cluster-github-access: body $(cat "$CURL_BODIES")"
+    grep -q 'https://ci.example.com/agent/token$' "$CURL_CALLS" || fail "cluster-github-access: url $(cat "$CURL_CALLS")"
+    ! grep -q rdr-secret "$CURL_CALLS" && grep -qx 'Authorization: Bearer rdr-secret' "$CURL_HEADERS" \
+      || fail "cluster-github-access: the bearer token is on curl's command line, or not sent"
+    grep -qx '::add-mask::ghs_acme' out && grep -qx '::add-mask::ghs_cust' out || fail "cluster-github-access: tokens not masked: $(cat out)"
+    grep -q 'refused, of an owner main does not read: mallory/secret' out || fail "cluster-github-access: refused not said: $(cat out)"
+    [ "$(genv NIX_CONFIG)" = "access-tokens = github.com/Acme/Shop=ghs_acme github.com/acme/erp=ghs_acme github.com/cust/content=ghs_cust" ] \
+      || fail "cluster-github-access: NIX_CONFIG $(genv NIX_CONFIG)"
+    ok "cluster-github-access.sh: asks for the branch with the bearer token by file; masks the tokens; access-tokens per repository"
+
+    # git, as Nix runs it in a later step: the helper from GIT_CONFIG_*, nothing else.
+    cred() {
+      printf 'protocol=https\nhost=%s\npath=%s\n\n' "$1" "$2" \
+        | env -i PATH="${pkgs.git}/bin" HOME=/nonexistent GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false \
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT="$(genv GIT_CONFIG_COUNT)" \
+            GIT_CONFIG_KEY_0="$(genv GIT_CONFIG_KEY_0)" GIT_CONFIG_VALUE_0="$(genv GIT_CONFIG_VALUE_0)" \
+            GIT_CONFIG_KEY_1="$(genv GIT_CONFIG_KEY_1)" GIT_CONFIG_VALUE_1="$(genv GIT_CONFIG_VALUE_1)" \
+            git credential fill 2>/dev/null | sed -n 's/^password=//p'
+    }
+    [ "$(cred github.com Acme/Shop.git)" = ghs_acme ] && [ "$(cred github.com acme/shop)" = ghs_acme ] \
+      && [ "$(cred github.com cust/content.git)" = ghs_cust ] || fail "cluster-github-access: the helper did not answer a repository's token"
+    [ -z "$(cred github.com acme/other.git)" ] && [ -z "$(cred github.com ../repos/acme/erp)" ] \
+      && [ -z "$(cred gitlab.com acme/erp)" ] && [ -z "$(cred github.com acme/erp/x)" ] \
+      || fail "cluster-github-access: the helper answered another repository, a path out of its directory or another host"
+    [ "$(stat -c %a rt/cluster-github)" = 700 ] && [ "$(stat -c %a rt/cluster-github/repos/acme/erp)" = 600 ] \
+      || fail "cluster-github-access: modes $(stat -c %a rt/cluster-github rt/cluster-github/repos/acme/erp)"
+    ok "cluster-github-access.sh: git's helper answers each repository with its token, either spelling, and nothing else"
+
+    printf '404 %s\n200 %s\n' "$PWD/notfound.json" "$PWD/answer.json" >answers
+    GA_BRANCH=v1.0 ga_run env CLUSTER_CI_TOKEN=rdr-secret
+    [ "$rc" = 0 ] && [ "$(cat "$CURL_BODIES")" = "$(printf '{"branch":"v1.0"}\n{}')" ] \
+      && grep -q '::warning.*answered 404.*no branch v1.0' out && [ -n "$(genv NIX_CONFIG)" ] \
+      || fail "cluster-github-access: a refused branch did not fall back to main's: rc $rc $(cat "$CURL_BODIES") $(cat out)"
+    ok "cluster-github-access.sh: a branch the Worker refuses falls back to main's set, with a warning"
+
+    printf '502 %s\n502 %s\n' "$PWD/notfound.json" "$PWD/notfound.json" >answers
+    GA_BRANCH=x ga_run env CLUSTER_CI_TOKEN=rdr-secret
+    [ "$rc" = 0 ] && [ ! -s genv ] && grep -q '::warning' out || fail "cluster-github-access: a Worker away failed the job, or wrote: rc $rc"
+    echo "200 $PWD/bad.json" >answers
+    ga_run env CLUSTER_CI_TOKEN=rdr-secret
+    [ "$rc" = 0 ] && [ ! -s genv ] && grep -q 'not tokens and repository names' out \
+      || fail "cluster-github-access: an answer of another shape was written: $(cat genv)"
+    ok "cluster-github-access.sh: a Worker away, or an answer of another shape, is a warning and writes nothing"
+
     echo "$n ci-workflows checks passed"
     touch $out
   ''

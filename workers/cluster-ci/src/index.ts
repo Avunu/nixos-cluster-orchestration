@@ -45,6 +45,10 @@ export class PipelineObject extends DurableObject<Env> {
   tokens() {
     return this.pipeline.tokens();
   }
+
+  branchTokens(branch: string) {
+    return this.pipeline.branchTokens(branch);
+  }
 }
 
 export default {

@@ -22,6 +22,18 @@
 // site's branch moves, and every few minutes regardless), which installation covers
 // which repository, and one token per owner, replaced when it has under half an hour
 // left or when the repositories it should name change.
+//
+// ── a branch of the site's repository ────────────────────────────────────────
+// The site's merge gate builds a pull request before it is merged, and a pull request
+// may add an input the deployed branch does not have yet. Its runner is no node, and
+// asks with a reader's bearer token (READER_TOKENS, src/http.ts), naming a branch of
+// the site's repository. It is handed the deployed branch's set together with that
+// branch's, read the same way at the branch's head. Still never the asker's to say:
+// a branch is in the site's repository, so writing one already takes write access to
+// it, and only the repository's branches are taken (`/branches/<name>`), never a
+// commit, which GitHub also serves from a fork. And a branch reaches no owner the
+// deployed set does not already read: a repository of another owner is `refused`, and
+// becomes readable once a merge puts it on the deployed branch.
 
 import type { Site } from "./core.ts";
 import type { Installation, RepositoryAnswer, ScopedToken } from "./github.ts";
@@ -79,9 +91,13 @@ export interface AccessState {
   allow: Allow | null;
   cover: Cover | null;
   tokens: Record<string, HeldToken>;
+  // A reader's tokens for a set the deployed branch's is not (a branch's), by owner,
+  // installation and names: apart, so that one never replaces what the nodes hold.
+  branchTokens?: Record<string, HeldToken>;
 }
 
-// What POST /agent/token answers.
+// What POST /agent/token answers. `refused`: what the asked-for branch names, of an
+// owner the deployed branch does not read (above); there for a reader's answer only.
 export interface NodeToken {
   owner: string;
   token: string;
@@ -94,6 +110,23 @@ export interface TokensAnswer {
   tokens: NodeToken[];
   uncovered: string[];
   errors: { owner: string; error: string }[];
+  refused?: string[];
+}
+
+// What is refused for what the asker said, not for GitHub or the Worker failing: a
+// branch name that is no branch of the site's repository, or a branch whose lock
+// cannot be read. Answered as a value (`TokensRefused`), since an error thrown across
+// the Durable Object's stub keeps its message and loses the rest; http.ts answers it
+// with its own status, not 502.
+export interface TokensRefused {
+  refused: { status: number; error: string };
+}
+export class Refused extends Error {
+  declare status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 export interface AccessOptions {
@@ -104,7 +137,13 @@ export interface AccessOptions {
   log?: (message: string) => void;
 }
 
+class NotAList extends Error {}
+
 const NAME = /^[A-Za-z0-9_.-]+$/;
+// A branch as it may be asked for: what git allows, less what a URL or a log would
+// make something else of. Checked again by GitHub, which knows the repository's
+// branches.
+const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9_.\/-]{1,200}(?<![./])$/;
 const lc = (s: string) => s.toLowerCase();
 
 // What nodes are given. GitHub refuses a permission the App does not have, and these
@@ -206,17 +245,7 @@ export class Access {
     try {
       const { repo } = this.site;
       const ref = this.site.ref ?? ((await this.github.api(repo, "GET", "")) as RepositoryAnswer).default_branch;
-      const lock = JSON.parse(await this.github.readFile(repo, "flake.lock", ref)) as FlakeLock;
-      let extra: unknown[] = [];
-      try {
-        // A list is what the next line holds it to.
-        extra = JSON.parse(await this.github.readFile(repo, "github-repos.json", ref)) as unknown[];
-        if (!Array.isArray(extra)) throw new Error("github-repos.json is not a list");
-      } catch (e) {
-        // A site that fetches nothing outside its lock has no such file.
-        if ((e as Thrown).status !== 404) throw e;
-      }
-      const repos = siteRepos(repo, lock, extra);
+      const repos = await this.readSet(ref);
       if (!s.allow || repos.join(" ") !== s.allow.repos.join(" ")) s.cover = null;
       s.allow = { at: this.now(), ref, repos };
     } catch (e) {
@@ -226,6 +255,53 @@ export class Access {
       this.log(`cluster-ci: the site's repositories could not be read again: ${(e as Thrown).message}`);
     }
     return s.allow;
+  }
+
+  // The set as the site's repository has it at `ref`: a branch, or a commit.
+  async readSet(ref: string): Promise<string[]> {
+    const { repo } = this.site!;
+    const lock = JSON.parse(await this.github.readFile(repo, "flake.lock", ref)) as FlakeLock;
+    let extra: unknown[] = [];
+    try {
+      // A list is what the next line holds it to.
+      extra = JSON.parse(await this.github.readFile(repo, "github-repos.json", ref)) as unknown[];
+      if (!Array.isArray(extra)) throw new NotAList("github-repos.json is not a list");
+    } catch (e) {
+      // A site that fetches nothing outside its lock has no such file.
+      if ((e as Thrown).status !== 404) throw e;
+    }
+    return siteRepos(repo, lock, extra);
+  }
+
+  // What a branch of the site's repository adds to the deployed set: its own set, read
+  // at the commit the branch is at now, less what the deployed set has, and split by
+  // whether the deployed set already reads that owner. Nothing is kept: a branch moves.
+  async readBranch(branch: string, allow: Allow): Promise<{ added: string[]; refused: string[] }> {
+    if (!BRANCH.test(branch)) throw new Refused(400, `not a branch name: ${JSON.stringify(branch.slice(0, 200))}`);
+    let sha: string;
+    try {
+      sha = ((await this.github.api(this.site!.repo, "GET", `/branches/${encodeURIComponent(branch)}`)) as { commit: { sha: string } }).commit.sha;
+    } catch (e) {
+      if ((e as Thrown).status === 404) throw new Refused(404, `${this.site!.repo} has no branch ${branch}`);
+      throw e;
+    }
+    let repos: string[];
+    try {
+      repos = await this.readSet(sha);
+    } catch (e) {
+      // GitHub away is GitHub's; a branch with no lock, or a broken one, is the branch's.
+      if ((e as Thrown).status === 404 || e instanceof SyntaxError || e instanceof NotAList) {
+        throw new Refused(422, `${branch}: the site's repositories could not be read: ${(e as Thrown).message}`);
+      }
+      throw e;
+    }
+    const known = new Set(allow.repos.map(lc));
+    const owners = new Set(allow.repos.map((r) => lc(r.split("/")[0]!)));
+    const fresh = repos.filter((r) => !known.has(lc(r)));
+    return {
+      added: fresh.filter((r) => owners.has(lc(r.split("/")[0]!))),
+      refused: fresh.filter((r) => !owners.has(lc(r.split("/")[0]!))),
+    };
   }
 
   // Whether `repo` is one the site uses. What a webhook about any other repository
@@ -261,12 +337,34 @@ export class Access {
   // What a node is handed. One token per owner; a repository of the set that no
   // installation covers is named, since a public one needs no token and a private one
   // is waiting for its owner to install the App.
-  tokens(): Promise<TokensAnswer> {
+  //
+  // `branch`, for a reader only (src/http.ts): the deployed set and what that branch
+  // of the site's repository adds to it (above).
+  tokens(branch?: string): Promise<TokensAnswer> {
     return this.locked(async (s) => {
       const allow = await this.readAllow(s);
-      const by = await this.readCover(s, allow);
+      const by = { ...(await this.readCover(s, allow)) };
+      let repos = allow.repos;
+      let refused: string[] | undefined;
+      if (branch !== undefined && branch !== allow.ref) {
+        const got = await this.readBranch(branch, allow);
+        refused = got.refused;
+        if (got.added.length) {
+          repos = [...allow.repos, ...got.added].sort((a, b) => (lc(a) < lc(b) ? -1 : 1));
+          // Not kept in `cover`: that is the deployed set's, and a branch's lasts a run.
+          const installed = new Set((await this.github.installations()).map((i) => lc(i.account?.login ?? "")));
+          await Promise.all(
+            got.added
+              .filter((r) => installed.has(lc(r.split("/")[0]!)))
+              .map(async (r) => {
+                const id = await this.github.repoInstallation(r);
+                if (id) by[lc(r)] = id;
+              }),
+          );
+        }
+      }
       const owners = new Map<string, { owner: string; installation: number; repositories: string[] }>();
-      for (const r of allow.repos) {
+      for (const r of repos) {
         const id = by[lc(r)];
         if (!id) continue;
         const key = `${lc(r.split("/")[0]!)}#${id}`;
@@ -274,11 +372,37 @@ export class Access {
         owners.get(key)!.repositories.push(r);
       }
       // readAllow has answered, so there is a site.
-      const out: TokensAnswer = { site: this.site!.repo, ref: allow.ref, tokens: [], uncovered: allow.repos.filter((r) => !by[lc(r)]), errors: [] };
+      const out: TokensAnswer = {
+        site: this.site!.repo,
+        ref: branch ?? allow.ref,
+        tokens: [],
+        uncovered: repos.filter((r) => !by[lc(r)]),
+        errors: [],
+        ...(refused ? { refused } : {}),
+      };
+      // The deployed set's tokens are the nodes': one per owner, and one not asked for
+      // again is dropped. A branch's are the nodes' for an owner the branch adds
+      // nothing to, and otherwise held apart, by their names too, so that one never
+      // replaces what the nodes hold; those are dropped only once spent.
+      const own = repos === allow.repos;
+      const nodes = new Map<string, string[]>();
+      if (!own) {
+        for (const r of allow.repos) {
+          const id = by[lc(r)];
+          if (!id) continue;
+          const key = `${lc(r.split("/")[0]!)}#${id}`;
+          nodes.set(key, [...(nodes.get(key) ?? []), r]);
+        }
+      }
       const kept: Record<string, HeldToken> = {};
+      const apart: Record<string, HeldToken> = {};
+      for (const [k, t] of Object.entries(s.branchTokens ?? {})) if (t.expiresAt - this.now() >= FLOOR_LEFT_MS) apart[k] = t;
       for (const [key, want] of owners) {
         const names = want.repositories.join(" ");
-        let held = s.tokens[key]?.names === names ? s.tokens[key] : null;
+        const shared = own || nodes.get(key)?.join(" ") === names;
+        const store = shared ? s.tokens : apart;
+        const slot = shared ? key : `${key} ${names}`;
+        let held = store[slot]?.names === names ? store[slot] : null;
         if (!held || held.expiresAt - this.now() < MIN_LEFT_MS) {
           try {
             const made = await this.github.scopedToken(
@@ -294,7 +418,8 @@ export class Access {
           }
         }
         if (!held) continue;
-        kept[key] = held;
+        if (own) kept[slot] = held;
+        else store[slot] = held;
         out.tokens.push({
           owner: want.owner,
           token: held.token,
@@ -302,7 +427,8 @@ export class Access {
           repositories: want.repositories,
         });
       }
-      s.tokens = kept;
+      if (own) s.tokens = kept;
+      s.branchTokens = apart;
       return out;
     });
   }

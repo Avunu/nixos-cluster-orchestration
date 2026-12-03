@@ -425,6 +425,23 @@ in
       script = ''openssl rand -hex 32 | tr -d '\n' > "$out/webhook-secret"'';
     };
 
+    # The site's CI runners' bearer token at the cluster-ci Worker, one of its
+    # READER_TOKENS: it asks for read tokens for the site's repositories and for nothing
+    # else, neither a node's report nor its previews
+    # (templates/cluster/.github/cluster-github-access.sh). A secret of the site's
+    # GitHub repository, CLUSTER_CI_TOKEN; never deployed to a node. Regenerating it
+    # needs both pushed again (`avc ci reader`), or the runners read public
+    # repositories only until they are.
+    ci-reader = lib.mkIf ((topology.ci.url or null) != null) {
+      share = true;
+      files.token.deploy = false;
+      runtimeInputs = [
+        pkgs.openssl
+        pkgs.coreutils
+      ];
+      script = ''openssl rand -hex 32 | tr -d '\n' > "$out/token"'';
+    };
+
     # ── the canary (modules/canary-scan.nix) ──────────────────────────────────
     # A string that must never turn up in plaintext where client data must not be:
     # temp dirs, the journal, core dumps, swap, the ESPs, the raw disks, the object

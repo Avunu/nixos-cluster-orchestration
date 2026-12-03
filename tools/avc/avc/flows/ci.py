@@ -6,6 +6,10 @@ which reads it on stdin: avc holds no Cloudflare credential for it.
 
   tokens          AGENT_TOKENS, from every node's own `ci/token`. One YubiKey touch per
                   node: each token is a file of its own.
+  reader <what>   the site's CI runners' token (`ci-reader`, modules/vars.nix), which
+                  reads the site's repositories through the Worker and does nothing
+                  else: `worker` is READER_TOKENS for the Worker, `secret` the bare
+                  token for the site repository's CLUSTER_CI_TOKEN. One touch.
   app <value>     one of the GitHub App's values (`github-app`, modules/vars.nix):
                   `private-key` and `webhook-secret` are one touch each, `app-id` is
                   public and costs none.
@@ -69,6 +73,31 @@ def agent_tokens(ctx: Ctx) -> dict[str, str]:
 @action("ci", "tokens", "Print AGENT_TOKENS for the cluster-ci Worker")
 def tokens(ctx: Ctx) -> None:
     ui.out(json.dumps(agent_tokens(ctx), sort_keys=True))
+
+
+READER_WHAT = ("worker", "secret")
+# What the Worker calls the runners: its logs say who asked.
+READER_NAME = "site-ci"
+
+
+def reader_token(ctx: Ctx) -> str:
+    got = secretstore.get_value(ctx.root, ctx.index.reference, "ci-reader/token").strip()
+    if not got:
+        raise AvcError("ci-reader/token is empty; run `avc secrets provision` (it needs topology.ci.url)")
+    return got
+
+
+@action(
+    "ci",
+    "reader",
+    "Print the CI runners' token: READER_TOKENS for the Worker, or CLUSTER_CI_TOKEN",
+    Arg("what", "worker: READER_TOKENS for the Worker; secret: the site repository's CLUSTER_CI_TOKEN", choices=lambda ctx: list(READER_WHAT)),
+)
+def reader(ctx: Ctx, what: str) -> None:
+    if what not in READER_WHAT:
+        raise AvcError(f"not one of {', '.join(READER_WHAT)}: {what!r}")
+    token = reader_token(ctx)
+    ui.out(json.dumps({token: READER_NAME}) if what == "worker" else token)
 
 
 def app_value(ctx: Ctx, value: str) -> str:
