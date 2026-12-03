@@ -17,6 +17,9 @@ that runs the app (its holder) and kept as an unmounted, read-only replica on th
                       has moved them all (`avc boot reboot` waits for that)
     backup-source <app>   the snapshot to back up off-site, if this node is the one to
     init <app>        an empty dataset for a new app, when a peer cannot be asked
+    restore <app> -- <command…>
+                      cluster-state-restore's: take the app's state here, run the
+                      command with its mountpoint as the last argument, release it
     orphans           copies set aside because another node's history replaced them
     drop-orphan <name> [--yes]
 
@@ -53,6 +56,12 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]*$")
 HOLDER = "cluster:holder"
 RELEASED = "released"
 REPLICA = "-"
+
+# `cluster:restoring` on a dataset names the node replacing its contents (`restore`). Set
+# for as long as that runs, and left set by a restore that died half way, so that nothing
+# starts the app on files that are partly the old state and partly the restored one: not
+# acquire here, and not a peer, to which this node says the app is running.
+RESTORING = "cluster:restoring"
 
 
 class Refused(Exception):
@@ -135,6 +144,15 @@ def legacy(app: str) -> bool:
     return any(files for _dir, _dirs, files in os.walk(path))
 
 
+def restorer(app: str) -> str | None:
+    """The node restoring the app's state into this node's dataset, if one is."""
+    d = ds(app)
+    if not exists(d):
+        return None
+    who = prop(d, RESTORING)
+    return None if who in ("", "-") else who
+
+
 def snapshot(d: str) -> None:
     zfs("snapshot", f"{d}@repl-{int(time.time())}")
 
@@ -144,8 +162,11 @@ def local_status() -> dict:
     for app in APPS:
         d = ds(app)
         have = exists(d)
+        restoring = restorer(app) if have else None
         apps[app] = {
-            "running": running(app),
+            # A restore under way is the app about to start on what it writes.
+            "running": running(app) or restoring is not None,
+            "restoring": restoring,
             "snaps": snaps(d) if have else [],
             "holder": prop(d, HOLDER) if have else None,
             "legacy": legacy(app),
@@ -392,10 +413,14 @@ def fence(app: str, st: dict[str, dict | None]) -> dict[str, dict | None]:
     return poll()
 
 
-def stop_elsewhere(app: str, st: dict[str, dict | None]) -> None:
+def stop_elsewhere(app: str, st: dict[str, dict | None], stop: bool = True) -> None:
     for peer, s in st.items():
         if not (s or {}).get("apps", {}).get(app, {}).get("running"):
             continue
+        if s["apps"][app].get("restoring"):
+            raise Refused(f"{app}'s state is being restored on {peer} (cluster-state-restore)")
+        if not stop:
+            raise Refused(f"{app} is running on {peer}; stop it first (nomad job stop app-{app})")
         log(f"{app}: running on {peer}; Nomad placed it here, so stopping it there")
         st[peer] = ask(peer, {"do": "release", "app": app}, timeout=APPS[app]["fence"] + 60)
         if st[peer] is None or st[peer]["apps"][app]["running"]:
@@ -412,59 +437,126 @@ def handed_over(app: str, st: dict[str, dict | None]) -> bool:
     return False
 
 
+def not_restoring(app: str) -> None:
+    if restorer(app):
+        raise Refused(
+            f"{app}'s state on this node is being restored, or a restore of it did not finish: "
+            f"it starts once `cluster-state-restore {app}` has run to the end"
+        )
+
+
 def acquire(app: str) -> None:
+    # Before the lock too: a restore holds it for as long as restic runs, and a start
+    # should be refused at once, not after waiting that long.
+    not_restoring(app)
     with locked(app):
-        d = ds(app)
-        if unfinished_adoption(app):
+        not_restoring(app)
+        take(app)
+
+
+def take(app: str, stop: bool = True) -> None:
+    """acquire's work, under the app's lock. With `stop` false, the app running on a peer
+    is a refusal rather than something to stop there."""
+    d = ds(app)
+    if unfinished_adoption(app):
+        adopt(app)
+    st = poll()
+    stop_elsewhere(app, st, stop)
+    st = fence(app, st)
+    stop_elsewhere(app, st, stop)
+    src = source(app, st)
+    if src:
+        log(f"{app}: taking its state from {src[0]}, up to {src[1][-1][0]}")
+        pull(app, *src)
+    elif not exists(d):
+        silent = sorted(p for p, s in st.items() if s is None)
+        elsewhere = sorted(p for p, s in st.items() if s and s["apps"].get(app, {}).get("legacy"))
+        if legacy(app):
             adopt(app)
-        st = poll()
-        stop_elsewhere(app, st)
-        st = fence(app, st)
-        stop_elsewhere(app, st)
-        src = source(app, st)
-        if src:
-            log(f"{app}: taking its state from {src[0]}, up to {src[1][-1][0]}")
-            pull(app, *src)
-        elif not exists(d):
-            silent = sorted(p for p, s in st.items() if s is None)
-            elsewhere = sorted(p for p, s in st.items() if s and s["apps"].get(app, {}).get("legacy"))
-            if legacy(app):
-                adopt(app)
-            elif elsewhere:
-                raise Refused(
-                    f"{app}'s data is a directory on {', '.join(elsewhere)}, from before apps had datasets; "
-                    "it has to start there once, which copies it into one"
-                )
-            elif silent:
-                raise Refused(
-                    f"no copy of {app}'s state on this node, and {', '.join(silent)} cannot be asked for one. "
-                    f"If the app is new, `cluster-state init {app}` on this node says so."
-                )
-            else:
-                log(f"{app}: no node has state for it; starting it empty")
-                create(app)
-        if prop(d, HOLDER) == REPLICA and not handed_over(app, st):
-            # Said once, where the operator of the app will look for why it restarted.
-            log(
-                f"{app}: starting from a replicated snapshot ({snaps(d)[-1][0]}), not from a clean stop: whatever the "
-                "node that ran it wrote after that is not here, and is in an orphan on that node once it returns."
+        elif elsewhere:
+            raise Refused(
+                f"{app}'s data is a directory on {', '.join(elsewhere)}, from before apps had datasets; "
+                "it has to start there once, which copies it into one"
             )
-        zfs("set", "readonly=off", f"{HOLDER}={ME}", d)
-        if prop(d, "mounted") != "yes":
-            zfs("mount", d)
+        elif silent:
+            raise Refused(
+                f"no copy of {app}'s state on this node, and {', '.join(silent)} cannot be asked for one. "
+                f"If the app is new, `cluster-state init {app}` on this node says so."
+            )
+        else:
+            log(f"{app}: no node has state for it; starting it empty")
+            create(app)
+    if prop(d, HOLDER) == REPLICA and not handed_over(app, st):
+        # Said once, where the operator of the app will look for why it restarted.
+        log(
+            f"{app}: starting from a replicated snapshot ({snaps(d)[-1][0]}), not from a clean stop: whatever the "
+            "node that ran it wrote after that is not here, and is in an orphan on that node once it returns."
+        )
+    zfs("set", "readonly=off", f"{HOLDER}={ME}", d)
+    if prop(d, "mounted") != "yes":
+        zfs("mount", d)
 
 
 def release(app: str) -> None:
+    # The container's failed start, during a restore: the restore releases it itself.
+    if restorer(app):
+        return
     with locked(app):
+        give_up(app)
+
+
+def give_up(app: str) -> None:
+    """release's work, under the app's lock."""
+    d = ds(app)
+    if not exists(d) or prop(d, HOLDER) != ME:
+        return
+    # Always: `written` counts what has reached the disk, and the last seconds of
+    # writes may not have. A snapshot waits for them.
+    snapshot(d)
+    zfs("set", f"{HOLDER}={RELEASED}", d)
+    zfs("unmount", d, check=False)
+    zfs("set", "readonly=on", d)
+
+
+def restore(app: str, argv: list[str]) -> int:
+    """Replace the app's state on this node with what `argv` writes into its mountpoint.
+
+    Under the app's lock from the acquire to the release, and with RESTORING set, so that
+    neither a start here nor one on a peer can use the dataset while the command is
+    replacing it. A command that fails is undone: the dataset is rolled back to the
+    snapshot taken just before it ran.
+    """
+    with locked(app):
+        if running(app):
+            raise Refused(f"{app} is running on this node; stop it first (nomad job stop app-{app})")
         d = ds(app)
-        if not exists(d) or prop(d, HOLDER) != ME:
-            return
-        # Always: `written` counts what has reached the disk, and the last seconds of
-        # writes may not have. A snapshot waits for them.
-        snapshot(d)
-        zfs("set", f"{HOLDER}={RELEASED}", d)
-        zfs("unmount", d, check=False)
-        zfs("set", "readonly=on", d)
+        # Marked before take as well as after: from the moment take has asked the peers
+        # until the marker is set, a peer's acquire would find the app stopped everywhere
+        # and start it from its own copy. With the marker set, this node tells it the app
+        # is running here, and it refuses. Its own marker, from a restore that died, is
+        # not a reason to refuse this one; it is kept if this one is refused.
+        before_take = restorer(app)
+        if exists(d):
+            zfs("set", f"{RESTORING}={ME}", d)
+        try:
+            # The app running on a peer is the operator's to stop (README: the job
+            # stopped first), not this restore's.
+            take(app, stop=False)
+        except BaseException:
+            if exists(d) and not before_take:
+                zfs("inherit", RESTORING, d)
+            raise
+        zfs("set", f"{RESTORING}={ME}", d)
+        before = f"pre-restore-state-{time.strftime('%Y%m%d-%H%M%S')}"
+        zfs("snapshot", f"{d}@{before}")
+        rc = subprocess.run([*argv, APPS[app]["mount"]]).returncode
+        if rc != 0:
+            # Partly the old files and partly the new: no state to start on.
+            zfs("rollback", f"{d}@{before}")
+            log(f"{app}: the restore failed (exit {rc}); its state is back to {d}@{before}, as it was")
+        zfs("inherit", RESTORING, d)
+        give_up(app)
+        return rc
 
 
 def thin(d: str) -> None:
@@ -508,7 +600,7 @@ def replicate() -> int:
                         snapshot(d)
                     thin(d)
                     continue
-                if state not in ("inactive", "failed", ""):
+                if state not in ("inactive", "failed", "") or restorer(app):
                     continue
                 src = source(app, st)
                 if src:
@@ -626,6 +718,8 @@ def show() -> None:
                 print(f"  {node:<12} nothing")
                 continue
             role = "running" if a["running"] else {REPLICA: "replica", RELEASED: "stopped here"}.get(a["holder"], "held, not running")
+            if a.get("restoring"):
+                role = f"restoring ({a['restoring']})"
             if a["legacy"]:
                 role = "a directory, from before datasets"
             age = f"newest snapshot {int(now - a['snaps'][-1][2])}s ago" if a["snaps"] else "no snapshot"
@@ -669,6 +763,8 @@ def main() -> int:
                 print(f"would destroy {name} and its snapshots; add --yes")
             else:
                 zfs("destroy", "-r", name)
+        elif verb == "restore" and len(args) >= 4 and args[1] in APPS and args[2] == "--":
+            return restore(args[1], args[3:])
         elif verb in ("acquire", "release", "init") and len(args) == 2 and args[1] in APPS:
             app = args[1]
             if verb == "acquire":

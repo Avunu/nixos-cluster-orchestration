@@ -241,17 +241,19 @@ let
     at=$(r snapshots --host "$APP" --json "$id" | jq -r '.[-1].time')
     echo "restore plan for $APP:"
     echo "  - replace everything in its dataset with snapshot $id, the app's state as of $at"
-    echo "  - a ZFS snapshot of what is there now is taken first, and kept"
+    echo "  - a ZFS snapshot of what is there now is taken first, and kept; a restore that fails is rolled back to it"
+    echo "  - until it is done the app cannot start, here or on any other node"
     echo "  - every node then receives the restored state; start the app again afterwards (nomad job start app-$APP)"
     [ "$yes" = 1 ] || { echo "nothing done; add --yes"; exit 0; }
 
-    ${stateTool} acquire "$APP" || { echo "cluster-state-restore: could not take $APP's state on this node" >&2; exit 1; }
-    trap '${stateTool} release "$APP"' EXIT
-    ds=$(${stateTool} dataset "$APP") && mount=$(zfs get -H -o value mountpoint "$ds") \
-      || { echo "cluster-state-restore: no dataset for $APP" >&2; exit 1; }
-    zfs snapshot "$ds@pre-restore-state-$(date +%Y%m%d-%H%M%S)" || exit 1
-    r restore "$id:$MNT" --host "$APP" --target "$mount" --delete \
-      || { echo "cluster-state-restore: restic restore FAILED; the snapshot taken first has what was there" >&2; exit 1; }
+    # `cluster-state restore` takes the app's state here, snapshots it, and runs restic
+    # with the dataset's mountpoint as the --target, holding the app's lock and marking
+    # the dataset as being restored until it is done: a start of the app, here or on
+    # another node, is refused for that long instead of starting on half-replaced files.
+    # A restic that fails is undone, back to that snapshot.
+    ${stateTool} restore "$APP" -- ${pkgs.restic}/bin/restic "''${RESTIC_OPTS[@]}" \
+      restore "$id:$MNT" --host "$APP" --delete --target \
+      || { echo "cluster-state-restore: restore FAILED (see above)" >&2; exit 1; }
     echo "$APP: restored to $at. Start it: nomad job start app-$APP"
   '';
 

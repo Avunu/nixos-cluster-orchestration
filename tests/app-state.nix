@@ -20,7 +20,8 @@
 #   - a replica keeps its history when the node running the app destroys its own, and is
 #     set aside instead of emptied when asked to give all of it up;
 #   - the state backup is taken by one node, a replica, and a restore of it replaces the
-#     app's state on every node;
+#     app's state on every node; while restic runs, the app starts neither on the node
+#     restoring nor on another, and a restore that fails leaves the state as it was;
 #   - a directory from before datasets is adopted where it is, and refused elsewhere;
 #   - a new app is not started empty while a node that might hold it is silent;
 #   - `cluster-state held` names the app on the node that runs it, and on no other;
@@ -352,10 +353,67 @@ pkgs.testers.runNixOSTest {
         write(b, "after-the-backup")
         out = a.fail("cluster-state-restore demo --yes 2>&1")
         assert "running on b" in out, out
+        # And by the restore itself, for a start on b after that check: refused, not
+        # stopped there, and a's dataset left unmarked.
+        out = a.fail("cluster-state restore demo -- true 2>&1")
+        assert "running on b; stop it first" in out, out
+        b.succeed("systemctl is-active --quiet container@demo.service")
+        assert prop(a, "cluster:restoring") == "-", prop(a, "cluster:restoring")
         b.succeed("systemctl stop container@demo.service")
         out = a.succeed("cluster-state-restore demo 2>&1")
         assert "nothing done" in out, out
-        a.succeed("cluster-state-restore demo --yes")
+
+        # While restic runs, nothing starts the app on the files it is replacing: not a
+        # start on the node restoring, not one on a peer. Caught with restic stopped
+        # half way, and then killed: a restore that fails is undone.
+        def restore_in_background():
+            a.succeed("rm -f /tmp/restore.rc /tmp/restore.log")
+            # A unit of its own, so that nothing ties it to the shell that started it.
+            a.succeed(
+                "systemd-run --collect --unit=test-restore-$(date +%s%N) --setenv=PATH=$PATH sh -c"
+                " 'cluster-state-restore demo --yes > /tmp/restore.log 2>&1; echo $? > /tmp/restore.rc'"
+            )
+            # The restic that writes into the dataset (the one with --delete), stopped as
+            # soon as it exists. By its process name (restic, or its wrapped binary): the
+            # python running it has --delete in its command line too.
+            return a.succeed(
+                "timeout 120 sh -c 'while :; do for p in $(pgrep restic); do"
+                " tr \\\\0 \\\\n < /proc/$p/cmdline | grep -qx -- --delete && kill -STOP $p && echo $p && exit 0;"
+                " done; done'"
+            ).strip()
+
+        def restore_finished():
+            try:
+                a.wait_until_succeeds("test -s /tmp/restore.rc", timeout=120)
+            except Exception:
+                print(a.execute("cat /tmp/restore.log; ps -eo pid,stat,comm,args | grep -E 'restic|cluster-state|python' ; zfs get all tank/state/apps/demo | grep cluster")[1])
+                raise
+
+        pid = restore_in_background()
+        a.fail("systemctl start container@demo.service")
+        # Said by acquire, in the container's unit or the one that holds its state.
+        said = "journalctl -u container@demo.service -u cluster-state-hold@demo.service | grep -q"
+        a.succeed(f"{said} 'is being restored'")
+        c.fail("systemctl start container@demo.service")
+        c.succeed(f"{said} 'being restored on a'")
+        assert prop(a, "cluster:restoring") == "a", prop(a, "cluster:restoring")
+        status = c.succeed("cluster-state status")
+        assert "restoring (a)" in status, status
+        a.succeed(f"kill -KILL {pid}")
+        restore_finished()
+        assert a.succeed("cat /tmp/restore.rc").strip() != "0", a.succeed("cat /tmp/restore.log")
+        assert prop(a, "cluster:restoring") == "-" and prop(a, "cluster:holder") == "released"
+        a.succeed("grep -q 'state is back to' /tmp/restore.log")
+        # What was there before, whole: the write after the backup is still the newest.
+        a.succeed("systemctl start container@demo.service")
+        a.succeed("grep -qx after-the-backup /state/clients/demo/data/after-the-backup")
+        a.succeed("systemctl stop container@demo.service")
+
+        pid = restore_in_background()
+        a.succeed(f"kill -CONT {pid}")
+        restore_finished()
+        assert a.succeed("cat /tmp/restore.rc").strip() == "0", a.succeed("cat /tmp/restore.log")
+        assert prop(a, "cluster:restoring") == "-"
         c.succeed("systemctl start container@demo.service")
         c.succeed("grep -qx in-the-backup /state/clients/demo/data/in-the-backup")
         c.fail("test -e /state/clients/demo/data/after-the-backup")
