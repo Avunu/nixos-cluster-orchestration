@@ -17,6 +17,9 @@ name: ci
 on:
   push:
     branches: [main]
+    # A release's merge changes only these; the release pull request's run tested the
+    # same tree, and release.yml's promote checks that (README.md, "Releases").
+    paths-ignore: [CHANGELOG.md, version.txt, .release-please-manifest.json]
   pull_request:
   merge_group:
   workflow_dispatch:

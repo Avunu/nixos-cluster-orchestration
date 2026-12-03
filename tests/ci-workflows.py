@@ -167,7 +167,9 @@ check(
 )
 
 # The release: sites follow `release`, so it moves only forward, and only to a tag whose
-# own commit passed ci-gate. Nothing in it runs Nix, so it never waits for a kvm runner.
+# tree passed the whole of ci.yml: its own run, or the release pull request's head with the
+# same tree. The merge itself runs no VM test. Nothing in it runs Nix, so it never waits
+# for a kvm runner.
 release = load(lib_dir / "release.yml")
 rjobs = release["jobs"]
 promote = runs(rjobs["promote"])
@@ -189,25 +191,45 @@ check(
     and "github.event_name != 'workflow_run'" in rjobs["release-please"]["if"],
 )
 check(
-    "release.yml: promote moves release only by fast-forward, to a tag on main, after GitHub Actions' ci-gate passed on it",
+    "release.yml: promote moves release only by fast-forward, to a tag on main with its version, whose tree passed ci.yml",
     '-F force=false' in promote
     and "force=true" not in promote
-    and "check_name=ci-gate" in promote
-    and 'select(.app.slug == "github-actions")' in promote
-    and 'select(.conclusion == "success")' in promote
     and 'compare/$sha...main' in promote
     and 'compare/$current...$sha' in promote
+    and 'contents/version.txt?ref=$sha' in promote
+    and '"v$version" != "$tag"' in promote
+    # The vouching runs: ci.yml's own, never a pull_request run, and successful.
+    and 'actions/workflows/ci.yml/runs?head_sha=$c' in promote
+    and 'select(.event != "pull_request")' in promote
+    and 'select(.conclusion == "success")' in promote
+    # The release pull request's head speaks only for its own squash merge, tree for tree.
+    and '.merge_commit_sha == \\"$sha\\"' in promote
+    and '.head.repo.full_name == \\"$REPO\\"' in promote
+    and '-q .tree.sha)" = "$tree" ]' in promote
     and 'gh workflow run ci.yml -R "$REPO" --ref "$tag"' in promote
     and '"$now" != "$sha"' in promote,
 )
+dispatch = runs(rjobs["dispatch-ci"])
 check(
-    "release.yml: the release pull request gets every workflow main requires a check of, keyed on that check",
-    "for pair in ci-gate=ci.yml lockfile=actions-lock.yml; do" in runs(rjobs["dispatch-ci"])
-    and 'check_name=$check' in runs(rjobs["dispatch-ci"])
-    and 'gh workflow run "$workflow" -R "$REPO" --ref "$branch"' in runs(rjobs["dispatch-ci"])
+    "release.yml: the release pull request gets every workflow main requires a check of, ci.yml run on its head itself",
+    "for pair in ci-gate=ci.yml lockfile=actions-lock.yml; do" in dispatch
+    and 'check_name=$check' in dispatch
+    and 'select(.event != "pull_request")' in dispatch
+    and 'gh workflow run "$workflow" -R "$REPO" --ref "$branch"' in dispatch
     and "workflow_dispatch" in ci[True]
     and "workflow_dispatch" in load(lib_dir / "actions-lock.yml")[True]
     and "lockfile" in load(lib_dir / "actions-lock.yml")["jobs"],
+)
+# A release's merge changes only release-please's files, and a push of only those runs no
+# check: the release pull request's run has already seen that tree. Nothing else is skipped.
+rp_files = {"CHANGELOG.md", "version.txt", ".release-please-manifest.json"}
+check(
+    "ci.yml: a push of only release-please's files runs nothing; pull requests and dispatches run everything",
+    set(ci[True]["push"].get("paths-ignore", [])) == rp_files
+    and "paths" not in ci[True]["push"]
+    and not any(isinstance(v, dict) and ("paths-ignore" in v or "paths" in v)
+                for k, v in ci[True].items() if k != "push"),
+    ci[True],
 )
 check(
     "ci.yml: a newer head cancels the run on a pull request or the release pull request's branch, never on main or a tag",
