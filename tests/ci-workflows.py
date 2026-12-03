@@ -214,7 +214,7 @@ check(
     "release.yml: the release pull request gets every workflow main requires a check of, ci.yml run on its head itself",
     "for pair in ci-gate=ci.yml lockfile=actions-lock.yml; do" in dispatch
     and 'check_name=$check' in dispatch
-    and 'select(.event != "pull_request")' in dispatch
+    and 'select(.event != "pull_request" and .conclusion != "cancelled")' in dispatch
     and 'gh workflow run "$workflow" -R "$REPO" --ref "$branch"' in dispatch
     and "workflow_dispatch" in ci[True]
     and "workflow_dispatch" in load(lib_dir / "actions-lock.yml")[True]

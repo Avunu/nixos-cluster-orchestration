@@ -102,13 +102,13 @@ jobs:
           fi
           read -r branch sha <<<"$pr"
           # Each check main's ruleset requires, and the workflow that reports it. ci.yml
-          # counts only a run made on the branch itself (not a pull_request run): promote
-          # takes that run's verdict for the merged tag.
+          # counts only a run made on the branch itself (not a pull_request run), and not a
+          # cancelled one: promote takes that run's verdict for the merged tag.
           for pair in ci-gate=ci.yml lockfile=actions-lock.yml; do
             check=${pair%%=*} workflow=${pair#*=}
             if [ "$workflow" = ci.yml ]; then
               reported=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=100" \
-                -q '[.workflow_runs[] | select(.event != "pull_request")] | length')
+                -q '[.workflow_runs[] | select(.event != "pull_request" and .conclusion != "cancelled")] | length')
               flying=0
             else
               reported=$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=$check" -q .total_count)
@@ -220,7 +220,7 @@ jobs:
               exit 0
             fi
             if [ "$failed" != 0 ]; then
-              echo "::error::ci.yml did not pass on $vouchers for $tag, so $branch stays at ${current:-nothing}. Re-run the failed jobs if they were the runner's fault; otherwise the next release replaces this one."
+              echo "::error::ci.yml did not pass on $vouchers for $tag, so $branch stays at ${current:-nothing}. If that was the runner's fault, test the tag itself (gh workflow run ci.yml --ref $tag), not the release branch, whose group would cancel the next release pull request's run; otherwise the next release replaces this one."
               exit 1
             fi
             echo "no ci.yml run on $vouchers for $tag: dispatching one on the tag"
