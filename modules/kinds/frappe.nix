@@ -228,10 +228,12 @@ in
         pkgs.coreutils
         pkgs.openssl
       ];
-      # The encryption key is a Fernet key: 32 url-safe-base64 bytes.
+      # The encryption key is a Fernet key: 32 bytes in url-safe base64, padding kept.
+      # Fernet decodes it with base64.urlsafe_b64decode, which refuses the 43 characters
+      # left once the trailing `=` is gone, so a site on such a key encrypts nothing.
       script = ''
         openssl rand -hex 24 | tr -d '\n' > "$out/db-password"
-        openssl rand -base64 32 | tr -d '\n=' | tr '+/' '-_' > "$out/encryption-key"
+        openssl rand -base64 32 | tr -d '\n' | tr '+/' '-_' > "$out/encryption-key"
       '';
     }) apps;
 }
