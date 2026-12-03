@@ -148,9 +148,11 @@ pkgs.runCommand "ci-workflows-checks"
     # $GH_OPEN_PRS the open pull requests' head branches, or $GH_HOLD_OPEN an input with
     # an open hold pull request. main's rules require merge-gate, unless $GH_RULES is
     # `none` (no rules) or `forbidden` (the API refuses, as for a private repository on a
-    # plan without rulesets). The lock:
-    # `cluster` following the library's `release`, `nixpkgs` following it, three project
-    # inputs on branches, and `tool` pinned by rev.
+    # plan without rulesets). For `merge`: `pr list --head` answers $GH_PR_LIST (JSON),
+    # `pr merge` fails when $GH_MERGE_FAIL is set, and `pr view <number>` answers
+    # $GH_PR_STATE. The lock:
+    # `cluster` (a github input) following the library's `release`, `nixpkgs` following
+    # it, three project inputs on branches, and `tool` pinned by rev.
     fu="$template/flake-update.sh"
     shellcheck "$fu" || fail "shellcheck flake-update.sh"
     ok "shellcheck passes the template's flake-update.sh"
@@ -158,7 +160,12 @@ pkgs.runCommand "ci-workflows-checks"
     #!${pkgs.runtimeShell}
     echo "$*" >>"$GHCALLS"
     case "$1 $2" in
+      "pr list") case " $* " in *" --head "*) echo "''${GH_PR_LIST:-[]}"; exit 0 ;; esac ;;
+      "pr merge") [ -n "''${GH_MERGE_FAIL:-}" ] && { echo "stub: merge refused" >&2; exit 1; }; exit 0 ;;
+    esac
+    case "$1 $2" in
       "pr view")
+        case "$3" in [0-9]*) echo "''${GH_PR_STATE:-OPEN}"; exit 0 ;; esac
         [ -n "''${GH_HOLD_OPEN:-}" ] && [ "$3" = "flake-update-hold/$GH_HOLD_OPEN" ] && { echo OPEN; exit 0; }
         for b in ''${GH_OPEN_PRS:-}; do [ "$3" = "$b" ] && { echo OPEN; exit 0; }; done
         exit 1 ;;
@@ -202,7 +209,7 @@ pkgs.runCommand "ci-workflows-checks"
       root: "root", version: 7,
       nodes: {
         root: {inputs: {cluster: "cluster", nixpkgs: ["cluster", "nixpkgs"], "site-a": "site-a", "site-b": "site-b", "site-c": "site-c", tool: "tool"}},
-        cluster: {locked: {rev: "0"}, original: {ref: "release"}},
+        cluster: {locked: {type: "github", owner: "Avunu", repo: "nixos-cluster-orchestration", rev: "0"}, original: {ref: "release"}},
         tool: {locked: {rev: "0"}, original: {rev: "0"}},
         "site-a": $p, "site-b": $p, "site-c": $p
       }}' >work/flake.lock
@@ -226,6 +233,11 @@ pkgs.runCommand "ci-workflows-checks"
       || fail "update: the batch's lock is not what was asked"
     [ "$(rev main site-a)$(rev main cluster)" = 00 ] || fail "update: main moved"
     grep -q '^pr merge flake-auto-update --auto --squash' "$GHCALLS" || fail "update: no auto-merge asked: $(cat "$GHCALLS")"
+    grep -qx -- '- `site-a`: `0` → `1`' "$GHCALLS" && grep -qx -- '- `site-b`: `0` → `1`' "$GHCALLS" \
+      && ! grep -q -- '- `site-c`' "$GHCALLS" \
+      || fail "update: the pull request's body does not list each input moved: $(cat "$GHCALLS")"
+    grep -qx -- '- `cluster`: `0` → `1` (\[compare\](https://github.com/Avunu/nixos-cluster-orchestration/compare/0...1))' "$GHCALLS" \
+      || fail "update: the library's pull request does not link its compare: $(cat "$GHCALLS")"
     ok "flake-update.sh update: every project input but the held one, on its branch, auto-merged; the pinned one left alone"
 
     grep -qx 'flake update cluster' "$CALLS" || fail "update: the library was not updated on its own: $(cat "$CALLS")"
@@ -256,10 +268,14 @@ pkgs.runCommand "ci-workflows-checks"
       GH_RULES=$rules NEW_REV=1 fu_run update
       [ "$rc" = 0 ] && ! grep -q '^pr merge' "$GHCALLS" \
         && grep -q 'flake-update/cluster: merge-gate is not a required check on main' out \
-        && grep -q 'flake-auto-update: merge-gate is not a required check on main' out \
+        && grep -q 'flake-auto-update: merge-gate is not a required check on main.*merged by this workflow once merge-gate passes' out \
         || fail "update: auto-merge asked where main does not require merge-gate ($rules): rc $rc $(cat "$GHCALLS")"
     done
     ok "flake-update.sh update: no auto-merge where main does not require merge-gate, so nothing merges untested"
+    FLAKE_UPDATE_MERGE=off GH_RULES=none NEW_REV=1 fu_run update
+    [ "$rc" = 0 ] && grep -q 'flake-auto-update: .*left for a person to merge once merge-gate passes (FLAKE_UPDATE_MERGE is off)' out \
+      || fail "update: FLAKE_UPDATE_MERGE=off does not say a person merges: $(cat out)"
+    ok "flake-update.sh update: with FLAKE_UPDATE_MERGE off it says a person merges"
 
     git -C work checkout -q -f -B main origin/main
     printf 'cluster  # stay on this release\n' >>work/.github/flake-update-hold
@@ -358,6 +374,65 @@ pkgs.runCommand "ci-workflows-checks"
     NEW_REV=1 fu_run split some-branch https://ci.invalid/run/4
     [ "$rc" != 0 ] || fail "split: ran on a branch that is not its own"
     ok "flake-update.sh split: refuses a branch it did not make"
+
+    # merge: merge-gate passed on a branch at a commit. flake-update/site-b is one commit
+    # on main (refresh made it); its pull request is number 5.
+    pr() { printf '[{"number":5,"headRefOid":"%s","baseRefName":"%s","isCrossRepository":%s}]' "$1" "''${2:-main}" "''${3:-false}"; }
+    b=$(sha flake-update/site-b)
+    GH_PR_LIST=$(pr "$b") fu_run merge flake-update/site-b "$b"
+    [ "$rc" = 0 ] && grep -qx "pr merge 5 --squash --match-head-commit $b" "$GHCALLS" \
+      || fail "merge: a green, up-to-date update was not merged at its commit: rc $rc $(cat err) $(cat "$GHCALLS")"
+    ok "flake-update.sh merge: merge-gate passed on an update branch: merged, by squash, at that commit only"
+
+    GH_PR_LIST=$(pr "$b") GH_MERGE_FAIL=1 GH_PR_STATE=MERGED fu_run merge flake-update/site-b "$b"
+    [ "$rc" = 0 ] || fail "merge: a pull request merged meanwhile failed the run: $(cat err)"
+    GH_PR_LIST=$(pr "$b") GH_MERGE_FAIL=1 GH_PR_STATE=OPEN+auto fu_run merge flake-update/site-b "$b"
+    [ "$rc" = 0 ] || fail "merge: a pull request auto-merge will merge failed the run: $(cat err)"
+    GH_PR_LIST='[]' fu_run merge flake-update/site-b "$b"
+    [ "$rc" = 0 ] && ! grep -q '^pr merge' "$GHCALLS" || fail "merge: no open pull request, and it merged or failed: $(cat "$GHCALLS")"
+    GH_PR_LIST=$(pr "$b") GH_MERGE_FAIL=1 GH_PR_STATE=OPEN fu_run merge flake-update/site-b "$b"
+    [ "$rc" != 0 ] || fail "merge: a refused merge, still open, passed"
+    ok "flake-update.sh merge: one merged already is no failure; one refused and still open is"
+
+    m=$(sha main)
+    nomerge() { # why, then the run's arguments
+      local why=$1; shift
+      fu_run "$@"
+      ! grep -q '^pr merge' "$GHCALLS" || fail "merge: merged $why: $(cat "$GHCALLS")"
+    }
+    FLAKE_UPDATE_MERGE=off GH_PR_LIST=$(pr "$b") nomerge "with FLAKE_UPDATE_MERGE off" merge flake-update/site-b "$b"
+    [ "$rc" = 0 ] || fail "merge: opted out, and the run failed"
+    GH_PR_LIST=$(pr "$b") nomerge "a head that moved after the green run" merge flake-update/site-b "$m"
+    [ "$rc" = 0 ] && grep -q 'no longer' out || fail "merge: a moved head: rc $rc $(cat out)"
+    GH_PR_LIST=$(pr "$m") nomerge "where the pull request's head is not the commit" merge flake-update/site-b "$b"
+    GH_PR_LIST=$(pr "$b" main true) nomerge "a fork's pull request" merge flake-update/site-b "$b"
+    GH_PR_LIST=$(pr "$b" other) nomerge "a pull request into another branch" merge flake-update/site-b "$b"
+    a=$(sha flake-update/site-a)
+    GH_PR_LIST=$(pr "$a") nomerge "a commit not up to date with main" merge flake-update/site-a "$a"
+    grep -q 'not up to date' out || fail "merge: $(cat out)"
+    GH_PR_LIST=$(pr "$b") nomerge "a hold" merge flake-update-hold/site-b "$b"
+    [ "$rc" != 0 ] || fail "merge: a hold's branch passed"
+    GH_PR_LIST=$(pr "$b") nomerge "a branch not its own" merge some-branch "$b"
+    [ "$rc" != 0 ] || fail "merge: a branch not its own passed"
+    GH_PR_LIST=$(pr "$b") nomerge "a branch name that is not an input's" merge flake-update/a/b "$b"
+    # site-c is held: a branch moving it is not merged, green or not.
+    git -C work checkout -q -f -B flake-update/site-c origin/main
+    jq '.nodes["site-c"].locked.rev = "9"' work/flake.lock >lock.new && mv lock.new work/flake.lock
+    git -C work commit -qam "chore: update flake input site-c"
+    git -C work push -q -f origin flake-update/site-c
+    git -C work fetch -q origin
+    c=$(sha flake-update/site-c)
+    GH_PR_LIST=$(pr "$c") nomerge "a held input" merge flake-update/site-c "$c"
+    [ "$rc" = 0 ] && grep -q 'which is held' out || fail "merge: a held input: rc $rc $(cat out)"
+    ok "flake-update.sh merge: not when opted out, nor a moved head, a fork's, another base, a stale commit, a hold, a foreign branch or a held input"
+
+    # main moved: the open batch is made again on it, so that it can merge.
+    GH_OPEN_PRS=flake-auto-update NEW_REV=4 fu_run refresh
+    [ "$rc" = 0 ] && [ "$(git -C work rev-parse origin/flake-auto-update~1)" = "$(sha main)" ] \
+      && [ "$(rev flake-auto-update site-a)$(rev flake-auto-update site-b)$(rev flake-auto-update site-c)$(rev flake-auto-update cluster)" = 4450 ] \
+      && grep -q '^pr edit flake-auto-update ' "$GHCALLS" \
+      || fail "refresh: the open batch was not made again on main: rc $rc $(cat err) $(cat "$GHCALLS")"
+    ok "flake-update.sh refresh: the open batch is made again on the moved main"
 
     echo "$n ci-workflows checks passed"
     touch $out

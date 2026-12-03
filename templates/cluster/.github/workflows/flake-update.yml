@@ -1,8 +1,13 @@
-# Updates flake.lock on a branch and asks GitHub to merge it once merge-gate.yml has
-# passed on it. It never pushes to `main`: with branch protection as merge-gate.yml
-# describes, a lock the boot tests fail on is never merged, and no node ever sees it.
-# Without that protection auto-merge would not wait (`gh pr merge --auto` merges at once
-# what nothing required is pending on), so then it asks for none and a person merges.
+# Updates flake.lock on a branch, as a pull request, and merges it once merge-gate.yml
+# has passed on it. It never pushes to `main`, and a lock the boot tests fail on is
+# never merged, so no node ever sees it. The `merge` job below does the merging: when
+# merge-gate succeeds on one of this workflow's branches, it merges that pull request
+# at the commit the gate passed, and only if that commit is up to date with `main`.
+# That needs no branch protection, which a private repository on GitHub Free cannot
+# have. Where `main` does require merge-gate, GitHub's auto-merge is asked for as well
+# (without that requirement `gh pr merge --auto` would merge at once, untested); either
+# merging first is fine. Set the repository variable FLAKE_UPDATE_MERGE to `off` to
+# have a person merge instead (auto-merge, where merge-gate is required, still merges).
 #
 # Every input that follows a branch moves here: your project flakes together, on
 # flake-auto-update, and the library alone, on flake-update/cluster. The `cluster` input
@@ -26,8 +31,8 @@
 # the good ones merge on their own gate; the bad one, failing alone, gets an issue
 # ("flake input <name> fails the merge gate") and a pull request adding it to the hold
 # file, for a person to merge. Branch protection wants a branch up to date with `main`
-# and auto-merge does not update one, so `refresh` makes each open flake-update/<input>
-# again on `main` whenever `main` moves; without it only the first of them would merge.
+# and neither auto-merge nor `merge` updates one, so `refresh` makes each open update
+# branch again on `main` whenever `main` moves; without it only the first would merge.
 # The steps are .github/flake-update.sh.
 #
 # Concurrency is per job, never for the workflow: every merge-gate run anywhere in the
@@ -39,8 +44,10 @@
 #
 # Needs a secret FLAKE_UPDATE_TOKEN: a fine-grained token (or a GitHub App's) with
 # contents, pull-requests and issues write on this repository. Not GITHUB_TOKEN: a pull
-# request it opens starts no workflows, so merge-gate would never report, and nothing
-# would merge. Turn on "Allow auto-merge" in the repository's settings.
+# request it opens starts no workflows, so merge-gate would never report, and a merge
+# it makes starts none either, so main's own runs (and the Worker's deploy) would not
+# follow. Allow squash merging, and turn on "Allow auto-merge", in the repository's
+# settings.
 name: flake-update
 
 on:
@@ -77,6 +84,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
           NIX_CONFIG: ${{ secrets.NIX_ACCESS_TOKENS }}
+          FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
           # Through the environment, never into the script's text.
           INPUTS: ${{ inputs.inputs }}
         run: |
@@ -112,6 +120,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
           NIX_CONFIG: ${{ secrets.NIX_ACCESS_TOKENS }}
+          FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
@@ -139,7 +148,48 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
           NIX_CONFIG: ${{ secrets.NIX_ACCESS_TOKENS }}
+          FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
         run: |
           git config user.name "flake-update"
           git config user.email "flake-update@example.invalid"   # not a mailbox
           nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh refresh
+
+  # merge-gate passed on an update branch: merge its pull request, at that commit.
+  # Only a run of merge-gate itself starts this (workflow_run), only a success, only on
+  # one of this workflow's branches (flake-update-hold/* does not start with
+  # flake-update/, and a hold is a person's to merge) and only from this repository, not
+  # a fork. The script checks the rest: the pull request's base, that its head is still
+  # this commit, that the commit is up to date with main, and the hold file.
+  merge:
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push')
+      && (github.event.workflow_run.head_branch == 'flake-auto-update'
+          || startsWith(github.event.workflow_run.head_branch, 'flake-update/'))
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    # One at a time per branch; a newer pending run, for a newer head, replaces an older.
+    concurrency:
+      group: flake-update-merge-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, linux, x64, kvm]
+    timeout-minutes: 10
+    steps:
+      # main's script, never the branch's. Checked out, and fetched by the script, with
+      # the job's own read-only token; only the merge uses FLAKE_UPDATE_TOKEN, so that
+      # main's push runs, and the deploy, follow it.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0   # the branch's fork point with main, to see what it moves
+      - name: Merge the pull request at the commit merge-gate passed
+        env:
+          GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
+          FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          case "$BRANCH" in
+            *[!A-Za-z0-9_/-]*) echo "not an update branch: $BRANCH" >&2; exit 1 ;;
+          esac
+          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh merge "$BRANCH" "$SHA"
