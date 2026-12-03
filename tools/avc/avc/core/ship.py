@@ -20,6 +20,7 @@ the status overview until it does.
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
@@ -46,7 +47,12 @@ MERGE_TIMEOUT = 60 * 60
 
 @dataclass(frozen=True)
 class PostAction:
-    """Something to do on a node once the deploy it depends on is live."""
+    """Something to do on a node once the deploy it depends on is live.
+
+    `node` is empty for a Nomad restart, which any node can ask for: the node is
+    found when the action runs, not when a flow plans it. Planning comes before the
+    commit, and a probe of every node there would let one unreachable node, or none
+    answering, stop a change that has nothing to do with them from being shipped."""
 
     node: str
     label: str
@@ -54,17 +60,36 @@ class PostAction:
     arg: str
 
     def run(self, ctx: Ctx) -> bool:
-        node = ctx.node(self.node)
-        p = node.nomad(f"job restart -yes {self.arg}") if self.kind == "nomad-restart" else node.run(self.arg, check=False, timeout=None)
+        try:
+            node = ctx.node(self.node) if self.node else ctx.contact()
+            if self.kind == "nomad-restart":
+                p = node.nomad(f"job restart -yes {self.arg}")
+            else:
+                p = node.run(self.arg, check=False, timeout=None)
+        except (AvcError, subprocess.TimeoutExpired, OSError) as e:
+            ui.warn(f"{self.label}: {e}; still pending, `avc deploy pending` runs it again")
+            return False
         if p.returncode == 0:
             ui.ok(self.label)
             return True
-        ui.err(f"{self.label}: {(p.stderr or p.stdout).strip()}")
+        said = (p.stderr or p.stdout).strip()
+        if self.kind == "nomad-restart" and _NO_JOB in said:
+            # Never registered (an app whose first deploy this is): nothing runs with the
+            # old value, and the job starts with the new one when it is registered.
+            ui.ok(f"{self.label}: no such job in Nomad yet, nothing to restart")
+            return True
+        ui.err(f"{self.label}: {said}")
         return False
 
 
-def restart(app_job: str, node: str) -> PostAction:
-    return PostAction(node=node, label=f"restart {app_job} on {node}", kind="nomad-restart", arg=app_job)
+# What `nomad job restart` says of a job ID it does not know.
+_NO_JOB = "No job(s) with prefix or ID"
+
+
+def restart(app_job: str, node: str = "") -> PostAction:
+    """Restart `app_job` through `node`, or through whichever node answers when it runs."""
+    where = f" on {node}" if node else ""
+    return PostAction(node=node, label=f"restart {app_job}{where}", kind="nomad-restart", arg=app_job)
 
 
 # ── pending post-actions ─────────────────────────────────────────────────────

@@ -165,8 +165,8 @@
       index = 1;
       hostName = "node1";
       fqdn = "node1.example.com";
-      # The canary: each new boot stack (a nixpkgs, kernel, Lanzaboote, agenix or library
-      # bump) activates here first, and every other node waits until this one has been
+      # The canary: each new boot stack (a new kernel, initrd, bootloader or mount, from
+      # whichever bump) activates here first, and every other node waits until this one has been
       # rebooted into it, with someone watching, and unlocked from its TPM on its own. Exactly
       # one node, a real one with boot security. README.md, "Deploying".
       canary = true;

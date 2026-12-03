@@ -213,10 +213,26 @@ let
       esac
     done
     # A database's files cannot be replaced under a running database, here or anywhere.
-    if systemctl is-active --quiet "container@$APP.service"; then
+    # A stop returns when the container has stopped; its release (the last snapshot, by
+    # cluster-state-hold@, modules/app-state.nix) follows, and until it is done the node
+    # still holds the app. So wait out a release in progress, and refuse only an app that
+    # is still running once that time is up.
+    here() {
+      local u
+      for u in "container@$APP.service" "cluster-state-hold@$APP.service"; do
+        case "$(systemctl show -p ActiveState --value "$u")" in inactive | failed | "") ;; *) return 1 ;; esac
+      done
+    }
+    told=0
+    for _ in $(seq 60); do
+      elsewhere=$(${stateTool} where "$APP") || { echo "cluster-state-restore: could not ask the other nodes whether $APP is running" >&2; exit 1; }
+      if here && [ -z "$elsewhere" ]; then break; fi
+      if [ "$told" = 0 ]; then echo "cluster-state-restore: waiting up to 2 min for $APP to finish stopping on ''${elsewhere:-this node}" >&2; told=1; fi
+      sleep 2
+    done
+    if ! here; then
       echo "cluster-state-restore: $APP is running on this node; stop it first (nomad job stop app-$APP)" >&2; exit 1
     fi
-    elsewhere=$(${stateTool} where "$APP") || { echo "cluster-state-restore: could not ask the other nodes whether $APP is running" >&2; exit 1; }
     [ -z "$elsewhere" ] || { echo "cluster-state-restore: $APP is running on $elsewhere; stop it first (nomad job stop app-$APP)" >&2; exit 1; }
 
     id=$(r snapshots --host "$APP" --json "$snapshot" | jq -r '.[-1].short_id // empty') \
@@ -225,17 +241,19 @@ let
     at=$(r snapshots --host "$APP" --json "$id" | jq -r '.[-1].time')
     echo "restore plan for $APP:"
     echo "  - replace everything in its dataset with snapshot $id, the app's state as of $at"
-    echo "  - a ZFS snapshot of what is there now is taken first, and kept"
+    echo "  - a ZFS snapshot of what is there now is taken first, and kept; a restore that fails is rolled back to it"
+    echo "  - until it is done the app cannot start, here or on any other node"
     echo "  - every node then receives the restored state; start the app again afterwards (nomad job start app-$APP)"
     [ "$yes" = 1 ] || { echo "nothing done; add --yes"; exit 0; }
 
-    ${stateTool} acquire "$APP" || { echo "cluster-state-restore: could not take $APP's state on this node" >&2; exit 1; }
-    trap '${stateTool} release "$APP"' EXIT
-    ds=$(${stateTool} dataset "$APP") && mount=$(zfs get -H -o value mountpoint "$ds") \
-      || { echo "cluster-state-restore: no dataset for $APP" >&2; exit 1; }
-    zfs snapshot "$ds@pre-restore-state-$(date +%Y%m%d-%H%M%S)" || exit 1
-    r restore "$id:$MNT" --host "$APP" --target "$mount" --delete \
-      || { echo "cluster-state-restore: restic restore FAILED; the snapshot taken first has what was there" >&2; exit 1; }
+    # `cluster-state restore` takes the app's state here, snapshots it, and runs restic
+    # with the dataset's mountpoint as the --target, holding the app's lock and marking
+    # the dataset as being restored until it is done: a start of the app, here or on
+    # another node, is refused for that long instead of starting on half-replaced files.
+    # A restic that fails is undone, back to that snapshot.
+    ${stateTool} restore "$APP" -- ${pkgs.restic}/bin/restic "''${RESTIC_OPTS[@]}" \
+      restore "$id:$MNT" --host "$APP" --delete --target \
+      || { echo "cluster-state-restore: restore FAILED (see above)" >&2; exit 1; }
     echo "$APP: restored to $at. Start it: nomad job start app-$APP"
   '';
 

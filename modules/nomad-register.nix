@@ -17,6 +17,14 @@
 # a job the cluster no longer has, or has dead: the repair a boot-time registration
 # used to be.
 #
+# A job an operator stopped (`nomad job stop`, which is how an app is held down for a
+# state restore, README "Backups and restore") stays stopped. Nomad says so with the
+# job's `Stop`, and a stopped job is dead, so without the check every server reboot
+# would start it again, and so would any deploy. A deploy still gives such a job its
+# new jobspec, submitted stopped, so that `nomad job start` starts what the generation
+# says and not the jobspec from before it. A job that is dead for any other reason
+# (placed before jfs_ready was set, below) has Stop false and is registered again.
+#
 # It registers as the `registrar` role: submit, read and list jobs in the `apps`
 # namespace, nothing else. The ACL bootstrap and everything the scoped tokens rest
 # on (namespaces, policies, the JWT auth method) is nomad-acl-init's, in
@@ -93,22 +101,30 @@ let
     # Each jobspec names its namespace (`apps`, lib/mk-app-container.nix).
     for f in ${jobsDir}/*.json; do
       job=$(jq -r '.Job.ID' "$f")
+      code=$(curl -sS --max-time 15 ${tls.curlArgs} -o "$work/job" -w '%{http_code}' \
+        -H "X-Nomad-Token: $NOMAD_TOKEN" \
+        "${nomadAddr}/v1/job/$job?namespace=${clusterLib.nomad.appsNamespace}") || code=000
+      case "$code" in
+        200) state=$(jq -r 'if .Stop then "stopped" else (.Status // "") end' "$work/job") ;;
+        404) state=absent ;;
+        *)
+          echo "nomad-bootstrap: $job: HTTP $code" >&2
+          exit 1
+          ;;
+      esac
+      if [ "$state" = stopped ]; then
+        # Stopped by an operator: never started from here (the header says why).
+        [ "$again" = 1 ] && continue
+        echo "$job is stopped: registering its jobspec, stopped"
+        jq '.Job.Stop = true' "$f" > "$work/stopped.json"
+        ${nomad} job run -detach -json "$work/stopped.json"
+        continue
+      fi
       if [ "$again" = 1 ]; then
-        code=$(curl -sS --max-time 15 ${tls.curlArgs} -o "$work/job" -w '%{http_code}' \
-          -H "X-Nomad-Token: $NOMAD_TOKEN" \
-          "${nomadAddr}/v1/job/$job?namespace=${clusterLib.nomad.appsNamespace}") || code=000
-        case "$code" in
-          200)
-            if [ "$(jq -r '.Status // empty' "$work/job")" != dead ]; then
-              continue
-            fi
-            echo "$job is dead: registering it again"
-            ;;
-          404) echo "$job is not registered: registering it" ;;
-          *)
-            echo "nomad-bootstrap: $job: HTTP $code" >&2
-            exit 1
-            ;;
+        case "$state" in
+          absent) echo "$job is not registered: registering it" ;;
+          dead) echo "$job is dead: registering it again" ;;
+          *) continue ;;
         esac
       else
         echo "registering $f"

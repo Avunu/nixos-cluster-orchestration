@@ -4,9 +4,12 @@
   description = "My cluster";
 
   inputs = {
-    # Pin the library: every node applies this flake on a timer, so a bump should
-    # be one reviewable commit. Replace REV with a commit of the library.
-    cluster.url = "github:Avunu/nixos-cluster-orchestration/REV";
+    # The library's release branch: it moves only to a release that passed the
+    # library's CI, and flake.lock pins the release this site runs. flake-update.yml
+    # proposes each new one as a pull request of its own, which merges only once the
+    # merge gate passes on it. To stay on a release, pin its tag (`/v1.2.3`) or hold
+    # `cluster` in .github/flake-update-hold.
+    cluster.url = "github:Avunu/nixos-cluster-orchestration/release";
     # Build on the nixpkgs the library was tested against.
     nixpkgs.follows = "cluster/nixpkgs";
 

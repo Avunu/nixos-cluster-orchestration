@@ -3,11 +3,15 @@
 # so on the shared store. Two VMs, the real tick and the real publisher, and the test
 # driver's shared directory standing in for /mnt/jfs, which both mount.
 #
-# Why it matters: a nixpkgs, kernel, Lanzaboote, agenix or library bump is in every node's
+# Why it matters: a new kernel, initrd or bootloader (lib/boot-stack.nix) is in every node's
 # next closure at once, and its kernel, initrd and unlock path first run at a reboot. A
 # stack that cannot boot passes every build gate and activates everywhere, then stops the
 # whole fleet at its next reboots. The canary reboots into it first, with someone
 # watching, and the others wait for that.
+#
+# The boot stacks are the real ones (lib/boot-stack.nix) of the two VMs: a userspace change
+# is the same stack and goes straight through, a new initrd or kernel command line is a new
+# one and waits.
 #
 # The VMs have no bootloader. A "reboot into the new closure" here is the canary started
 # with init= of that closure on the kernel command line, after the base one, which is
@@ -34,17 +38,38 @@ let
   ];
   reportText = builtins.readFile ../modules/boot-report.py;
 
-  # Three boot stacks: what both VMs run, a bump, and the bump after it. Each is the same
-  # on both VMs, as it is on every node of a site.
-  stack = nixpkgs: {
-    inherit nixpkgs;
-    kernel = "kernel-of-${nixpkgs}";
-  };
+  # The boot stack as a site's nodes name it (lib/boot-stack.nix, modules/pull-deploy.nix):
+  # every node's boot, read from each VM's system, the same file on both. Each VM's
+  # specialisations stand for the next commit, so the file of one names the same
+  # specialisation of both VMs, as a commit's closures do on every node.
+  bootStack = import ../lib/boot-stack.nix { inherit lib; };
+  stackOf =
+    nodes: variant:
+    bootStack.stack {
+      agenix = "agenix-of-the-lock";
+      systems = lib.mapAttrs (
+        _: vm: if variant == "base" then vm else vm.specialisation.${variant}.configuration
+      ) nodes;
+    };
 
   common =
-    { lib, ... }:
     {
-      imports = [ ../modules/pull-deploy-core.nix ];
+      config,
+      lib,
+      nodes,
+      ...
+    }:
+    {
+      imports = [
+        ../modules/pull-deploy-core.nix
+        {
+          # Which commit this closure stands for: the base, or one of the specialisations below.
+          options.canaryGate.variant = lib.mkOption {
+            type = lib.types.str;
+            default = "base";
+          };
+        }
+      ];
       virtualisation.memorySize = 768;
       # Test nodes leave this out unless asked: nothing normally switches in a test.
       system.switch.enable = true;
@@ -56,7 +81,7 @@ let
         targetCommand = "cat /var/lib/canary-gate-target";
         pullInterval = "hourly";
         bootContract.fixture = "unchanged";
-        bootStack = stack "nixpkgs-a";
+        bootStack = stackOf nodes config.canaryGate.variant;
         canary = {
           markerDir = "/tmp/shared/canary-booted";
           markerMount = "/tmp/shared";
@@ -65,13 +90,61 @@ let
       # The driver runs every tick by hand.
       systemd.timers.cluster-upgrade.wantedBy = lib.mkForce [ ];
 
+      # Stands in for modules/boot-report.nix, which needs a real unlock to report one
+      # (the boot-* checks run the real one): the same file and series, with the unlock the
+      # driver chose for this boot. Two legs, as on a node. `none` is a boot whose report
+      # failed or has not run yet: like the real one, it then leaves the last boot's file
+      # where it was (modules/boot-report.py replaces the file only on success). On both
+      # VMs, as on every node, so that its unit (a boot unit, lib/boot-stack.nix) is in
+      # both stacks alike.
+      systemd.services.cluster-boot-report = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          unlock=$(cat /var/lib/canary-gate-unlock 2>/dev/null || echo tpm)
+          if [ "$unlock" = none ]; then exit 0; fi
+          if [ "$unlock" = tpm ]; then p=0; n=2; else p=1; n=0; fi
+          M=/var/lib/prometheus-node-exporter-text
+          mkdir -p "$M"
+          printf '%s\n' \
+            "cluster_boot_report_timestamp_seconds $(date +%s)" \
+            "cluster_boot_insecure_optout 0" \
+            "cluster_boot_unlock_passphrase $p" \
+            "cluster_boot_unlock_tpm_devices $n" \
+            "cluster_boot_unlock_expected_devices 2" >"$M/boot_report.prom"
+        '';
+      };
+
       specialisation = {
-        # The same boot stack, something else changed: an app release.
-        appchange.configuration.environment.etc."canary-gate-app".text = "a new release";
-        # A nixpkgs bump.
-        bumped.configuration.cluster.deploy.bootStack = lib.mkForce (stack "nixpkgs-b");
-        # The one after it, which no canary ever boots here.
-        bumpedAgain.configuration.cluster.deploy.bootStack = lib.mkForce (stack "nixpkgs-c");
+        # The same boot stack, a userspace change: an app release, a new package and a
+        # unit, what a fix to a tool like cluster-boot-seal is. No canary reboot.
+        appchange.configuration =
+          { pkgs, ... }:
+          {
+            canaryGate.variant = "appchange";
+            environment.etc."canary-gate-app".text = "a new release";
+            environment.systemPackages = [ (pkgs.writeShellScriptBin "canary-gate-tool" "echo 2") ];
+            systemd.services.canary-gate-app = {
+              wantedBy = [ "multi-user.target" ];
+              script = "true";
+            };
+          };
+        # A new initrd, which first runs at a reboot.
+        bumped.configuration = {
+          canaryGate.variant = "bumped";
+          boot.initrd.systemd.services.canary-gate-probe = {
+            wantedBy = [ "initrd.target" ];
+            script = "true";
+          };
+        };
+        # The one after it, a new kernel command line, which no canary ever boots here.
+        bumpedAgain.configuration = {
+          canaryGate.variant = "bumpedAgain";
+          boot.kernelParams = [ "canary_gate_probe=1" ];
+        };
       };
     };
 in
@@ -93,32 +166,6 @@ pkgs.testers.runNixOSTest {
       };
       # The real timer, sooner. The driver never starts the publisher after a boot.
       systemd.timers.cluster-deploy-canary-publish.timerConfig.OnBootSec = lib.mkForce "20s";
-
-      # Stands in for modules/boot-report.nix, which needs a real unlock to report one
-      # (the boot-* checks run the real one): the same file and series, with the unlock the
-      # driver chose for this boot. Two legs, as on a node. `none` is a boot whose report
-      # failed or has not run yet: like the real one, it then leaves the last boot's file
-      # where it was (modules/boot-report.py replaces the file only on success).
-      systemd.services.cluster-boot-report = {
-        wantedBy = [ "multi-user.target" ];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-        };
-        script = ''
-          unlock=$(cat /var/lib/canary-gate-unlock 2>/dev/null || echo tpm)
-          if [ "$unlock" = none ]; then exit 0; fi
-          if [ "$unlock" = tpm ]; then p=0; n=2; else p=1; n=0; fi
-          M=/var/lib/prometheus-node-exporter-text
-          mkdir -p "$M"
-          printf '%s\n' \
-            "cluster_boot_report_timestamp_seconds $(date +%s)" \
-            "cluster_boot_insecure_optout 0" \
-            "cluster_boot_unlock_passphrase $p" \
-            "cluster_boot_unlock_tpm_devices $n" \
-            "cluster_boot_unlock_expected_devices 2" >"$M/boot_report.prom"
-        '';
-      };
     };
 
   nodes.follower = {
@@ -230,9 +277,10 @@ pkgs.testers.runNixOSTest {
         assert published(key_a), "the canary should have published the stack it booted"
 
         with subtest("same-stack-needs-no-canary"):
-            # Only a new boot stack waits. An app release on the same stack must not, or the
-            # fleet stops for every commit.
+            # Only a new boot stack waits. A userspace change (an app release, a package, a
+            # unit) on the same stack must not, or the fleet stops for every commit.
             app = candidate(follower, "appchange")
+            assert app != base["follower"] and stack_key(follower, app) == key_a
             rc = tick(follower, app)
             m = metrics(follower, DEPLOY)
             control(

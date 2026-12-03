@@ -143,11 +143,14 @@ pkgs.runCommand "ci-workflows-checks"
 
     # ── the template's flake-update.sh, against a local remote ──────────────
     # A stub nix whose `flake update <names>` moves exactly those inputs' revs to
-    # $NEW_REV, and a stub gh that records what it is asked and has no pull request or
-    # issue, unless $GH_ISSUE names an issue, $GH_OPEN_PRS the open pull requests' head
-    # branches, or $GH_HOLD_OPEN an input with an open hold pull request. The lock:
-    # `cluster` pinned by rev, `nixpkgs` following it, and three project inputs on
-    # branches.
+    # $NEW_REV, or fails when $NIX_FAIL is one of them, and a stub gh that records what
+    # it is asked and has no pull request or issue, unless $GH_ISSUE names an issue,
+    # $GH_OPEN_PRS the open pull requests' head branches, or $GH_HOLD_OPEN an input with
+    # an open hold pull request. main's rules require merge-gate, unless $GH_RULES is
+    # `none` (no rules) or `forbidden` (the API refuses, as for a private repository on a
+    # plan without rulesets). The lock:
+    # `cluster` following the library's `release`, `nixpkgs` following it, three project
+    # inputs on branches, and `tool` pinned by rev.
     fu="$template/flake-update.sh"
     shellcheck "$fu" || fail "shellcheck flake-update.sh"
     ok "shellcheck passes the template's flake-update.sh"
@@ -157,7 +160,18 @@ pkgs.runCommand "ci-workflows-checks"
     case "$1 $2" in
       "pr view")
         [ -n "''${GH_HOLD_OPEN:-}" ] && [ "$3" = "flake-update-hold/$GH_HOLD_OPEN" ] && { echo OPEN; exit 0; }
+        for b in ''${GH_OPEN_PRS:-}; do [ "$3" = "$b" ] && { echo OPEN; exit 0; }; done
         exit 1 ;;
+      "api "*/rules/branches/main)
+        case "''${GH_RULES:-gate}" in
+          gate) echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"merge-gate"}]}}]' ;;
+          none) echo '[]' ;;
+          *) echo '{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature."}'; exit 1 ;;
+        esac
+        exit 0 ;;
+      "api "*/branches/main)
+        [ "''${GH_RULES:-gate}" = forbidden ] && exit 1
+        echo '{"name":"main","protected":false}'; exit 0 ;;
       "pr list") printf '%s\n' ''${GH_OPEN_PRS:-}; exit 0 ;;
       "issue list") [ -n "''${GH_ISSUE:-}" ] && echo "$GH_ISSUE"; exit 0 ;;
     esac
@@ -169,6 +183,9 @@ pkgs.runCommand "ci-workflows-checks"
     echo "$*" >>"$CALLS"
     [ "$1 $2" = "flake update" ] || exit 1
     shift 2
+    for i in "$@"; do
+      [ "$i" = "''${NIX_FAIL:-}" ] && { echo "error: stub: cannot fetch $i" >&2; exit 1; }
+    done
     for i in "$@"; do
       jq --arg i "$i" --arg r "$NEW_REV" '.nodes[$i].locked.rev = $r' flake.lock >flake.lock.new
       mv flake.lock.new flake.lock
@@ -184,8 +201,9 @@ pkgs.runCommand "ci-workflows-checks"
     jq -n --argjson p "$(node)" '{
       root: "root", version: 7,
       nodes: {
-        root: {inputs: {cluster: "cluster", nixpkgs: ["cluster", "nixpkgs"], "site-a": "site-a", "site-b": "site-b", "site-c": "site-c"}},
-        cluster: {locked: {rev: "0"}, original: {rev: "0"}},
+        root: {inputs: {cluster: "cluster", nixpkgs: ["cluster", "nixpkgs"], "site-a": "site-a", "site-b": "site-b", "site-c": "site-c", tool: "tool"}},
+        cluster: {locked: {rev: "0"}, original: {ref: "release"}},
+        tool: {locked: {rev: "0"}, original: {rev: "0"}},
         "site-a": $p, "site-b": $p, "site-c": $p
       }}' >work/flake.lock
     mkdir -p work/.github
@@ -203,12 +221,70 @@ pkgs.runCommand "ci-workflows-checks"
 
     NEW_REV=1 fu_run update
     [ "$rc" = 0 ] || fail "flake-update.sh update: rc $rc: $(cat err)"
-    grep -qx 'flake update site-a site-b' "$CALLS" || fail "update: not every non-held branch input, or more: $(cat "$CALLS")"
-    [ "$(rev flake-auto-update site-a)$(rev flake-auto-update site-b)$(rev flake-auto-update site-c)$(rev flake-auto-update cluster)" = 1100 ] \
-      || fail "update: the branch's lock is not what was asked"
-    [ "$(rev main site-a)" = 0 ] || fail "update: main moved"
+    grep -qx 'flake update site-a site-b' "$CALLS" || fail "update: not every non-held project input, or more: $(cat "$CALLS")"
+    [ "$(rev flake-auto-update site-a)$(rev flake-auto-update site-b)$(rev flake-auto-update site-c)$(rev flake-auto-update cluster)$(rev flake-auto-update tool)" = 11000 ] \
+      || fail "update: the batch's lock is not what was asked"
+    [ "$(rev main site-a)$(rev main cluster)" = 00 ] || fail "update: main moved"
     grep -q '^pr merge flake-auto-update --auto --squash' "$GHCALLS" || fail "update: no auto-merge asked: $(cat "$GHCALLS")"
-    ok "flake-update.sh update: every branch input but the held one and the pinned library, on its branch, auto-merged"
+    ok "flake-update.sh update: every project input but the held one, on its branch, auto-merged; the pinned one left alone"
+
+    grep -qx 'flake update cluster' "$CALLS" || fail "update: the library was not updated on its own: $(cat "$CALLS")"
+    [ "$(rev flake-update/cluster cluster)$(rev flake-update/cluster site-a)$(rev flake-update/cluster tool)" = 100 ] \
+      || fail "update: flake-update/cluster is not main with the library alone moved"
+    [ "$(git -C work rev-parse origin/flake-update/cluster~1)" = "$(sha main)" ] || fail "update: flake-update/cluster is not one commit on main"
+    grep -q '^pr merge flake-update/cluster --auto --squash' "$GHCALLS" || fail "update: the library's pull request is not auto-merged: $(cat "$GHCALLS")"
+    ok "flake-update.sh update: the library, following its release branch, alone on flake-update/cluster"
+
+    c_before=$(sha flake-update/cluster)
+    GH_OPEN_PRS=flake-update/cluster NEW_REV=1 fu_run update
+    [ "$rc" = 0 ] && [ "$(sha flake-update/cluster)" = "$c_before" ] \
+      && ! grep -q '^pr \(create\|merge\) .*flake-update/cluster' "$GHCALLS" \
+      || fail "update: the same library update was pushed or proposed again, which restarts its gate: rc $rc $(cat err) $(cat "$GHCALLS")"
+    ok "flake-update.sh update: an update already waiting on its branch is not pushed again"
+
+    # The same update on its branch, but its pull request not open (its creation failed
+    # after the push, or a person closed it): proposed again, not pushed again.
+    NEW_REV=1 fu_run update
+    [ "$rc" = 0 ] && [ "$(sha flake-update/cluster)" = "$c_before" ] \
+      && grep -q '^pr create --base main --head flake-update/cluster ' "$GHCALLS" \
+      && grep -q '^pr merge flake-update/cluster --auto --squash' "$GHCALLS" \
+      || fail "update: an update on its branch with no open pull request was not proposed: rc $rc $(cat "$GHCALLS")"
+    ok "flake-update.sh update: an update waiting on its branch with no open pull request gets one"
+
+    # Where main does not require merge-gate, `gh pr merge --auto` would merge at once.
+    for rules in none forbidden; do
+      GH_RULES=$rules NEW_REV=1 fu_run update
+      [ "$rc" = 0 ] && ! grep -q '^pr merge' "$GHCALLS" \
+        && grep -q 'flake-update/cluster: merge-gate is not a required check on main' out \
+        && grep -q 'flake-auto-update: merge-gate is not a required check on main' out \
+        || fail "update: auto-merge asked where main does not require merge-gate ($rules): rc $rc $(cat "$GHCALLS")"
+    done
+    ok "flake-update.sh update: no auto-merge where main does not require merge-gate, so nothing merges untested"
+
+    git -C work checkout -q -f -B main origin/main
+    printf 'cluster  # stay on this release\n' >>work/.github/flake-update-hold
+    git -C work commit -qam "chore: hold the library"
+    git -C work push -q origin main
+    NEW_REV=2 fu_run update
+    [ "$rc" = 0 ] && ! grep -qx 'flake update cluster' "$CALLS" && [ "$(sha flake-update/cluster)" = "$c_before" ] \
+      || fail "update: a held library moved: $(cat "$CALLS")"
+    git -C work checkout -q -f -B main origin/main
+    sed -i '/^cluster /d' work/.github/flake-update-hold
+    git -C work commit -qam "chore: release the library"
+    git -C work push -q origin main
+    ok "flake-update.sh update: the hold file holds the library too"
+
+    # One part failing does not stop the other: the library is proposed although a
+    # project input cannot be fetched, and the other way round; the run still fails.
+    NIX_FAIL=site-a NEW_REV=2 fu_run update
+    [ "$rc" != 0 ] && [ "$(rev flake-update/cluster cluster)" = 2 ] \
+      && grep -q '^pr merge flake-update/cluster --auto --squash' "$GHCALLS" \
+      || fail "update: a failing project input stopped the library, or passed: rc $rc $(cat err)"
+    NIX_FAIL=cluster NEW_REV=3 fu_run update
+    [ "$rc" != 0 ] && [ "$(rev flake-auto-update site-a)$(rev flake-auto-update cluster)" = 30 ] \
+      && grep -q '^pr merge flake-auto-update --auto --squash' "$GHCALLS" \
+      || fail "update: a failing library update stopped the project inputs, or passed: rc $rc $(cat err)"
+    ok "flake-update.sh update: a failing project batch or library update holds up neither the other nor the run's failure"
 
     # Meanwhile a person bumped the held site-c on main. The batch's branch did not move
     # it: what a branch moved is against the commit it was made from, not main now.

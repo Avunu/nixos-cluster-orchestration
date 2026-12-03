@@ -76,8 +76,19 @@ class Ctx:
     def contact(self) -> Node:
         """A node to ask Nomad through: any node will do, so the first that answers.
         Asked once per run. With one candidate there is nothing to choose, and its own
-        error says more than a probe's would."""
-        return self.memo("contact", self._contact)
+        error says more than a probe's would. A run in which none answers is told so
+        once too: a ship with several deferred restarts would otherwise probe every
+        node again for each of them, ten seconds and more a node."""
+        found = self.memo("contact", self._contact_or_error)
+        if isinstance(found, AvcError):
+            raise found
+        return found
+
+    def _contact_or_error(self) -> Node | AvcError:
+        try:
+            return self._contact()
+        except AvcError as e:
+            return e
 
     def _contact(self) -> Node:
         names = self.installed or [self.index.reference]

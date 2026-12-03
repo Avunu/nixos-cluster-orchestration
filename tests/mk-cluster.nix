@@ -248,6 +248,72 @@ let
         c.environment.etc ? "consumer-extra-module"
         && node2.config.environment.etc ? "consumer-extra-module";
     }
+    # A worker that is no Nomad server registers no jobs, so nothing a job names reaches
+    # its closure that way: the runner has to be there for itself. And a job that named a
+    # store path would change with every bash or systemd in nixpkgs, and re-registering
+    # it restarts the app (lib/nomad.nix appRunner).
+    {
+      name = "every node, a Nomad server or not, has the app runner, and a job names it by a path no package bump changes";
+      ok =
+        let
+          hasRunner =
+            n:
+            lib.any (p: (p.meta.mainProgram or null) == "cluster-app-run") n.config.environment.systemPackages;
+          spec = n: n.config.system.build.nomadJobSpecs.probe;
+          task = (lib.head (spec node1).Job.TaskGroups).Tasks;
+          json = n: builtins.unsafeDiscardStringContext (builtins.toJSON (spec n));
+        in
+        !(lib.elem "nomad-server" topology.nodes.node2.tags)
+        && hasRunner node1
+        && hasRunner node2
+        &&
+          map (t: t.Config) task == [
+            {
+              command = "/run/current-system/sw/bin/cluster-app-run";
+              args = [ "probe" ];
+            }
+          ]
+        && !(lib.hasInfix "/nix/store/" (json node1))
+        && json node1 == json node2;
+    }
+    # One supervisor (lib/mk-app-container.nix): a failed container is the runner's exit,
+    # and Nomad's policies, written down, decide. This overrides nixos-containers' own
+    # unit, so a nixpkgs bump that moves it shows here.
+    {
+      name = "container@ restarts only for a guest reboot, and a job says how Nomad restarts, reschedules and updates it";
+      ok =
+        let
+          unit = c.systemd.services."container@probe".serviceConfig;
+          group = n: lib.head (n.config.system.build.nomadJobSpecs.probe.Job.TaskGroups);
+          stateless = group node1;
+          stateful = group (
+            node1.extendModules {
+              modules = [ { clusterApps.probe.localState."/var/lib/probe" = "/state/clients/probe"; } ];
+            }
+          );
+          s = x: x * 1000000000;
+        in
+        unit.Restart == "no"
+        && unit.RestartMode == "direct"
+        # Beside it, and still the app's own limit (R8).
+        && unit.MemoryMax == "256M"
+        && unit.RestartForceExitStatus == "133"
+        && unit.SuccessExitStatus == "133"
+        &&
+          stateless.RestartPolicy == {
+            Attempts = 2;
+            Interval = s 1800;
+            Delay = s 15;
+            Mode = "fail";
+          }
+        # Not "delay": a start refused where it is (its state elsewhere) has to move.
+        && stateful.RestartPolicy.Mode == "fail"
+        && stateful.RestartPolicy.Delay > s (import ../lib/nomad.nix).stopOnClientAfterSeconds
+        && stateful.ReschedulePolicy.Unlimited
+        && stateless.Update.HealthCheck == "task_states"
+        && stateless.Update.ProgressDeadline > stateless.Update.HealthyDeadline
+        && stateless.Update.MaxParallel == 1;
+    }
     {
       name = "grafanaDashboards overrides the default";
       ok = args.clusterSite.grafanaDashboards == dashboards;

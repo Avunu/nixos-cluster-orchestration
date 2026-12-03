@@ -64,6 +64,8 @@ let
       #   no metadata, newest dump stale        -> refuse unless an override
       #                                            names that dump; a human decides exit 5
       #   no metadata, objects but no dump      -> refuse, loudly; a human decides exit 5
+      #   no metadata, an app's volume still    -> refuse; the app's next start
+      #     mounted (a switch's re-run)            restores                       exit 5
       #   no metadata, bucket empty             -> format, encrypted (first bring-up)
       #   metadata or object storage unreachable -> no verdict, retried            exit 4
       #
@@ -168,7 +170,20 @@ let
             exit 4
             ;;
         esac
-
+        ${lib.optionalString (v.app != null) ''
+          # An app's volume is still mounted while a switch runs this again (the mount only
+          # wants this unit, so the switch leaves it up: modules/storage-juicefs.nix). Every
+          # step from here creates or replaces the volume's metadata: dropping JuiceFS's
+          # tables, a load, a format. Under a live client that still holds the old metadata
+          # in memory and writes to the same database, that is two volumes in one. The
+          # app's next start stops the mount first and runs this again, and that run
+          # restores. Until then this is a verdict, not an outage: the unit stays failed
+          # (UnitFailed), and the app, whose metadata is gone, needs a human anyway.
+          if ${config.systemd.package}/bin/systemctl is-active --quiet juicefs-mount${v.suffix}.service; then
+            echo "refusing to restore or format volume ${v.name} while it is mounted: its metadata database holds no volume, but juicefs-mount${v.suffix} is still running on the old one. Stop the app (nomad job restart app-${v.app}); its next start restores." >&2
+            exit 5
+          fi
+        ''}
         # rclone, configured from the environment (no config file on disk).
         export RCLONE_CONFIG_JFS_TYPE=s3 RCLONE_CONFIG_JFS_PROVIDER=Other
         export RCLONE_CONFIG_JFS_ENDPOINT="${os.endpoint}" RCLONE_CONFIG_JFS_REGION="${os.region}"
@@ -415,7 +430,9 @@ lib.mkMerge [
             #
             # An app's: when its mount wants it (modules/storage-juicefs.nix), before
             # it, and again at each of the app's starts: it goes when the mount does.
-            # There the waiting is wanted: the app's start waits for its volume.
+            # There the waiting is wanted: the app's start waits for its volume. A
+            # switch that changes it runs it again under the running mount, which only
+            # wants it, so the app stays up (modules/storage-juicefs.nix says why).
             (
               if v.app == null then
                 { }

@@ -24,9 +24,14 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run, and so does release.yml's dispatch on
+# the release pull request's branch, which every push to main rewrites: two hours of the
+# shared runners for a head nobody will merge is waste. A push to main, a tag's run and
+# any other dispatch are never cancelled: release.yml promotes a tag only on a run that
+# finished.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/release-please--') }}
 
 jobs:
   list:

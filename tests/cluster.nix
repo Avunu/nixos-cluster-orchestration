@@ -16,7 +16,7 @@
 #     over the WireGuard control mesh: a write on one node is read on another
 #   - the mesh: every node has a handshake with both others, and etcd, Loki,
 #     Prometheus and the exporters are reached at mesh addresses
-#   - Nomad starts containers (mk-app-container's raw_exec wrapper) on the
+#   - Nomad starts containers (cluster-app-run, the raw_exec runner) on the
 #     nodes it chose, gated on jfs_ready, with host-decrypted secrets and
 #     JuiceFS bind-mounted in; containers on different nodes reach each other
 #     over the app-VLAN routes, on the one port the probe declares (network.peerAccess:
@@ -29,14 +29,16 @@
 #     `fence-5xx-reads-empty`)
 #   - no voter is the one that registers jobs: each holds the management token and the
 #     `registrar` login, applies a generation once, and registers again what the
-#     cluster lost (`any-server-registers`). Their raft.db holds working management
+#     cluster lost (`any-server-registers`), but never a job an operator stopped
+#     (`registrar-keeps-stopped`). Their raft.db holds working management
 #     tokens as well, design D6, asserted so that a change shows. A client-only
 #     worker holds none: control-plane-failure.
 #   - node1's Prometheus scrapes, and its Loki receives the logs of, all three
 #   - every container's task runs as nomad-apps, which starts and stops it through
 #     polkit (lib/mk-app-container.nix): `nomad job restart` stops each cleanly and
-#     starts it again, and Vector still ships container journals through the 0750
-#     directories a task can't read (`vector-still-ships`)
+#     starts it again, a job stopped while its container is still starting ends that
+#     start (`stop-during-start`), and Vector still ships container journals through
+#     the 0750 directories a task can't read (`vector-still-ships`)
 #
 # The fixture app catalogue is replaced by two probe apps (see probeApps): the
 # probes actually run, and the catalogue's containers are built — and that config
@@ -161,7 +163,15 @@ let
                 Type = "oneshot";
                 RemainAfterExit = true;
               };
-              script = "date > /var/lib/pinned/started";
+              # `stop-during-start` holds the guest's boot here, and with it the
+              # container's start (nspawn waits for the guest to say it is ready).
+              script = ''
+                if [ -e /var/lib/ci-slow-start ]; then
+                  touch /var/lib/ci-slow-started
+                  sleep "$(cat /var/lib/ci-slow-start)"
+                fi
+                date > /var/lib/pinned/started
+              '';
             };
           };
         };
@@ -169,7 +179,7 @@ let
     };
 
   ctrlIps = lib.mapAttrs (_: n: n.controlIp) nodes;
-  inherit (import ../lib/nomad.nix) appsUser appsUid;
+  inherit (import ../lib/nomad.nix) appsUser appsUid appRunner;
 in
 pkgs.testers.runNixOSTest {
   name = "cluster";
@@ -491,6 +501,54 @@ pkgs.testers.runNixOSTest {
             said = node3.succeed(f"journalctl -q -o cat --no-pager --after-cursor='{mark}' -u nomad-acl-init -u nomad-bootstrap")
             assert "already applied" in said and "registering" not in said and "policy " not in said, said
 
+            # A job an operator stopped stays stopped (`registrar-keeps-stopped`): it is
+            # dead too, but neither a restart on the same generation nor a first
+            # registration of one (the stamp gone, as after a deploy) starts it again.
+            code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-pinned?namespace={NS}", method="DELETE")
+            assert code == 200, (code, body)
+            node2.wait_until_fails("systemctl is-active --quiet container@pinned.service", timeout=120)
+            for first in (False, True):
+                if first:
+                    # As after a deploy that changed the app: the stopped job in the
+                    # cluster is not the generation's jobspec (here, a Meta key the
+                    # jobspec lacks), and the generation has not been applied.
+                    job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
+                    job["Meta"] = {**(job.get("Meta") or {}), "drift": "1"}
+                    code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/jobs?namespace={NS}", method="POST",
+                                          data=json.dumps({"Job": job}))
+                    assert code == 200, (code, body)
+                    node3.succeed("rm /var/lib/nomad-bootstrap/registered")
+                mark = journal_mark(node3)
+                node3.succeed("systemctl restart nomad-bootstrap.service")
+                said = node3.succeed(f"journalctl -q -o cat --no-pager --after-cursor='{mark}' -u nomad-bootstrap")
+                job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
+                running = [a for a in nomad_api(node1, NODE1, f"/v1/job/app-pinned/allocations?namespace={NS}")
+                           if a["DesiredStatus"] == "run"]
+                detail = (f"first={first} Stop={job['Stop']} Status={job['Status']} running={len(running)}"
+                          f" Meta={job.get('Meta')}: {said}")
+                print(f"registrar-keeps-stopped: {detail}")
+                assert job["Stop"] is True and not running and "app-pinned is dead" not in said, detail
+                if first:
+                    # Every other job is registered as at any first time; this one, stopped,
+                    # and with the generation's jobspec in place of the drifted one.
+                    assert "app-pinned is stopped: registering its jobspec, stopped" in said \
+                        and "-nomad-jobs/" in said and "drift" not in (job.get("Meta") or {}), detail
+            node2.fail("systemctl is-active --quiet container@pinned.service")
+            # `nomad job start` is how the operator lets it go again, and what it starts is
+            # the generation's jobspec.
+            # Not the `nomad` helper: it puts -address after the job name, where the CLI
+            # takes it for a second argument.
+            node1.succeed(f"NOMAD_TOKEN={NOMAD_TOKEN} nomad job start -detach -address=https://{NODE1}:4646"
+                          f" -namespace={NS} app-pinned")
+            retry(pinned_on_node2, timeout_seconds=300)
+            node2.wait_for_unit("container@pinned.service", timeout=300)
+            job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
+            assert job["Stop"] is False and "drift" not in (job.get("Meta") or {}), job.get("Meta")
+            # And that stop is kept for as long as it lasts: Nomad's default would collect
+            # a stopped job after 4h, and nomad-bootstrap would then register it running.
+            gc = nomad_api(node1, NODE1, "/v1/agent/self")["config"]["Server"]["JobGCThreshold"]
+            assert gc == "8760h", gc
+
             # What the cluster lost, it registers again, with node1 having no part in it.
             code, body = as_token(node1, NODE1, NOMAD_TOKEN, f"/v1/job/app-pinned?namespace={NS}&purge=true", method="DELETE")
             assert code == 200, (code, body)
@@ -546,21 +604,23 @@ pkgs.testers.runNixOSTest {
             # by nomad-apps asking systemd, which only the polkit rule allows.
             spec = nomad_api(node1, NODE1, f"/v1/job/app-probe?namespace={NS}")
             users = {t["User"] for g in spec["TaskGroups"] for t in g["Tasks"]}
-            [wrapper] = {t["Config"]["command"] for g in spec["TaskGroups"] for t in g["Tasks"]}
-            wrappers: dict = {}
+            [(command, args)] = {(t["Config"]["command"], tuple(t["Config"]["args"])) for g in spec["TaskGroups"] for t in g["Tasks"]}
+            runners: dict = {}
             for n in NODES:
                 n.succeed("grep -qF '\"container@probe.service\"' /etc/polkit-1/rules.d/10-nixos.rules")
                 n.wait_for_unit("container@probe.service")
-                # The wrapper's own process: the script is its last argument.
-                wrappers[n.name] = sorted(set(n.succeed(f"ps -eo uid=,args= | awk -v c={wrapper} '$NF == c {{print $1}}'").split()))
-            print(f"tasks run as: job {users}, wrappers' uids {wrappers}")
+                # The runner's own process: bash running the script, the app its last argument.
+                runners[n.name] = sorted(set(n.succeed(
+                    "ps -eo uid=,args= | awk '$0 ~ /cluster-app-run/ && $NF == \"probe\" {print $1}'").split()))
+            print(f"tasks run as: job {users}, command {command} {args}, runners' uids {runners}")
             control("containers-start-as-nomad-apps",
-                    users == {"${appsUser}"} and all(v == ["${toString appsUid}"] for v in wrappers.values()),
-                    f"job {users}; wrappers' uids {wrappers}")
+                    users == {"${appsUser}"} and command == "${appRunner}" and args == ("probe",)
+                    and all(v == ["${toString appsUid}"] for v in runners.values()),
+                    f"job {users}, command {command} {args}; runners' uids {runners}")
 
         with subtest("nomad job restart: every probe stops cleanly and starts again"):
-            # The stop is the wrapper's trap (systemctl stop, as nomad-apps), the start a
-            # new wrapper's: both through polkit. A refused stop would leave the
+            # The stop is the runner's trap (systemctl stop, as nomad-apps), the start a
+            # new runner's: both through polkit. A refused stop would leave the
             # container up and its InvocationID unchanged.
             before = {n.name: n.succeed("systemctl show -p InvocationID --value container@probe.service").strip() for n in NODES}
             jmark = {n.name: journal_mark(n) for n in NODES}
@@ -581,6 +641,63 @@ pkgs.testers.runNixOSTest {
             control("job-restart-stops-cleanly",
                     all(after[k] != before[k] for k in before) and all(ok and not bad for ok, bad in stops.values()),
                     f"before={before} after={after} (deactivated cleanly, failed)={stops}")
+
+        with subtest("stop-during-start: Nomad stops an app whose container is still starting, and the start ends"):
+            # The runner queues the start and waits in a builtin, so its trap runs at once
+            # and its stop replaces the start job. A runner blocked in `systemctl start`
+            # would run the trap only once the start returned, after Nomad had SIGKILLed it
+            # (kill_timeout, 90 s here): the start would go on in PID 1, for no allocation.
+            # pinned: a stateful app, so the start is its state's acquire, then the boot.
+            root = "/var/lib/nixos-containers/pinned/var/lib"
+            stop_job = (f"NOMAD_TOKEN={NOMAD_TOKEN} nomad job stop -detach -namespace={NS}"
+                        f" -address=https://{NODE1}:4646 app-pinned")
+            def pinned_dead(_):
+                return nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")["Status"] == "dead"
+            def register_again():
+                # As an operator lets a stopped job go again. Not a nomad-bootstrap restart:
+                # a job stopped with `nomad job stop` stays stopped across those (#31).
+                # -address before the job name: after it, the CLI takes it for a second
+                # argument.
+                retry(pinned_dead, timeout_seconds=300)
+                node1.succeed(f"NOMAD_TOKEN={NOMAD_TOKEN} nomad job start -detach -address=https://{NODE1}:4646"
+                              f" -namespace={NS} app-pinned")
+            def ended(n, app):
+                st = dict(l.split("=", 1) for l in n.succeed(
+                    f"systemctl show -p ActiveState -p Job container@{app}.service").splitlines())
+                return st["ActiveState"] in ("inactive", "failed") and st["Job"] == ""
+            node1.succeed(stop_job)
+            node2.wait_until_succeeds("systemctl show -p ActiveState --value container@pinned.service | grep -qxE 'inactive|failed'", timeout=300)
+            node2.succeed(f"rm -f {root}/ci-slow-started && echo 600 > {root}/ci-slow-start")
+            register_again()
+            node2.wait_until_succeeds(f"test -e {root}/ci-slow-started", timeout=300)
+            starting = node2.succeed("systemctl show -p ActiveState -p InvocationID container@pinned.service").split()
+            [alloc] = [a["ID"] for a in nomad_api(node1, NODE1, f"/v1/job/app-pinned/allocations?namespace={NS}")
+                       if a["ClientStatus"] == "running"]
+            t0 = time.monotonic()
+            node1.succeed(stop_job)
+            took = None
+            while time.monotonic() - t0 < 60:
+                if ended(node2, "pinned"):
+                    took = round(time.monotonic() - t0, 1)
+                    break
+                time.sleep(1)
+            ended_as = node2.succeed("systemctl show -p ActiveState -p SubState -p Result -p Job -p MainPID container@pinned.service").split()
+            logs = node1.succeed(f"NOMAD_TOKEN={NOMAD_TOKEN} nomad alloc logs -namespace={NS}"
+                                 f" -address=https://{NODE1}:4646 {alloc} activate || true")
+            said = "asked to stop (TERM)" in logs and "journalctl -u container@pinned.service" in logs
+            detail = (f"while {starting}, the job stopped; the start ended after {took}s: {ended_as};"
+                      f" the runner said {logs.strip()[-600:]!r}")
+            print(f"stop-during-start: {detail}")
+            # Back as it was, before the verdict: the boot not held, the app running on node2.
+            node2.succeed(f"rm -f {root}/ci-slow-start {root}/ci-slow-started")
+            if took is None:
+                node2.succeed("systemctl stop container@pinned.service")
+            register_again()
+            retry(pinned_on_node2, timeout_seconds=300)
+            node2.wait_until_succeeds("systemctl is-active --quiet container@pinned.service", timeout=300)
+            control("stop-during-start",
+                    "ActiveState=activating" in starting and took is not None and took <= 30 and said,
+                    detail)
 
         with subtest("vector-still-ships: container journals reach Loki through the 0750 directories"):
             modes = {n.name: n.succeed("stat -c '%n %a %U:%G' /var/lib/nixos-containers /state/clients").split("\n")[:2]

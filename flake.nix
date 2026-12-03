@@ -46,7 +46,7 @@
     # Payload modules, imported by the kinds (modules/kinds/). A consumer can set
     # its own input of the same name, and mkCluster prefers it.
     wordpress-nix = {
-      url = "github:Avunu/wordpress";
+      url = "github:Avunu/wordpress-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # frappe-nix provides the services.frappe NixOS module; the built bench (the
@@ -263,6 +263,68 @@
               // args
             );
 
+          # The control plane's own failures, and an app run on the worker
+          # (tests/control-plane-failure.nix).
+          controlPlaneFailure =
+            args:
+            import ./tests/control-plane-failure.nix (
+              {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+              }
+              // args
+            );
+          # control-plane-failure with one string of the fence, or of the app runner,
+          # replaced: the mutant whose named control must go false. Each fails loudly when
+          # the string has moved, rather than proving nothing.
+          fenceEdit =
+            mutant: from: to:
+            controlPlaneFailure {
+              inherit mutant;
+              extraModule =
+                { config, pkgs, ... }:
+                {
+                  systemd.services.nomad-fence.serviceConfig.ExecStart = lib.mkForce (
+                    let
+                      text = config.system.build.nomadFenceText;
+                      edited = builtins.replaceStrings [ from ] [ to ] text;
+                    in
+                    assert edited != text;
+                    "${pkgs.writeShellScript "nomad-fence" edited}"
+                  );
+                };
+            };
+          runnerEdit =
+            mutant: from: to:
+            controlPlaneFailure {
+              inherit mutant;
+              extraModule =
+                { config, pkgs, ... }:
+                let
+                  text = builtins.readFile ./modules/app-runner.sh;
+                  edited = builtins.replaceStrings [ from ] [ to ] text;
+                  runner = pkgs.writeShellApplication {
+                    name = "cluster-app-run";
+                    runtimeInputs = [
+                      config.systemd.package
+                      pkgs.coreutils
+                    ];
+                    text =
+                      assert edited != text;
+                      edited;
+                  };
+                in
+                {
+                  environment.extraSetup = "ln -sfn ${runner}/bin/cluster-app-run $out/bin/cluster-app-run";
+                };
+            };
+
           # One voter to three on the real modules: a single-voter site and the commit that
           # adds two voters, switched on the running nodes (tests/voter-growth.nix).
           voterGrowth =
@@ -311,6 +373,26 @@
                     inherit pkgs lib topology;
                   };
                 inherit secretsModule;
+              }
+              // args
+            );
+
+          # A deploy that changes an app's JuiceFS units does not bounce the app: the real
+          # JuiceFS modules and a stand-in container bound as the real one is
+          # (tests/jfs-app-switch.nix).
+          jfsAppSwitch =
+            args:
+            import ./tests/jfs-app-switch.nix (
+              {
+                inherit pkgs lib;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                inherit secretsModule;
+                fixtureNode = fixtureCluster.nixosConfigurations.node1;
               }
               // args
             );
@@ -752,6 +834,10 @@
           # (design WS11).
           checks.jfs-encrypted = detach (_: jfsEncrypted { });
 
+          # A switch that changes an app's JuiceFS mount or format unit leaves the running
+          # app alone; the change takes effect at its next start.
+          checks.jfs-app-switch = detach (_: jfsAppSwitch { });
+
           # Per class: plant the canary, scan, found; remove it, scan, not found. Swap plain
           # against dm-crypt, the bucket of a plaintext volume against the encrypted one, a
           # real zstd core that a grep cannot see into.
@@ -771,15 +857,6 @@
                 fixtureCluster
                 fixtureTopology
                 ;
-              libraryInputs = {
-                inherit (inputs)
-                  agenix
-                  agenix-rekey
-                  lanzaboote
-                  disko
-                  nixpkgs
-                  ;
-              };
             }
           );
 
@@ -1577,6 +1654,168 @@
               }
             );
 
+            # ── The app runner ─────────────────────────────────────────────────────
+            # The runner only where jobs are registered, as when it was a store path the
+            # jobs alone referred to: node2, a worker, has no cluster-app-run, and an app
+            # Nomad places there cannot start.
+            runner-on-servers-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "worker-only-runs-an-app";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    environment.extraSetup = lib.mkIf (
+                      config.networking.hostName == "node2"
+                    ) "rm $out/bin/cluster-app-run";
+                  };
+              }
+            );
+
+            # The runner blocked in `systemctl start`: a stop during the start runs its
+            # trap only once the start has returned, long after Nomad gave up on it.
+            runner-blocking-start = detach (
+              _:
+              clusterTest {
+                mutant = "stop-during-start";
+                extraModule = ./tests/lib/blocking-runner.nix;
+              }
+            );
+            # The same runner counts only `active` as alive: systemd's own restart of a
+            # guest that rebooted ends the task, and Nomad counts a failure.
+            runner-active-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "guest-reboot-restarts-in-place";
+                extraModule = ./tests/lib/blocking-runner.nix;
+              }
+            );
+
+            # container@ as nixos-containers makes it, Restart=on-failure: systemd brings a
+            # killed container back by itself, the runner stays through it, and Nomad
+            # never hears of the failure.
+            systemd-restarts-containers = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "container-failure-is-nomads";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services."container@solo".serviceConfig.Restart = lib.mkOverride 10 "on-failure";
+                  };
+              }
+            );
+            # The fence as it was: only an `active` container is an orphan, so a start
+            # with no allocation runs on until it is up.
+            fence-active-only = detach (
+              _:
+              import ./tests/control-plane-failure.nix {
+                inherit pkgs lib;
+                mkSite = mkFixtureCluster;
+                topology = fixtureTopology;
+                harnessFor =
+                  topology:
+                  import ./tests/lib/cluster-harness.nix {
+                    inherit pkgs lib topology;
+                  };
+                mutant = "fence-stops-starting-orphan";
+                extraModule =
+                  {
+                    config,
+                    lib,
+                    pkgs,
+                    ...
+                  }:
+                  {
+                    systemd.services.nomad-fence.serviceConfig.ExecStart = lib.mkForce (
+                      let
+                        text = config.system.build.nomadFenceText;
+                        edited =
+                          builtins.replaceStrings
+                            [
+                              ''if up "$state" || { [ -n "$job" ] && [ "$state" != deactivating ]; } || up "$hold_state"; then''
+                            ]
+                            [ ''if [ "$state" = active ]; then'' ]
+                            text;
+                      in
+                      # Fails loudly when the states move, rather than proving nothing.
+                      assert edited != text;
+                      "${pkgs.writeShellScript "nomad-fence" edited}"
+                    );
+                  };
+              }
+            );
+
+            # container@ restarting through inactive after a guest's reboot: the unit bound
+            # to it, holding its state, stops there and takes the restart with it.
+            restart-through-inactive = detach (
+              _:
+              controlPlaneFailure {
+                mutant = "guest-reboot-restarts-in-place";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services."container@solo".serviceConfig.RestartMode = lib.mkForce "normal";
+                  };
+              }
+            );
+            # The fence that looks at the container alone: an acquire still running after
+            # the start it was for was cancelled is not its business, and runs on.
+            fence-ignores-hold = detach (
+              _: fenceEdit "fence-stops-orphan-hold" ''|| up "$hold_state"; then'' "; then"
+            );
+            # The fence that clears every failed container with no allocation here, even of
+            # an app Nomad runs nowhere: AppUnitFailed can never fire for it.
+            fence-clears-any-failed = detach (
+              _: fenceEdit "fence-keeps-failed-unplaced" ''&& elsewhere "$app" "$work/allocs"; then'' "; then"
+            );
+            # The runner's start as it was, bare under errexit: refused, it exits with
+            # systemctl's status and says nothing of its own.
+            runner-start-unreported = detach (
+              _:
+              runnerEdit "runner-reports-refusal"
+                ''
+                  if ! systemctl start --no-block "$unit"; then
+                    report
+                    echo "cluster-app-run: systemd would not start $unit"
+                    exit 1
+                  fi
+                ''
+                ''
+                  systemctl start --no-block "$unit"
+                ''
+            );
+            # The runner that calls any end it never saw running a failure.
+            runner-unseen-is-failure = detach (
+              _:
+              runnerEdit "runner-cancelled-start-exits-3" ''if [ -n "$dep_failed" ]; then''
+                ''if [ -n "$dep_failed" ] || [ -z "$seen" ]; then''
+            );
+
             # ── A late control VLAN (review fix after WS10) ────────────────────────
             # The nixpkgs Nomad unit as it was: ordered only after network-online, three
             # starts in 10 s, 2 s apart. A control address that arrives a minute late
@@ -1653,6 +1892,89 @@
             # a normal green build when order B works, which is what run-mutants.sh asks of
             # everything here.
             voter-growth-order-b = detach (_: voterGrowth { order = "b"; });
+
+            # ── A deploy does not bounce an app on JuiceFS ─────────────────────────
+            # Each puts back one piece of what bounced it, or of what the fix must keep.
+            #
+            # The mount restarted by a switch, as before: the container goes with it.
+            jfs-app-mount-restarts = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "switch-keeps-app";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services.juicefs-mount-demo-erp.restartIfChanged = lib.mkForce true;
+                  };
+              }
+            );
+            # The mount requiring its format again: the switch's stop of the format is
+            # passed on to the mount, and from it to the container.
+            jfs-app-format-required = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "switch-keeps-app";
+                extraModule = {
+                  systemd.services.juicefs-mount-demo-erp.requires = [ "juicefs-format-demo-erp.service" ];
+                };
+              }
+            );
+            # The fix taken too far: a format a switch leaves alone, so a new S3 pair
+            # would not reach a running app's volume.
+            jfs-app-format-no-rerun = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "format-reruns-on-switch";
+                extraModule = {
+                  systemd.services.juicefs-format-demo-erp.restartIfChanged = false;
+                };
+              }
+            );
+            # A format that re-runs but never puts the new pair into the settings: the
+            # running mount keeps the old one, and fails once it is revoked.
+            jfs-app-rotation-dropped = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "rotation-reaches-running-mount";
+                formatEdit =
+                  text:
+                  let
+                    needle = ''put_s3_back "$why"'';
+                  in
+                  assert lib.assertMsg (lib.hasInfix needle text)
+                    "jfs-app-rotation-dropped: ${needle} not in the format script";
+                  lib.replaceStrings [ needle ] [ ":" ] text;
+              }
+            );
+            # A format that does not look for a live mount before it replaces the volume's
+            # metadata: it drops JuiceFS's tables under the running client.
+            jfs-app-restore-under-mount = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "no-restore-under-live-mount";
+                formatEdit =
+                  text:
+                  let
+                    needle = "is-active --quiet juicefs-mount-demo-erp.service";
+                  in
+                  assert lib.assertMsg (lib.hasInfix needle text)
+                    "jfs-app-restore-under-mount: ${needle} not in the format script";
+                  lib.replaceStrings [ needle ] [ "is-active --quiet no-such-unit.service" ] text;
+              }
+            );
+            # Wanting the format without looking whether it succeeded: a refused volume
+            # is mounted anyway.
+            jfs-app-format-unchecked = detach (
+              _:
+              jfsAppSwitch {
+                mutant = "failed-format-blocks-mount";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    systemd.services.juicefs-mount-demo-erp.serviceConfig.ExecStartPre = lib.mkForce [ ];
+                  };
+              }
+            );
 
             # ── Encrypted JuiceFS (WS11) ───────────────────────────────────────────
             # Each edits one script's text through `cluster.juicefs.scriptEdit`, and
