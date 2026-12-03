@@ -8,6 +8,7 @@ import pytest
 
 from avc import actions, ui
 from avc.core import secretstore
+from avc.core.node import Node
 from avc.core.secretstore import GeneratorInfo, SecretFile, Summary
 from avc.errors import AvcError
 from avc.flows import secrets
@@ -299,3 +300,12 @@ def test_replace_is_for_data_bound_keys_and_nothing_else(with_data_keys, generat
 
 def test_replace_offers_only_the_data_bound_keys(with_data_keys):
     assert secrets.replaceable(with_data_keys) == ["blog-jfs", "juicefs-rsa", "restic"]
+
+
+def test_planning_the_restarts_asks_no_node(fleet, monkeypatch):
+    # Planned before the commit: a probe of every node here would stop a change from
+    # shipping because no node answers, when only the restart needs one.
+    fleet.__dict__["installed"] = ["node1", "node2", "node3"]
+    monkeypatch.setattr(Node, "run", lambda *a, **k: pytest.fail("planning a restart ran something on a node"))
+    post = secrets._restarts(fleet, ["wp-blog", "wp-blog-api"])
+    assert [(p.node, p.arg) for p in post] == [("", "app-blog")]

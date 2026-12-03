@@ -46,7 +46,7 @@
     # Payload modules, imported by the kinds (modules/kinds/). A consumer can set
     # its own input of the same name, and mkCluster prefers it.
     wordpress-nix = {
-      url = "github:Avunu/wordpress";
+      url = "github:Avunu/wordpress-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     # frappe-nix provides the services.frappe NixOS module; the built bench (the

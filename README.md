@@ -775,6 +775,48 @@ The switch is safe for the running voter: Nomad ignores `bootstrap_expect` once 
 
 **Before reinstalling a server that died, remove it from raft and wait.** Autopilot removes a failed server by itself a moment after serf marks it failed; a reinstall seconds later can be pulled back into the old cluster under its old identity. And never reinstall a node from a topology commit in which it is the only voter while the others still run: it would bootstrap a cluster of its own.
 
+**A reinstalled etcd member rejoins by `member remove` and `member add`.** Every member starts with `initial-cluster-state` `new` and the member list from the tags, peering on the mesh (`modules/storage-etcd.nix`), and a member's ID is derived from its peer URL and the cluster token alone, the cluster's ID from its members' IDs. A reinstalled node, same address, comes up with an empty data directory as the member it was, and its etcd, finding from the survivors that this member already belongs to their cluster, refuses to start (`member … has already been bootstrapped`): its `etcd` fails and restarts, and `patroni` there waits on it. Until it is back, two of three members are a quorum with nothing to spare: one more down and there is no primary for the JuiceFS metadata database. So rejoin it before any other planned work.
+
+The library has no option for `existing`; the state is fixed at `new` so that a cluster is only ever made from the tags. etcd reads it only when the data directory is empty, so the first start of the reinstalled member takes it from a runtime drop-in, and the flake doesn't change. The data stays.
+
+1. On a surviving member, replace the old member (`etcdctl` talks to `127.0.0.1:2379` there). Removing it first leaves two of two; adding it back makes three, of which the two survivors are a quorum. Give `member add` the node's name and the peer URL `member list` showed for the old member; it then prints a member list identical to the one from the tags.
+
+   ```sh
+   etcdctl member list
+   etcdctl member remove <old member id>
+   etcdctl member add <node> --peer-urls=<the old member's peer URL>
+   ```
+
+2. On the reinstalled node, start etcd once as a member joining an existing cluster, then remove the drop-in (it is in `/run`, so a reboot would too) and start Patroni:
+
+   ```sh
+   systemctl stop patroni etcd
+   rm -rf /var/lib/etcd/member
+   mkdir -p /run/systemd/system/etcd.service.d
+   printf '[Service]\nEnvironment=ETCD_INITIAL_CLUSTER_STATE=existing\n' \
+     > /run/systemd/system/etcd.service.d/existing.conf
+   systemctl daemon-reload && systemctl start etcd
+   etcdctl endpoint health --cluster      # three healthy endpoints
+   rm /run/systemd/system/etcd.service.d/existing.conf && systemctl daemon-reload
+   systemctl start patroni
+   ```
+
+   `patronictl list` then shows the node's member streaming from the primary (a member with no data copies it first).
+
+**Starting etcd afresh instead**, only when its keyspace holds nothing but Patroni's: `etcdctl get --prefix --keys-only ""` on a survivor lists only keys under `/patroni/jfs-meta/`. Those are rewritten: the members and the leader lock by the running members, the `initialize` key by a member that has data, and the settings by `juicefs-pg-setup`. It is also the way out when the survivors have no quorum to run `member remove` with. Every `/mnt/jfs` stalls from the first step to the last. Note which member is the primary (`patronictl list`), then on every node tagged `etcd` that is up:
+
+1. `systemctl stop patroni etcd`, then `mv /var/lib/etcd/member /var/lib/etcd/member.old` where there is one.
+2. `systemctl start etcd` on all of them. Each starts `new` with the member list from the tags, and they form one new cluster as soon as a majority of the tagged members are up; a member started alone waits for the others.
+3. `systemctl start patroni` on the node that was the primary first, then on the others; then `systemctl restart juicefs-pg-setup` on any one node, which writes Patroni's settings back.
+
+Delete `member.old` once `patronictl list` shows every member.
+
+A member that was down during all of this must not come back as it was. The new cluster has the same tags, token and peer URLs as the old one, so the same cluster ID and the same member IDs: nothing tells the down member's old data directory apart from the new cluster, and when its node boots, its etcd rejoins with a log and a term the new cluster never had, which can panic the others or win an election underneath Patroni's leader lock. So before it is back, on a running member, remove it (`etcdctl member list` shows it as `unstarted`); a removed ID is refused for good, and its etcd stops instead of rejoining. Then rejoin it by the first procedure, skipping the `member remove`: its step 2 clears the old data.
+
+```sh
+etcdctl member remove <the down member's id>
+```
+
 ## Kinds
 
 An app is one file in `appsDir`, named after the app. It is a function of `{ inputs, lib, pkgs, name }`, or JSON for what tooling writes. A `.nix` and a `.json` of the same name merge. The file holds only what differs:
@@ -802,7 +844,7 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `attic` | `bucket`, `public`, `hostname`, `retentionDays`, `cache`, `hostOctet` | The cluster's binary cache ([The binary cache](#the-binary-cache)): an Attic server on whichever node Nomad picks, its NARs in a bucket of its own, its index in the app's dataset, and on every node the substituter, the push after each switch, and the proxy that finds it. One per cluster. |
 | `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and dev-restore dump from the host. |
 
-The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress), [frappe-nix](https://github.com/Avunu/frappe-nix) and [odoo-nix](https://github.com/Avunu/odoo-nix). Your project flake supplies the `package`. To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
+The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix) and [odoo-nix](https://github.com/Avunu/odoo-nix). Your project flake supplies the `package`. To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
 Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a FreeIPA app>"; }` makes any app a client of that provider's Authelia. `enable = false;` keeps a file without deploying it.
 
@@ -840,7 +882,7 @@ A site with one Nomad server and no `etcd` tag has one PostgreSQL, on that serve
 
 ### WordPress
 
-A site is one stock [Roots Bedrock](https://roots.io/bedrock/) project in a repository of its own, built by [wordpress-nix](https://github.com/Avunu/wordpress) from its `composer.lock` into a store path: core, plugins and themes from Composer, premium code committed. Production never writes code: the tree is read-only, with Bedrock's `DISALLOW_FILE_MODS`. A plugin update is a commit to the site, which reaches the cluster as a bump of its flake input. One container per site, with its own MariaDB; there is no shared database.
+A site is one stock [Roots Bedrock](https://roots.io/bedrock/) project in a repository of its own, built by [wordpress-nix](https://github.com/Avunu/wordpress-nix) from its `composer.lock` into a store path: core, plugins and themes from Composer, premium code committed. Production never writes code: the tree is read-only, with Bedrock's `DISALLOW_FILE_MODS`. A plugin update is a commit to the site, which reaches the cluster as a bump of its flake input. One container per site, with its own MariaDB; there is no shared database.
 
 ```nix
 # flake.nix: the site follows the library's wordpress-nix, so the module here and the
