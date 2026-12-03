@@ -1126,7 +1126,20 @@ let
       (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "_x50 1x190")
     ] "2h" none)
     # Firmware changed after the bind, and a --replace rebind half an hour later: the
-    # alert is there for the half hour and gone with the rebind, not a day on.
+    # alert is there for the half hour and gone with the rebind, not a day on. Two cases,
+    # one inside the half hour and one after it, so the quiet one cannot pass on a rule
+    # that never fires.
+    (case "Pcr7Changed"
+      [ (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x30 1x100") ]
+      "75m"
+      [
+        {
+          instance = "n";
+          device = "/dev/disk/by-partlabel/disk-nvme1-luks";
+          severity = "critical";
+        }
+      ]
+    )
     (case "Pcr7Changed" [
       (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x30 1x100")
     ] "2h" none)
