@@ -111,19 +111,35 @@ pkgs.writeShellApplication {
       metric "cluster_deploy_canary_unproven 0" "cluster_deploy_canary_published 0"
       exit 0
     fi
-    if timeout -k 5 30 test -e "$DIR/$key"; then
-      echo "canary-publish: boot stack $key is already published"
-    elif ! {
-      timeout -k 5 60 mkdir -p "$DIR" \
-        && printf '{"node":"%s","toplevel":"%s","boot_id":"%s","at":%s}\n' \
-          ${lib.escapeShellArg node} "$(basename "$booted")" "$(cat /proc/sys/kernel/random/boot_id)" "$(date +%s)" \
-          >"$DIR/.$key.tmp" \
-        && mv "$DIR/.$key.tmp" "$DIR/$key"
-    }; then
-      echo "canary-publish: cannot write $DIR/$key"
+    # A stalled shared filesystem (the metadata database changing members, say) is the
+    # hung mount again, a little later: nothing written, and the next run tries again.
+    # Only a write that answered and failed is this unit's failure.
+    stalled() {
+      echo "canary-publish: $DIR did not answer within $1s; boot stack $key waits for it, and the next run tries again"
       metric "cluster_deploy_canary_unproven 0" "cluster_deploy_canary_published 0"
-      exit 1
+      exit 0
+    }
+    timeout -k 5 30 test -e "$DIR/$key"
+    rc=$?
+    if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+      stalled 30
+    elif [ "$rc" = 0 ]; then
+      echo "canary-publish: boot stack $key is already published"
     else
+      marker=$(printf '{"node":"%s","toplevel":"%s","boot_id":"%s","at":%s}' \
+        ${lib.escapeShellArg node} "$(basename "$booted")" "$(cat /proc/sys/kernel/random/boot_id)" "$(date +%s)")
+      # Every step on the shared filesystem bounded, the write and the rename included.
+      # shellcheck disable=SC2016 # expanded by the inner shell, from its arguments
+      timeout -k 5 60 ${pkgs.runtimeShell} -c 'mkdir -p "$1" && printf "%s\n" "$2" >"$1/.$3.tmp" && mv "$1/.$3.tmp" "$1/$3"' \
+        _ "$DIR" "$marker" "$key"
+      rc=$?
+      if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+        stalled 60
+      elif [ "$rc" != 0 ]; then
+        echo "canary-publish: cannot write $DIR/$key"
+        metric "cluster_deploy_canary_unproven 0" "cluster_deploy_canary_published 0"
+        exit 1
+      fi
       echo "canary-publish: booted $booted cleanly; published boot stack $key"
     fi
     metric "cluster_deploy_canary_unproven 0" "cluster_deploy_canary_published 1"
