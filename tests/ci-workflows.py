@@ -270,14 +270,15 @@ utext = runs(update["jobs"]["update"])
 stext = runs(update["jobs"]["split"])
 script = (tpl_dir.parent / "flake-update.sh").read_text()
 check(
-    "flake-update.yml runs its script's steps, and the script never pushes to main and merges only by auto-merge",
+    "flake-update.yml runs its script's steps, and the script never pushes to main and merges only by auto-merge or at the gate's commit",
     "bash .github/flake-update.sh update" in utext
     and 'bash .github/flake-update.sh split "$BRANCH" "$RUN_URL"' in stext
     and "git push --force origin flake-auto-update" in script
     and not re.search(r"push[^\n]*(\bmain\b|\$BASE\b)", script + utext + stext + runs(update["jobs"]["refresh"]))
-    # One merge, by auto-merge, behind the check that main requires merge-gate; the
-    # stub-gh tests below show it is asked for the update branches and not otherwise.
-    and re.findall(r"^\s*(gh pr merge[^\n]*)", script, re.M) == ['gh pr merge "$1" --auto --squash']
+    # Two merges: auto-merge, behind the check that main requires merge-gate, and the
+    # merge of the commit merge-gate passed; the stub-gh tests show when each happens.
+    and re.findall(r"^\s*(?:if )?(gh pr merge[^\n;]*)", script, re.M)
+    == ['gh pr merge "$1" --auto --squash', 'gh pr merge "$number" --squash --match-head-commit "$sha"']
     and "auto_merge flake-auto-update" in script
     and 'local name=$1 branch="flake-update/$1"' in script
     and 'auto_merge "$branch"' in script
@@ -306,6 +307,24 @@ check(
     == {"group": "flake-update-split-${{ github.event.workflow_run.head_branch }}", "cancel-in-progress": False}
     and ujobs["refresh"]["concurrency"] == {"group": "flake-update-refresh", "cancel-in-progress": False},
     {k: v.get("concurrency") for k, v in ujobs.items()} | {"workflow": update.get("concurrency")},
+)
+mjob = ujobs["merge"]
+mstep = [s for s in mjob["steps"] if "run" in s][0]
+check(
+    "flake-update.yml merges only after merge-gate succeeded on one of its own branches, from this repository, at that commit",
+    "github.event.workflow_run.conclusion == 'success'" in mjob["if"]
+    and "head_branch == 'flake-auto-update'" in mjob["if"]
+    and "startsWith(github.event.workflow_run.head_branch, 'flake-update/')" in mjob["if"]
+    and "head_repository.full_name == github.repository" in mjob["if"]
+    and "hold" not in mjob["if"]
+    and mstep["env"]["SHA"] == "${{ github.event.workflow_run.head_sha }}"
+    and mstep["env"]["GH_TOKEN"] == "${{ secrets.FLAKE_UPDATE_TOKEN }}"
+    and mstep["env"]["FLAKE_UPDATE_MERGE"] == "${{ vars.FLAKE_UPDATE_MERGE }}"
+    and 'bash .github/flake-update.sh merge "$BRANCH" "$SHA"' in mstep["run"]
+    and "permissions" not in mjob
+    and mjob["concurrency"]
+    == {"group": "flake-update-merge-${{ github.event.workflow_run.head_branch }}", "cancel-in-progress": False},
+    mjob,
 )
 check(
     "flake-update.yml makes the open per-input pull requests again whenever main moves",

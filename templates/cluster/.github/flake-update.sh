@@ -12,11 +12,16 @@
 #                                     under flake-auto-update/ beside that branch);
 #                                     when only one did, or BRANCH is one of those, an
 #                                     issue and a proposed hold
-#   flake-update.sh refresh           main moved: each open flake-update/<input> pull
-#                                     request, made again on main. Branch protection
-#                                     wants a branch up to date, and auto-merge does
-#                                     not update one, so after the first of them merged
-#                                     the others would wait forever
+#   flake-update.sh refresh           main moved: each open update pull request
+#                                     (flake-update/<input>, then flake-auto-update),
+#                                     made again on main. A branch merges only when it
+#                                     is up to date (branch protection's rule, and
+#                                     `merge`'s below), and auto-merge does not update
+#                                     one, so after the first of them merged the others
+#                                     would wait forever
+#   flake-update.sh merge BRANCH SHA  merge-gate passed on BRANCH at SHA: its pull
+#                                     request merged, if SHA is still its head and is
+#                                     up to date with main. Needs no branch protection
 #
 # `.github/flake-update-hold` holds inputs out of the update: one name per line, each
 # with a comment saying why (`site-acme  # fails the merge gate: <url>`). Remove the
@@ -74,17 +79,43 @@ pr_open() {
   [ "$(gh pr view "$1" --json state --jq .state 2>/dev/null)" = OPEN ]
 }
 
+# Opened, or, if it is open, its body made to say what the branch now holds.
 open_pr() { # branch, title, body
-  pr_open "$1" || gh pr create --base "$BASE" --head "$1" --title "$2" --body "$3"
+  if pr_open "$1"; then
+    gh pr edit "$1" --body "$3" || true
+  else
+    gh pr create --base "$BASE" --head "$1" --title "$2" --body "$3"
+  fi
+}
+
+# For a pull request's body: each input the working tree's lock moves against HEAD's,
+# as `name: old → new` (short revisions, and a compare link for a github input), so a
+# person sees what merged without opening the lock.
+lock_changes() {
+  local before name
+  before=$(mktemp)
+  git show HEAD:flake.lock >"$before"
+  for name in $(moved "$before" flake.lock); do
+    jq -rn --arg n "$name" --slurpfile a "$before" --slurpfile b flake.lock '
+      def node($l): $l[0] as $l | $l.nodes[$l.nodes[$l.root].inputs[$n]].locked // {};
+      def short: (.rev // (.narHash // "?" | sub("^sha256-"; ""))) | .[0:7];
+      node($a) as $o | node($b) as $w
+      | "- `\($n)`: `\($o | short)` → `\($w | short)`"
+        + if $w.type == "github" and $o.rev and $w.rev
+          then " ([compare](https://github.com/\($w.owner)/\($w.repo)/compare/\($o.rev)...\($w.rev)))"
+          else "" end'
+  done
+  rm -f "$before"
 }
 
 # Auto-merge, but only where it waits for the gate. `gh pr merge --auto` merges at once a
 # pull request that nothing required is pending on, so in a repository that does not
 # require merge-gate on main (no rules, or a plan that offers none for a private
 # repository) it would put an untested lock on main, and every node would apply it. There
-# the pull request stays open, for a person to merge once merge-gate is green
-# (README.md, "Merging safely"). The requirement is read from the branch's rules, and
-# from its classic protection as GitHub reports it to a reader.
+# the pull request is left to `merge` below, which merges it once merge-gate has passed
+# on its head (or to a person, where FLAKE_UPDATE_MERGE is off). The requirement is read
+# from the branch's rules, and from its classic protection as GitHub reports it to a
+# reader.
 GATE=""
 gate_required() {
   gh api "repos/{owner}/{repo}/rules/branches/$BASE" 2>/dev/null \
@@ -101,8 +132,21 @@ auto_merge() { # branch
   if [ "$GATE" = yes ]; then
     gh pr merge "$1" --auto --squash
   else
-    echo "$1: merge-gate is not a required check on $BASE, so auto-merge would not wait for it; left for a person to merge once merge-gate passes"
+    if merge_off; then
+      echo "$1: merge-gate is not a required check on $BASE, so auto-merge would not wait for it; left for a person to merge once merge-gate passes (FLAKE_UPDATE_MERGE is off)"
+    else
+      echo "$1: merge-gate is not a required check on $BASE, so auto-merge would not wait for it; merged by this workflow once merge-gate passes on its head"
+    fi
   fi
+}
+
+# FLAKE_UPDATE_MERGE (a repository variable) set to `off` turns `merge` off: then only
+# auto-merge, where main requires merge-gate, or a person merges an update.
+merge_off() {
+  case "${FLAKE_UPDATE_MERGE:-on}" in
+    off | OFF | false | no | 0) return 0 ;;
+  esac
+  return 1
 }
 
 cmd_update() {
@@ -162,17 +206,23 @@ library_update() {
 }
 
 # The project inputs, together on flake-auto-update, made from the commit checked out.
+# CURRENT=1 when that commit already has what the update would give.
 batch_update() {
+  local body
+  CURRENT=0
   git switch -C flake-auto-update
   nix flake update "$@"
   if git diff --quiet -- flake.lock; then
     echo "flake.lock is current"
+    CURRENT=1
     return 0
   fi
+  body="Merged once merge-gate passes. Nothing merges on a red run.
+
+$(lock_changes)"
   git commit -m "chore: update flake lock" -- flake.lock
   git push --force origin flake-auto-update
-  open_pr flake-auto-update "chore: update flake lock" \
-    "Merged once merge-gate passes. Nothing merges on a red run."
+  open_pr flake-auto-update "chore: update flake lock" "$body"
   auto_merge flake-auto-update
 }
 
@@ -180,7 +230,7 @@ batch_update() {
 # auto-merge. CURRENT=1 when main already has what the update would give. (Not a return
 # status: a function tested by `||` runs without `set -e`, and a failed push would pass.)
 input_pr() { # name, body
-  local name=$1 branch="flake-update/$1"
+  local name=$1 branch="flake-update/$1" body
   CURRENT=0
   git switch -C "$branch" "origin/$BASE"
   nix flake update "$name"
@@ -188,6 +238,9 @@ input_pr() { # name, body
     CURRENT=1
     return 0
   fi
+  body="$2
+
+$(lock_changes)"
   # The same update already waiting on its branch, made on this main: pushing it again
   # would only start its merge gate over, and the Worker starts a run for every push to
   # any input's branch. It is still proposed if its pull request is not open (one whose
@@ -205,7 +258,7 @@ input_pr() { # name, body
     git commit -m "chore: update flake input $name" -- flake.lock
     git push --force origin "$branch"
   fi
-  open_pr "$branch" "chore: update flake input $name" "$2"
+  open_pr "$branch" "chore: update flake input $name" "$body"
   auto_merge "$branch"
 }
 
@@ -264,13 +317,15 @@ cmd_split() {
 # Main moved: each open flake-update/<input> pull request, made again on it. Not one
 # whose input is held, or is proposed for a hold: that one waits for a person (a held
 # input's pull request is closed), and making it again would only fail the gate again.
+# Then the batch's, if it is open, so that it too is up to date when its gate passes.
 cmd_refresh() {
-  local name ref
+  local name ref inputs=()
   local -A hold=()
   git fetch origin "$BASE"
   for name in $(held); do hold[$name]=1; done
   for ref in $(gh pr list --state open --base "$BASE" --json headRefName \
     --jq '.[].headRefName | select(startswith("flake-update/"))'); do
+    [[ "$ref" == flake-update/* ]] || continue
     name=${ref#flake-update/}
     case "$name" in
       *[!A-Za-z0-9_-]* | "") echo "skipped: $ref is not one of ours" >&2; continue ;;
@@ -286,6 +341,95 @@ cmd_refresh() {
     input_pr "$name" "Made again on $BASE after it moved. Merged once merge-gate passes on it."
     [ "$CURRENT" = 0 ] || gh pr close "$ref" --comment "$BASE already has this update." || true
   done
+  pr_open flake-auto-update || return 0
+  git switch -q --detach "origin/$BASE"
+  for name in $(own_inputs flake.lock); do
+    [ -n "${hold[$name]:-}" ] || [ "$name" = "$LIBRARY" ] || inputs+=("$name")
+  done
+  # In an if's body, not behind `||`, so `set -e` still holds in it.
+  if [ "${#inputs[@]}" = 0 ]; then
+    CURRENT=1
+  else
+    batch_update "${inputs[@]}"
+  fi
+  [ "$CURRENT" = 0 ] || gh pr close flake-auto-update --comment "$BASE already has this update." || true
+}
+
+# merge-gate passed on BRANCH at SHA (a workflow_run of it, from this repository): its
+# pull request merged here, by squash, at SHA and no other commit, so what the gate
+# passed is what merges, and no protection rule has to say so. That is what lets a
+# private repository on a plan without rulesets update itself. It merges only
+#   - a branch this script makes, never flake-update-hold/* (a hold is a person's call);
+#   - an open pull request from this repository into $BASE whose head is still SHA. A
+#     push after the green run starts another gate, which decides; --match-head-commit
+#     has GitHub refuse the merge if the head moves in between;
+#   - with SHA up to date with $BASE, so the gate ran on the tree that merges and not
+#     on it beside an older main (refresh makes the branch again when main moves);
+#   - moving no input that $BASE now holds.
+# A pull request already merged, by auto-merge or another run, is not an error.
+cmd_merge() {
+  local branch=$1 sha=$2 prs number fork base_lock after_lock name inputs=()
+  if merge_off; then
+    echo "FLAKE_UPDATE_MERGE is off: $branch is left for a person, or auto-merge, to merge"
+    return 0
+  fi
+  case "$branch" in
+    flake-auto-update) ;;
+    flake-update/*)
+      name=${branch#flake-update/}
+      case "$name" in
+        *[!A-Za-z0-9_-]* | "") die "not a flake-update branch: $branch" ;;
+      esac
+      ;;
+    *) die "not a flake-update branch: $branch" ;;
+  esac
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "not a commit: $sha"
+
+  # By branch name GitHub finds a fork's pull request too: only ours count.
+  prs=$(gh pr list --state open --base "$BASE" --head "$branch" \
+    --json number,headRefOid,baseRefName,isCrossRepository)
+  number=$(jq -r --arg base "$BASE" '[.[] | select(.isCrossRepository == false and .baseRefName == $base)]
+    | if length == 1 then .[0].number else "" end' <<<"$prs")
+  if [ -z "$number" ]; then
+    echo "$branch: no open pull request of ours into $BASE (merged already, or closed): nothing to merge"
+    return 0
+  fi
+  git fetch -q origin "$BASE" "+refs/heads/$branch:refs/remotes/origin/$branch"
+  if [ "$(jq -r --argjson n "$number" '.[] | select(.number == $n) | .headRefOid' <<<"$prs")" != "$sha" ] \
+    || [ "$(git rev-parse "origin/$branch")" != "$sha" ]; then
+    echo "$branch: its head is no longer $sha, which merge-gate passed: the gate on the new head decides"
+    return 0
+  fi
+  if ! git merge-base --is-ancestor "origin/$BASE" "$sha"; then
+    echo "$branch: $sha is not up to date with $BASE, so the gate did not pass what would merge; left for refresh to make it again"
+    return 0
+  fi
+  fork=$(git merge-base "origin/$BASE" "$sha")
+  base_lock=$(mktemp)
+  after_lock=$(mktemp)
+  git show "$fork:flake.lock" >"$base_lock"
+  git show "$sha:flake.lock" >"$after_lock"
+  mapfile -t inputs < <(moved "$base_lock" "$after_lock")
+  rm -f "$base_lock" "$after_lock"
+  for name in "${inputs[@]}"; do
+    if held | grep -qx "$name"; then
+      echo "$branch: moves $name, which is held ($HOLD): not merged"
+      return 0
+    fi
+  done
+
+  if gh pr merge "$number" --squash --match-head-commit "$sha"; then
+    echo "$branch: merged at $sha (${inputs[*]})"
+    return 0
+  fi
+  # Refused. Merged meanwhile is what was wanted; open with auto-merge on, GitHub
+  # merges it once what main requires has passed.
+  case "$(gh pr view "$number" --json state,autoMergeRequest \
+    --jq '.state + (if .autoMergeRequest then "+auto" else "" end)')" in
+    MERGED) echo "$branch: merged already" ;;
+    OPEN+auto) echo "$branch: GitHub refused the merge for now; auto-merge is on, and merges it once main's rules pass" ;;
+    *) die "$branch: the merge was refused (above), and the pull request is not merged" ;;
+  esac
 }
 
 # One input fails the gate alone: say so, once, and propose holding it.
@@ -326,5 +470,9 @@ case "${1:-}" in
     [ $# -eq 3 ] || die "usage: flake-update.sh split BRANCH RUN_URL"
     cmd_split "$2" "$3"
     ;;
-  *) die "usage: flake-update.sh update | refresh | split BRANCH RUN_URL" ;;
+  merge)
+    [ $# -eq 3 ] || die "usage: flake-update.sh merge BRANCH SHA"
+    cmd_merge "$2" "$3"
+    ;;
+  *) die "usage: flake-update.sh update | refresh | split BRANCH RUN_URL | merge BRANCH SHA" ;;
 esac
