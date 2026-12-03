@@ -1445,6 +1445,8 @@ let
                 "cluster_iommu_groups"
                 "cluster_watchdog_device"
                 "cluster_core_pattern_ok"
+                "cluster_boot_seal_pcr7_match"
+                "cluster_boot_pcr7_burned"
               ];
             detail = [ ];
           }

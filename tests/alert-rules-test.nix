@@ -1103,16 +1103,39 @@ let
       (s ''cluster_boot_secure_boot_enabled{instance="n"}'' "1x10")
       (s ''cluster_boot_setup_mode{instance="n"}'' "0x10")
     ] "5m" none)
+    # A leg sealed to one PCR 7 and booted with another: at once, not a day later.
+    (case "Pcr7Changed"
+      [ (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x60") ]
+      "61m"
+      [
+        {
+          instance = "n";
+          device = "/dev/disk/by-partlabel/disk-nvme1-luks";
+          severity = "critical";
+        }
+      ]
+    )
+    # An install's afternoon: Setup Mode, enrolled, enforcing, bound, rebooted. PCR 7
+    # takes three values in an hour, and no leg is ever sealed to one it does not have:
+    # unsealed (no match series) until the bind, matching from it.
     (case "Pcr7Changed" [
-      (s ''cluster_boot_pcr7_info{instance="n",value="aa"}'' "1x60")
-      (s ''cluster_boot_pcr7_info{instance="n",value="bb"}'' "_x60 1x1600")
-    ] "2h" [ (crit "critical") ])
-    (case "Pcr7Changed" [ (s ''cluster_boot_pcr7_info{instance="n",value="aa"}'' "1x200") ] "2h" none)
-    # A day after the change, only the new value is in the window.
+      (s ''cluster_boot_pcr7_info{instance="n",value="aa"}'' "1x20")
+      (s ''cluster_boot_pcr7_info{instance="n",value="bb"}'' "_x20 1x20")
+      (s ''cluster_boot_pcr7_info{instance="n",value="cc"}'' "_x40 1x200")
+      (s ''cluster_boot_tpm_unsealed_tokens{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x50 0x190")
+      (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "_x50 1x190")
+    ] "2h" none)
+    # Firmware changed after the bind, and a --replace rebind half an hour later: the
+    # alert is there for the half hour and gone with the rebind, not a day on.
     (case "Pcr7Changed" [
-      (s ''cluster_boot_pcr7_info{instance="n",value="aa"}'' "1x60")
-      (s ''cluster_boot_pcr7_info{instance="n",value="bb"}'' "_x60 1x1600")
-    ] "26h" none)
+      (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x30 1x100")
+    ] "2h" none)
+    # A node that was never bound reports no match at all.
+    (case "Pcr7Changed" [
+      (s ''cluster_boot_pcr7_info{instance="n",value="aa"}'' "1x10")
+      (s ''cluster_boot_pcr7_info{instance="n",value="bb"}'' "_x10 1x100")
+      (s ''cluster_boot_tpm_unsealed_tokens{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x110")
+    ] "1h" none)
     (case "UnlockTpmFailing" [ (s ''cluster_unlock_tpm_ok{instance="n"}'' "0x30") ] "20m" [
       (crit "critical")
     ])

@@ -209,6 +209,24 @@
               }
               // args
             );
+          # A module that runs the boot audit with one edit to its text, for the mutants
+          # that take a control out of it.
+          auditEdit =
+            from: to:
+            {
+              config,
+              lib,
+              pkgs,
+              ...
+            }:
+            {
+              systemd.services.cluster-boot-audit.serviceConfig.ExecStart = lib.mkForce (
+                pkgs.writeShellScript "cluster-boot-audit" (
+                  lib.replaceStrings from to config.system.build.auditText
+                )
+              );
+            };
+          sealAuditBlind = auditEdit [ ''[ "''${matched:-0}" != 0 ] && r=1 || r=0'' ] [ "r=1" ];
           # Nomad is BSL-licensed (unfree); allow it.
           pkgs = import nixpkgs {
             inherit system;
@@ -1122,6 +1140,34 @@
                       )
                     );
                   };
+              }
+            );
+            # The audit calls every sealed leg sealed to this boot's PCR 7, whatever its slot
+            # names: Pcr7Changed can never fire. A slot sealed to another PCR 7 must show.
+            seal-audit-blind = detach (
+              _:
+              bootTest ./tests/boot-install.nix {
+                mutant = "audit-sees-seal-to-another-pcr7";
+                extraModule = sealAuditBlind;
+              }
+            );
+            # The same, against firmware that changed after the bind.
+            seal-audit-blind-firmware = detach (
+              _:
+              bootTest ./tests/boot-attack.nix {
+                mutant = "sb-toggled-off-seal-audit";
+                extraModule = sealAuditBlind;
+              }
+            );
+            # The audit does not see emergency mode's burn, and compares the burned PCR 7
+            # with the seal: that boot pages as a firmware change.
+            seal-audit-ignores-burn = detach (
+              _:
+              bootTest ./tests/boot-attack.nix {
+                mutant = "audit-says-burned";
+                extraModule = auditEdit [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ] [
+                  "if false; then burned=1"
+                ];
               }
             );
             # ── TPM unlock ─────────────────────────────────────────────────────────

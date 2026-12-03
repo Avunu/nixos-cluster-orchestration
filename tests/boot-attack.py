@@ -332,11 +332,13 @@ def firmware_changed(name, disks, firmware, reference_pcr7, same_pcr7=False, als
     unlocked = not stage2.is_alive()
     booted = not unlocked and type_until_stage2(target, serial(), thread=stage2)
     refused, answer, now_pcr7, extra_ok, extra = False, "", "", False, ""
+    matches, burned, audit = {}, None, ""
     if booted:
         rc, answer = tpm_answer()
         refused = rc != 0
         now_pcr7 = pcr7()
         extra_ok, extra = also() if also else (True, "")
+        matches, burned, audit = seal_audit()
     moved = now_pcr7 == reference_pcr7 if same_pcr7 else now_pcr7 != reference_pcr7
     control(
         name,
@@ -344,6 +346,15 @@ def firmware_changed(name, disks, firmware, reference_pcr7, same_pcr7=False, als
         f"prompt={prompt} unlocked-unattended={unlocked} typed-boot={booted} tpm-refused={refused} "
         f"PCR 7 {reference_pcr7} then {now_pcr7}\n"
         f"{extra}\nTPM: {answer.strip()[-300:]}",
+    )
+    # What Pcr7Changed reads, from this boot: every leg sealed to a PCR 7 it does not have,
+    # with nobody having said so beforehand. A cleared TPM leaves PCR 7 as it was, so the
+    # seal still names it and the audit says it matches: that case is UnlockTpmFailing's.
+    want = "1" if same_pcr7 else "0"
+    control(
+        f"{name}-seal-audit",
+        booted and burned == "0" and set(matches.values()) == {want},
+        f"want every leg {want}: {matches} burned={burned}\n{audit}",
     )
     power_off()
 
@@ -578,6 +589,14 @@ def burn_lasts_one_boot(bound, firmware):
         return target.succeed("test -e /run/cluster-boot/pcr7-burned && echo yes || echo no").strip()
 
     burned_marker, burned_pcr7 = marker(), pcr7()
+    # The burned boot is told apart: no leg is compared with a PCR 7 the firmware did not
+    # leave, so Pcr7Changed says nothing about it.
+    matches, burned, audit = seal_audit()
+    control(
+        "audit-says-burned",
+        burned == "1" and set(matches.values()) == {None},
+        f"{matches} burned={burned}\n{audit}",
+    )
     rc, out = bind("--replace")
     tokens = tpm_tokens()
     control(
@@ -599,8 +618,16 @@ def burn_lasts_one_boot(bound, firmware):
         f"burned boot: marker {burned_marker!r}, PCR 7 {burned_pcr7}; "
         f"the boot after: typed {typed}, marker {clean_marker!r}, PCR 7 {clean_pcr7}",
     )
+    before, _, _ = seal_audit() if typed else ({}, None, "")
     rc, out = bind("--replace") if typed else (1, "")
-    control("rebind-after-the-burned-boot", rc == 0, f"rc={rc}\n{out}")
+    after, burned, audit = seal_audit() if typed else ({}, None, "")
+    # Unburned now, and the firmware still trusts the extra signer: sealed to another PCR 7
+    # until the rebind, matching from it.
+    control(
+        "rebind-after-the-burned-boot",
+        rc == 0 and set(before.values()) == {"0"} and set(after.values()) == {"1"} and burned == "0",
+        f"rc={rc} before={before} after={after} burned={burned}\n{out}\n{audit}",
+    )
     power_off()
 
     booted, took = boot_unattended(disks, fw)
