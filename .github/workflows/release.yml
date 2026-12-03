@@ -1,0 +1,201 @@
+# The library's releases (README.md, "Releases"), cut as python-devops-nix, frappe-nix and
+# odoo-nix cut theirs, on GITHUB_TOKEN alone:
+#
+#   release-please  keeps one release pull request open on main, and on its merge tags
+#                   vX.Y.Z (version.txt, CHANGELOG.md, release-please-config.json). `fix:`
+#                   is a patch, `feat:` a minor, and a breaking change (`!` and a BREAKING
+#                   CHANGE footer) a major.
+#   dispatch-ci     a GITHUB_TOKEN push starts no workflow, so this dispatches, on the
+#                   release pull request's branch, each workflow whose check main requires
+#                   (ci.yml for `ci-gate`, actions-lock.yml for `lockfile`) while its head
+#                   has neither that check nor a run of it in flight. The release pull
+#                   request then merges on the same checks as any other. Each push to main
+#                   rewrites that branch, and ci.yml cancels the run dispatched on its
+#                   older head, so the release pull request costs one ci.yml run at a time.
+#   promote         moves the `release` branch to the newest vX.Y.Z tag, whatever its major,
+#                   once that tag's own commit has passed `ci-gate`. Sites follow `release`,
+#                   so it carries only a commit the whole of ci.yml passed on, not merely a
+#                   pull request whose tree looked the same. The move is a PATCH with
+#                   force=false, so it only ever fast-forwards, or a POST when the branch
+#                   does not exist yet; it then fails unless the branch is the tag's commit.
+#
+# Waiting for ci.yml takes up to hours on the shared runners, so promote never waits in a
+# job: it looks, does what it can, and exits. A tag whose commit has no ci.yml run (a newer
+# push to main cancelled the queued one) gets one dispatched on the tag. ci.yml finishing
+# anywhere but on a pull request starts this workflow again (workflow_run), and the daily
+# cron catches the rest: a merge that raised no push, such as an auto-merge enabled with
+# GITHUB_TOKEN, and a dispatch that failed.
+#
+# No job runs Nix or a pull request's code, so all of them take GitHub's hosted runner and
+# never queue behind the checks on the `kvm` runners. Concurrency is per job, never for the
+# workflow: every ci.yml run starts this one, and a workflow-level group would let a run
+# whose jobs all skip cancel a pending release-please or promote. A skipped job takes no
+# group.
+name: release
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "40 6 * * *"
+  workflow_dispatch:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  release-please:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'workflow_run'
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # tags and releases
+      pull-requests: write # the release pull request
+    steps:
+      - id: rp
+        continue-on-error: true
+        uses: googleapis/release-please-action@v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          target-branch: main
+
+      - if: steps.rp.outcome == 'failure'
+        run: |
+          echo "::error::release-please failed. If the log says GitHub Actions is not permitted to create pull requests, allow it under Settings > Actions > General > Workflow permissions."
+          exit 1
+
+  dispatch-ci:
+    needs: release-please
+    if: always() && needs.release-please.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # gh workflow run, and the ci.yml runs already in flight
+      checks: read # whether ci-gate already reported on the release pull request's head
+      pull-requests: read # the open release pull request
+    steps:
+      - name: Run the required checks' workflows on the release pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list -R "$REPO" --state open --json headRefName,headRefOid \
+            -q '[.[] | select(.headRefName | startswith("release-please--branches--main"))][0] // empty | "\(.headRefName) \(.headRefOid)"')
+          if [ -z "$pr" ]; then
+            echo "no open release pull request"
+            exit 0
+          fi
+          read -r branch sha <<<"$pr"
+          # Each check main's ruleset requires, and the workflow that reports it.
+          for pair in ci-gate=ci.yml lockfile=actions-lock.yml; do
+            check=${pair%%=*} workflow=${pair#*=}
+            reported=$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=$check" -q .total_count)
+            flying=$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$sha&per_page=100" \
+              -q '[.workflow_runs[] | select(.status != "completed")] | length')
+            if [ "$reported" = 0 ] && [ "$flying" = 0 ]; then
+              echo "dispatching $workflow on $branch ($sha) for $check"
+              gh workflow run "$workflow" -R "$REPO" --ref "$branch"
+            else
+              echo "$workflow already ran or is running on $sha ($check)"
+            fi
+          done
+
+  promote:
+    needs: release-please
+    # After release-please, so the run that tags a release also looks at it. Not for a
+    # ci.yml run on a pull request: no tag's commit is a pull request's head.
+    if: >-
+      always()
+      && github.ref == 'refs/heads/main'
+      && (github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request')
+    concurrency:
+      group: release-promote
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # dispatch ci.yml on a tag that has no run
+      checks: read # the tag's ci-gate
+      contents: write # move release
+    steps:
+      - name: Fast-forward release to the newest tag that passed ci-gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          branch=release
+          refs=$(gh api --paginate "repos/$REPO/git/matching-refs/tags/v" -q '.[].ref | ltrimstr("refs/tags/")')
+          tag=$(printf '%s\n' "$refs" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          if [ -z "$tag" ]; then
+            echo "no vX.Y.Z tag yet"
+            exit 0
+          fi
+          sha=$(gh api "repos/$REPO/commits/$tag" -q .sha)
+          current=""
+          if gh api "repos/$REPO/git/ref/heads/$branch" --silent 2>/dev/null; then
+            current=$(gh api "repos/$REPO/git/ref/heads/$branch" -q .object.sha)
+          fi
+          if [ "$current" = "$sha" ]; then
+            echo "$branch is already $tag ($sha)"
+            exit 0
+          fi
+
+          # Only what main carries, and only forward.
+          onmain=$(gh api "repos/$REPO/compare/$sha...main" -q .status)
+          case "$onmain" in
+            ahead | identical) ;;
+            *)
+              echo "::error::$tag ($sha) is not on main (main is $onmain of it)"
+              exit 1
+              ;;
+          esac
+          if [ -n "$current" ]; then
+            forward=$(gh api "repos/$REPO/compare/$current...$sha" -q .status)
+            if [ "$forward" != ahead ]; then
+              echo "::error::$tag ($sha) is $forward of $branch ($current), not ahead of it: $branch only fast-forwards"
+              exit 1
+            fi
+          fi
+
+          # The tag's own commit through the whole of ci.yml. Only GitHub Actions' check
+          # counts: another app could post a check run of the same name.
+          gates=$(gh api "repos/$REPO/commits/$sha/check-runs?check_name=ci-gate&filter=all&per_page=100" \
+            -q '[.check_runs[] | select(.app.slug == "github-actions")]')
+          passed=$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$gates")
+          failed=$(jq '[.[] | select(.conclusion == "failure")] | length' <<<"$gates")
+          flying=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=100" \
+            -q '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "$passed" = 0 ]; then
+            if [ "$flying" != 0 ]; then
+              echo "ci.yml is running on $tag ($sha); the run that ends it promotes it"
+              exit 0
+            fi
+            if [ "$failed" != 0 ]; then
+              echo "::error::ci-gate failed on $tag ($sha), so $branch stays at ${current:-nothing}. Re-run the failed jobs if they were the runner's fault; otherwise the next release replaces this one."
+              exit 1
+            fi
+            echo "no ci.yml run on $tag ($sha): dispatching one on the tag"
+            gh workflow run ci.yml -R "$REPO" --ref "$tag"
+            exit 0
+          fi
+
+          if [ -n "$current" ]; then
+            echo "fast-forwarding $branch to $tag ($sha)"
+            gh api -X PATCH "repos/$REPO/git/refs/heads/$branch" -f sha="$sha" -F force=false --silent
+          else
+            echo "creating $branch at $tag ($sha)"
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$sha" --silent
+          fi
+          now=$(gh api "repos/$REPO/git/ref/heads/$branch" -q .object.sha)
+          if [ "$now" != "$sha" ]; then
+            echo "::error::$branch is $now after the update, not $tag ($sha)"
+            exit 1
+          fi

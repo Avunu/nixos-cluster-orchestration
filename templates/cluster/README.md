@@ -6,7 +6,7 @@ A private flake on top of [nixos-cluster-orchestration](https://github.com/Avunu
 
 | Path | What it holds |
 | --- | --- |
-| `flake.nix` | The pinned library, your project flakes, and the `mkCluster` call with the operators' keys |
+| `flake.nix` | The library at its `release` branch, your project flakes, and the `mkCluster` call with the operators' keys |
 | `topology.nix` | Nodes, roles, VLANs, object storage, backup target, alert addresses |
 | `apps/<name>.nix` or `.json` | One file per app |
 | `hosts/<node>.nix` | Optional per-node hardware quirks |
@@ -20,7 +20,7 @@ Keep this repository private: it names your addresses and customers, and it hold
 
 ## First steps
 
-1. Set the `cluster` input in `flake.nix` to a real commit of the library, then run `nix flake lock`.
+1. Run `nix flake lock`: it pins the library's newest release, which the `cluster` input follows ("Updating the library", below).
 2. The operators' keys are two YubiKeys. On each: `age-plugin-yubikey --generate` once, then `age-plugin-yubikey --identity > secrets/master/yubikey-<n>.pub`. That file holds no private key and is committed. Name both in `masterIdentities` in `flake.nix`: every secret is encrypted to both, and either reads them.
 3. Put your SSH public keys in `admins` in `flake.nix`. `ed25519-sk` keys (on the same YubiKeys) work everywhere, the initrd included.
 4. Replace every example value in `topology.nix`: `deploy.flakeUrl` to this repository's URL, `backup.repoSalt` (`openssl rand -hex 16`), and per node `initrdNicModules`. A node refuses to evaluate until its boot fields are real.
@@ -81,7 +81,9 @@ One GitHub App and its Worker (`workers/cluster-ci` in the library) are all of t
 
 ## Updating the library
 
-Change the `cluster` input's revision and bump nothing else in the same commit. It goes by pull request like every other change (`avc deploy ship` opens one), because nodes apply `main` within minutes: the merge gate below has to pass on it first.
+The `cluster` input follows the library's `release` branch, which moves only to a release that passed the library's own CI. `flake.lock` pins the release this site runs, and `.github/workflows/flake-update.yml` proposes each new one as a pull request of its own, `flake-update/cluster`, with nothing else in it: weekly, and at once when the cluster-ci Worker sees `release` move. It merges only once the merge gate below passes on it, because nodes apply `main` within minutes. Then the canary takes it first: every library release is a new boot stack, so the other nodes wait until you reboot the canary into it ("The canary", below). A release this site cannot take, a new major whose migration it has not done included, stays a red pull request; the workflow opens an issue and proposes holding `cluster`.
+
+To stay on a release, hold `cluster` in `.github/flake-update-hold`. To go back to one, set the input to its tag (`github:Avunu/nixos-cluster-orchestration/v1.2.3`), lock, and merge that by pull request; set it back to `/release` to follow again. Read the library's `CHANGELOG.md` before you merge a major: its BREAKING CHANGE notes say what this repository has to change.
 
 ## Merging safely
 
@@ -105,7 +107,7 @@ In the repository's settings, turn on "Allow auto-merge" and allow squash mergin
 
 What that costs: every operation waits for the gate. The two boot tests are built from the lock and the library, not from your vars or apps, so on a runner that keeps its Nix store a pull request that leaves `flake.lock` alone finds them already built and waits for the evaluation and each node's system. One that changes the lock waits for the boot tests too, about 20 minutes. And while the runner is down nothing merges at all. For a fix that cannot wait for that, `avc deploy break-glass <node>` applies the working tree to one node and holds the node there until the pull request has merged. That hold does not survive a reboot.
 
-With those rules auto-merge is safe: GitHub merges a pull request only once the required checks pass, and never on a red or skipped run. `.github/workflows/flake-update.yml` updates the lock on a branch, opens a pull request and asks for auto-merge. When the gate fails on it, the workflow splits it into one pull request per input, and whenever `main` moves it makes the open ones again on `main`: auto-merge does not bring a branch up to date, so without that only the first would merge. It needs a `FLAKE_UPDATE_TOKEN` secret (contents and pull-requests write), not the built-in token, whose pull requests start no workflows; and "Allow auto-merge" turned on. If your project flakes are private, the runner needs its own read access to them: a `NIX_ACCESS_TOKENS` secret, as `access-tokens = github.com=<token>`. That is the runner's, not a node's; the nodes get theirs from the Worker. An auto-merge that pushes to `main` itself, or merges without these checks, is exactly the gap this closes: replace it.
+With those rules auto-merge is safe: GitHub merges a pull request only once the required checks pass, and never on a red or skipped run. Without them it is not: `gh pr merge --auto` merges at once a pull request that nothing required is pending on. `.github/workflows/flake-update.yml` updates the lock on a branch, opens a pull request and asks for auto-merge only if `main`'s rules (or its branch protection) require `merge-gate`; otherwise it leaves the pull request for a person to merge once `merge-gate` is green. A private repository on GitHub's Free plan has neither, so there every update is merged by hand. When the gate fails on it, the workflow splits it into one pull request per input, and whenever `main` moves it makes the open ones again on `main`: auto-merge does not bring a branch up to date, so without that only the first would merge. It needs a `FLAKE_UPDATE_TOKEN` secret (contents and pull-requests write), not the built-in token, whose pull requests start no workflows; and "Allow auto-merge" turned on. If your project flakes are private, the runner needs its own read access to them: a `NIX_ACCESS_TOKENS` secret, as `access-tokens = github.com=<token>`. That is the runner's, not a node's; the nodes get theirs from the Worker. An auto-merge that pushes to `main` itself, or merges without these checks, is exactly the gap this closes: replace it.
 
 Every run of `flake-update.yml` moves every input that follows a branch, except those listed in `.github/flake-update-hold` (one per line, with a comment saying why), so a burst of the Worker's dispatches loses no bump. One broken project must not hold up the rest: when `merge-gate` fails on `flake-auto-update`, the workflow opens one pull request per input that moved (`flake-update/<input>`), and each merges on its own gate. An input that fails alone gets an issue, "flake input `<name>` fails the merge gate", and a pull request adding it to the hold file, which a person merges. Remove the line once the input is fixed. The token needs issues write for that.
 

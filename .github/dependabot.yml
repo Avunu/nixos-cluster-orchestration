@@ -32,7 +32,9 @@ updates:
       template-github-actions:
         patterns: ["*"]
 
-  # flake.nix and flake.lock at the root.
+  # flake.nix and flake.lock at the root. `fix(deps)`, unlike the rest, so a bump cuts a
+  # release (README.md, "Releases"): a site's nixpkgs follows this lock's, so the bump
+  # reaches every node, and a site takes it only from the release branch.
   - package-ecosystem: nix
     directory: /
     schedule:
@@ -42,7 +44,7 @@ updates:
     labels:
       - dependencies
     commit-message:
-      prefix: "chore(deps)"
+      prefix: "fix(deps)"
     groups:
       nix:
         patterns: ["*"]
