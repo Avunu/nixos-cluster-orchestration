@@ -90,6 +90,15 @@ pkgs.testers.runNixOSTest {
         with subtest("boot reaches multi-user"):
             node1.wait_for_unit("multi-user.target")
 
+        with subtest("the console is btop, unprivileged, and no login prompt is on tty1"):
+            node1.wait_for_unit("btop-console.service")
+            pid = node1.succeed("systemctl show -p MainPID --value btop-console").strip()
+            # A dynamic user, not root, and the process holds /dev/tty1.
+            node1.succeed(f"test \"$(stat -c %u /proc/{pid})\" != 0")
+            node1.succeed(f"ls -l /proc/{pid}/fd | grep -q /dev/tty1")
+            node1.fail("systemctl is-active --quiet autovt@tty1.service")
+            node1.fail("systemctl is-active --quiet getty@tty1.service")
+
         with subtest("secrets land at the paths the modules read"):
             node1.succeed("test \"$(stat -c %a:%U /run/secrets/shared/nomad-acl/token)\" = 400:root")
             node1.succeed("grep -qx ${harness.nomadToken} /run/secrets/shared/nomad-acl/token")

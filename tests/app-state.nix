@@ -20,9 +20,11 @@
 #   - a replica keeps its history when the node running the app destroys its own, and is
 #     set aside instead of emptied when asked to give all of it up;
 #   - the state backup is taken by one node, a replica, and a restore of it replaces the
-#     app's state on every node;
+#     app's state on every node; while restic runs, the app starts neither on the node
+#     restoring nor on another, and a restore that fails leaves the state as it was;
 #   - a directory from before datasets is adopted where it is, and refused elsewhere;
 #   - a new app is not started empty while a node that might hold it is silent;
+#   - `cluster-state held` names the app on the node that runs it, and on no other;
 #   - the timer does all of it by itself.
 #
 # Run: nix build .#checks.x86_64-linux.app-state -L   (needs KVM)
@@ -81,6 +83,8 @@ let
 
   app = name: {
     description = "stand-in for the ${name} container";
+    # As nixos-containers sets it on container@: the state's zfs calls must not need it.
+    serviceConfig.DevicePolicy = "closed";
     serviceConfig.ExecStart = pkgs.writeShellScript "app-${name}" ''
       mkdir -p /state/clients/${name}/data
       while true; do
@@ -121,6 +125,12 @@ let
     systemd.services."container@old" = app "old";
     systemd.services."container@fresh" = app "fresh";
 
+    # A release that takes a while, as a large last snapshot would: a restore started as
+    # soon as the stop returns must wait for it rather than be refused.
+    systemd.services."cluster-state-hold@demo".serviceConfig.ExecStop = lib.mkForce [
+      "${pkgs.coreutils}/bin/sleep 10"
+      "/run/current-system/sw/bin/cluster-state release demo"
+    ];
     systemd.timers.cluster-state-replicate.wantedBy = lib.mkForce [ ];
     environment.systemPackages = [ pkgs.jq ];
   };
@@ -170,6 +180,9 @@ pkgs.testers.runNixOSTest {
         assert a.succeed("findmnt -n -o SOURCE /state/clients/demo").strip() == DS
         assert prop(a, "cluster:holder") == "a"
         assert prop(a, "readonly") == "off"
+        # What `avc boot reboot` waits on before it reboots a node: here, a holds it.
+        assert a.succeed("cluster-state held").strip() == "demo"
+        assert b.succeed("cluster-state held").strip() == ""
 
     with subtest("the others receive it: unmounted, read-only, the same snapshot"):
         write(a, "first")
@@ -203,12 +216,15 @@ pkgs.testers.runNixOSTest {
         assert prop(a, "cluster:holder") == "released" and prop(a, "readonly") == "on"
         assert prop(a, "mounted") == "no"
         b.succeed("grep -qx unsnapshotted /state/clients/demo/data/unsnapshotted")
-        b.fail("journalctl -u container@demo.service | grep -q 'not from a clean stop'")
+        b.fail("journalctl -u cluster-state-hold@demo.service | grep -q 'not from a clean stop'")
         assert prop(b, "cluster:holder") == "b"
         # The log a wrote until it was stopped is the log b goes on with.
         b.succeed("test \"$(wc -l < /state/clients/demo/data/log)\" -gt 5")
         assert b.succeed("cluster-state where demo").strip() == ""
         assert a.succeed("cluster-state where demo").strip() == "b"
+        # Stopped and released: a has nothing a reboot could take down with it.
+        assert a.succeed("cluster-state held").strip() == ""
+        assert b.succeed("cluster-state held").strip() == "demo"
         # a is a replica now, from the snapshot it handed over.
         write(b, "on-b")
         replicate(b, a, c)
@@ -257,10 +273,10 @@ pkgs.testers.runNixOSTest {
         waited = time.time() - began
         # 60 s after a cut-off node's last heartbeat it stops its apps, in up to 5 s here.
         assert waited > 60, f"started after {waited:.0f}s, without waiting for b to have stopped"
-        a.succeed("journalctl -u container@demo.service | grep -q 'b not answering; waiting'")
-        a.succeed("journalctl -u container@demo.service | grep -q 'taking its state from c'")
+        a.succeed("journalctl -u cluster-state-hold@demo.service | grep -q 'b not answering; waiting'")
+        a.succeed("journalctl -u cluster-state-hold@demo.service | grep -q 'taking its state from c'")
         # And says that this start is not a handover, for whoever archives the database.
-        a.succeed("journalctl -u container@demo.service | grep -q 'not from a clean stop'")
+        a.succeed("journalctl -u cluster-state-hold@demo.service | grep -q 'not from a clean stop'")
         a.succeed("grep -qx c-has-it /state/clients/demo/data/c-has-it")
         a.fail("test -e /state/clients/demo/data/only-on-b")
 
@@ -292,7 +308,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a directory from before datasets is adopted where it is, and refused elsewhere"):
         c.succeed("mkdir -p /state/clients/old/data && echo legacy > /state/clients/old/data/row")
         a.fail("systemctl start container@old.service")
-        a.succeed("journalctl -u container@old.service | grep -q \"is a directory on c\"")
+        a.succeed("journalctl -u cluster-state-hold@old.service | grep -q \"is a directory on c\"")
         a.fail("zfs list tank/state/apps/old")
         c.succeed("systemctl start container@old.service")
         assert c.succeed("findmnt -n -o SOURCE /state/clients/old").strip() == "tank/state/apps/old"
@@ -305,7 +321,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a new app is not started empty while a node that might hold it is silent"):
         c.crash()
         a.fail("systemctl start container@fresh.service")
-        a.succeed("journalctl -u container@fresh.service | grep -q 'c cannot be asked for one'")
+        a.succeed("journalctl -u cluster-state-hold@fresh.service | grep -q 'c cannot be asked for one'")
         a.fail("zfs list tank/state/apps/fresh")
         # Said by a person, it is.
         a.succeed("cluster-state init fresh && systemctl start container@fresh.service")
@@ -337,10 +353,67 @@ pkgs.testers.runNixOSTest {
         write(b, "after-the-backup")
         out = a.fail("cluster-state-restore demo --yes 2>&1")
         assert "running on b" in out, out
+        # And by the restore itself, for a start on b after that check: refused, not
+        # stopped there, and a's dataset left unmarked.
+        out = a.fail("cluster-state restore demo -- true 2>&1")
+        assert "running on b; stop it first" in out, out
+        b.succeed("systemctl is-active --quiet container@demo.service")
+        assert prop(a, "cluster:restoring") == "-", prop(a, "cluster:restoring")
         b.succeed("systemctl stop container@demo.service")
         out = a.succeed("cluster-state-restore demo 2>&1")
         assert "nothing done" in out, out
-        a.succeed("cluster-state-restore demo --yes")
+
+        # While restic runs, nothing starts the app on the files it is replacing: not a
+        # start on the node restoring, not one on a peer. Caught with restic stopped
+        # half way, and then killed: a restore that fails is undone.
+        def restore_in_background():
+            a.succeed("rm -f /tmp/restore.rc /tmp/restore.log")
+            # A unit of its own, so that nothing ties it to the shell that started it.
+            a.succeed(
+                "systemd-run --collect --unit=test-restore-$(date +%s%N) --setenv=PATH=$PATH sh -c"
+                " 'cluster-state-restore demo --yes > /tmp/restore.log 2>&1; echo $? > /tmp/restore.rc'"
+            )
+            # The restic that writes into the dataset (the one with --delete), stopped as
+            # soon as it exists. By its process name (restic, or its wrapped binary): the
+            # python running it has --delete in its command line too.
+            return a.succeed(
+                "timeout 120 sh -c 'while :; do for p in $(pgrep restic); do"
+                " tr \\\\0 \\\\n < /proc/$p/cmdline | grep -qx -- --delete && kill -STOP $p && echo $p && exit 0;"
+                " done; done'"
+            ).strip()
+
+        def restore_finished():
+            try:
+                a.wait_until_succeeds("test -s /tmp/restore.rc", timeout=120)
+            except Exception:
+                print(a.execute("cat /tmp/restore.log; ps -eo pid,stat,comm,args | grep -E 'restic|cluster-state|python' ; zfs get all tank/state/apps/demo | grep cluster")[1])
+                raise
+
+        pid = restore_in_background()
+        a.fail("systemctl start container@demo.service")
+        # Said by acquire, in the container's unit or the one that holds its state.
+        said = "journalctl -u container@demo.service -u cluster-state-hold@demo.service | grep -q"
+        a.succeed(f"{said} 'is being restored'")
+        c.fail("systemctl start container@demo.service")
+        c.succeed(f"{said} 'being restored on a'")
+        assert prop(a, "cluster:restoring") == "a", prop(a, "cluster:restoring")
+        status = c.succeed("cluster-state status")
+        assert "restoring (a)" in status, status
+        a.succeed(f"kill -KILL {pid}")
+        restore_finished()
+        assert a.succeed("cat /tmp/restore.rc").strip() != "0", a.succeed("cat /tmp/restore.log")
+        assert prop(a, "cluster:restoring") == "-" and prop(a, "cluster:holder") == "released"
+        a.succeed("grep -q 'state is back to' /tmp/restore.log")
+        # What was there before, whole: the write after the backup is still the newest.
+        a.succeed("systemctl start container@demo.service")
+        a.succeed("grep -qx after-the-backup /state/clients/demo/data/after-the-backup")
+        a.succeed("systemctl stop container@demo.service")
+
+        pid = restore_in_background()
+        a.succeed(f"kill -CONT {pid}")
+        restore_finished()
+        assert a.succeed("cat /tmp/restore.rc").strip() == "0", a.succeed("cat /tmp/restore.log")
+        assert prop(a, "cluster:restoring") == "-"
         c.succeed("systemctl start container@demo.service")
         c.succeed("grep -qx in-the-backup /state/clients/demo/data/in-the-backup")
         c.fail("test -e /state/clients/demo/data/after-the-backup")

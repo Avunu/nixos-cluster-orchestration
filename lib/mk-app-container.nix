@@ -623,7 +623,9 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
   # What a reload cannot apply: bind mounts, network interfaces, capabilities
   # and host-side resource limits are fixed at nspawn start. Those need
   #   nomad job restart app-<name>
-  # which is the clean stop/start through the owner of the lifecycle.
+  # which is the clean stop/start through the owner of the lifecycle. So does a
+  # change to the app's JuiceFS mount unit (a JuiceFS update), which a switch leaves
+  # running as it was (below).
   # ...and a guest that fails to converge must not fail the NODE. Upstream's
   # ExecReload propagates the guest switch-to-configuration's exit status, so
   # one app whose guest unit fails to start fails the host's
@@ -662,7 +664,14 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     ];
     # BindsTo, not Requires: a client that ends leaves a dead mount under the
     # container's binds, and the container has to go with it (Nomad starts the app
-    # again, and with it the mount).
+    # again, and with it the mount). So a switch must not stop or restart the mount
+    # either, or the deploy bounces the app: the mount is restartIfChanged = false,
+    # and a change to it takes effect at the app's next start
+    # (modules/storage-juicefs.nix). The same holds for every service whose stop
+    # reaches this unit (one it requires or is bound to, or is part of), and
+    # checks.security-policy holds every one of them to it. The file systems it
+    # requires (RequiresMountsFor) are not services and not covered there: a switch
+    # leaves them mounted unless their device or type changes.
     after = optionals usesJfs [ jfsUnit ];
     bindsTo = optionals usesJfs [ jfsUnit ];
     serviceConfig = {

@@ -12,7 +12,8 @@
 #     other node asks every peer what it holds and pulls what it lacks. Incrementally:
 #     a snapshot's guid is the same on every node that has it, so the newest one two
 #     nodes share is where the stream starts.
-#   - container@<app> starts with `cluster-state acquire` and ends with `release`. Acquire
+#   - container@<app> starts after `cluster-state acquire` and is followed by `release`,
+#     the start and stop of a unit of its own, cluster-state-hold@<app> (below). Acquire
 #     stops the app wherever else it is running (Nomad placed it here, so that copy is the
 #     one that goes), pulls the newest copy any reachable node has, and mounts it
 #     read-write. Release takes a last snapshot, with the database stopped. So a move
@@ -68,7 +69,9 @@ let
   mountOf = name: "${stateMount}/clients/${name}";
 
   # Not a preview slot: its state is a clone the agent makes (modules/ci-agent.nix).
-  stateful = lib.filterAttrs (_: a: a.localState != { } && (a.preview.of or null) == null) config.clusterApps;
+  stateful = lib.filterAttrs (
+    _: a: a.localState != { } && (a.preview.of or null) == null
+  ) config.clusterApps;
 
   stateConfig = {
     node = nodeName;
@@ -152,18 +155,54 @@ in
 
     environment.systemPackages = [ tool ];
 
-    # Before the directories under it are made (lib/mk-app-container.nix), and after
-    # every process that wrote to it has gone.
+    # Acquire before the directories under the dataset are made (lib/mk-app-container.nix),
+    # release after every process that wrote to it has gone. Not the container's own
+    # ExecStartPre and ExecStopPost: those run in the container unit's cgroup, under the
+    # device policy nixos-containers gives it (DevicePolicy=closed), and zfs cannot open
+    # /dev/zfs there ("/dev/zfs and /proc/self/mounts are required", the first stateful
+    # app on cluster-ovh-01). Allowing /dev/zfs in that policy would allow it to the
+    # container's processes too, and a container's root that can reach /dev/zfs can drive
+    # the host's pool. So a unit of its own, outside that cgroup:
+    #   - container@<app> requires it and starts after it: every start of the container
+    #     is an acquire first, and a failed acquire is a failed start;
+    #   - it is part of the container, so stopping or restarting the container stops or
+    #     restarts it, and its stop is the release; ordered before the container, it
+    #     stops after it.
     systemd.services =
-      lib.mapAttrs' (
-        name: _:
-        lib.nameValuePair "container@${name}" {
-          serviceConfig = {
-            ExecStartPre = lib.mkBefore [ "${tool}/bin/cluster-state acquire ${name}" ];
-            ExecStopPost = [ "${tool}/bin/cluster-state release ${name}" ];
+      lib.foldl' (
+        acc: name:
+        acc
+        // {
+          "container@${name}" = {
+            requires = [ "cluster-state-hold@${name}.service" ];
+            after = [ "cluster-state-hold@${name}.service" ];
+          };
+          "cluster-state-hold@${name}" = {
+            description = "The state of ${name}, held on this node while it runs here";
+            # PartOf, not BindsTo: a stop or restart of the container stops or restarts
+            # this too (release, then acquire), but a container that merely goes down does
+            # not. BindsTo stopped the hold whenever the container left active, so a guest
+            # reboot, which systemd restarts in place, released the app's state and lost
+            # the restart. A container that fails for good leaves the state held here
+            # until a peer's acquire asks for it (which stops both) or the fence finds the
+            # hold with no allocation.
+            partOf = [ "container@${name}.service" ];
+            # Never touched by a switch: a restart would release the state and stop the
+            # container outside Nomad. A changed unit takes effect at the next start.
+            restartIfChanged = false;
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              ExecStart = "${tool}/bin/cluster-state acquire ${name}";
+              ExecStop = "${tool}/bin/cluster-state release ${name}";
+              # A whole copy of a large database, the first time on this node; and the
+              # wait for a silent peer to have fenced itself.
+              TimeoutStartSec = "6h";
+              TimeoutStopSec = "15min";
+            };
           };
         }
-      ) stateful
+      ) { } (lib.attrNames stateful)
       // {
         "cluster-state@" = {
           description = "A peer's request for app state";

@@ -326,19 +326,42 @@ in
             # Started by the app's container (lib/mk-app-container.nix), on the node
             # Nomad put it on, and stopped when the container no longer needs it. The
             # volume is formatted, or found formatted, first.
+            #
+            # Never stopped or restarted by a switch. The container is bound to this
+            # unit, so a switch that stopped it (any change to it: a JuiceFS update, an
+            # edit to the mount script) took the running app down behind Nomad's back:
+            # nothing starts the mount again (StopWhenUnneeded, Restart=no), the task
+            # sees its container gone and fails, and Nomad spends one of its restart
+            # attempts bringing it back. Not stopIfChanged = false instead: that makes
+            # the stop a restart, and systemd passes a restart on to what is bound to
+            # the unit, so the container still goes. A changed mount unit takes effect
+            # at the app's next start, which is when this unit next starts.
+            restartIfChanged = false;
             after = [
               "network-online.target"
               "juicefs-format${v.suffix}.service"
               "${clusterLib.net.meshIf}-ready.service"
             ];
-            requires = [ "juicefs-format${v.suffix}.service" ];
-            wants = [ "network-online.target" ];
+            # Wanted, not required, for the same reason. A switch that changes the
+            # format unit (the same JuiceFS update, or a new S3 pair in its triggers)
+            # does stop and start it, on purpose: that is how a new pair reaches the
+            # volume's settings, where the running mount picks it up. A stop of a
+            # required unit is passed on to this one, and from it to the container. A
+            # format that failed must still keep the mount from starting, as Requires
+            # did: ExecStartPre looks, once the format's own start is over. And a format
+            # that runs again under this mount never restores or formats the volume (it
+            # refuses, and the app's next start does it: modules/storage-juicefs-format.nix).
+            wants = [
+              "network-online.target"
+              "juicefs-format${v.suffix}.service"
+            ];
             unitConfig = {
               RequiresMountsFor = [ jfs.cacheDir ];
               StopWhenUnneeded = true;
             };
             serviceConfig = {
               Type = "simple";
+              ExecStartPre = "${config.systemd.package}/bin/systemctl is-active --quiet juicefs-format${v.suffix}.service";
               ExecStart = "${mountScript v}";
               # Active once it is mounted, so what is ordered after it finds a mount.
               ExecStartPost = "${mountedScript v}";

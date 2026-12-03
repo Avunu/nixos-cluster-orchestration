@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import dataclasses
 import json
 import os
 import re
@@ -39,7 +40,7 @@ from avc import ui
 from avc.actions import Arg, action
 from avc.core import deploy_state, hostpin, proc, repo, secretstore, ship
 from avc.core.node import HOLD_DIR, Node, NothingAfter
-from avc.errors import AvcError
+from avc.errors import Aborted, AvcError
 
 if TYPE_CHECKING:
     from avc.context import Ctx
@@ -903,7 +904,242 @@ def reboot_verdict(text: str) -> tuple[list[str], list[str]]:
     return refusals, notes
 
 
-@action("boot", "reboot", "Reboot one node, after checking it should come back unattended", Arg("node", "Node", choices=_nodes))
+# ── drain ───────────────────────────────────────────────────────────────────
+
+# A reboot that does not drain first is a node's death to each stateful app on it: the
+# container stops at shutdown and its release snapshot stays on this node, the servers
+# place the app elsewhere, and that node waits out the fence and starts from the newest
+# replica, up to an interval older, while the newer copy is orphaned when this node
+# returns (README, "Where an app runs"). A drain is the move instead: Nomad stops each
+# app here while this node can still be asked, and the node taking it over pulls the
+# release snapshot. Nomad's own drain_on_shutdown would do it at every agent stop too,
+# and the agent restarts on many deploys (modules/cluster-common.nix), so avc does it,
+# for the reboots it makes.
+
+# Beyond the slowest task's kill timeout, twice: in the drain's deadline, for a group of
+# several, moved one at a time, to see its replacement healthy; and in the wait after
+# it, for the release that follows a container's stop.
+DRAIN_MARGIN = 60
+NODE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+LIVE = ("pending", "running")
+# The apps this node runs or has not released (modules/app-state.py). A node with no
+# stateful app has no cluster-state at all, and nothing to release.
+HELD = "command -v cluster-state >/dev/null || exit 0; cluster-state held"
+# avc's drain says it is avc's, and whether the node was eligible before it (Nomad keeps
+# both in the node's LastDrain), so a later run can tell a drain an earlier one left
+# behind from an operator's choice.
+DRAIN_MESSAGE = "avc boot reboot"
+WAS_ELIGIBLE = "avc_was_eligible"
+# The node events that change whether Nomad may place work there; only an operator sends
+# the ineligible one (`nomad node eligibility -disable`).
+MADE_INELIGIBLE = "Node marked as ineligible for scheduling"
+ELIGIBILITY_EVENTS = (
+    "Node marked as eligible for scheduling",
+    MADE_INELIGIBLE,
+    "Node drain strategy set",
+    "Node drain strategy updated",
+    "Node drain disabled",
+    "Node drain complete",
+)
+
+
+def undrain_by_hand(was_eligible: bool) -> str:
+    """What an operator types on the node when avc could not end the drain."""
+    return "NOMAD_TOKEN=$(cat /run/nomad-tokens/avc) nomad node drain -self -disable -yes" + ("" if was_eligible else " -keep-ineligible")
+
+
+def _nomad_json(n: Node, args: str) -> Any:
+    p = n.nomad(args)
+    if p.returncode != 0:
+        msg = (p.stderr or p.stdout or "").strip().splitlines()
+        raise AvcError(f"`nomad {args}` failed ({p.returncode}): {msg[-1] if msg else 'no output'}")
+    try:
+        return json.loads(p.stdout)
+    except ValueError as e:
+        raise AvcError(f"`nomad {args}` printed no JSON") from e
+
+
+def was_eligible(me: dict[str, Any]) -> bool:
+    """Whether the node took work before anyone drained it, so ending avc's drain may let
+    it take work again. Nomad makes a node ineligible for as long as it drains, and keeps
+    it so when the drain completes, so an ineligible node may be an operator's choice or a
+    drain an earlier run left behind (cancelled, or a node slow to come back). It is the
+    latter when the last drain is avc's and no operator has made the node ineligible since;
+    then that drain recorded the answer."""
+    if me.get("SchedulingEligibility") == "eligible":
+        return True
+    last = me.get("LastDrain") or {}
+    meta = last.get("Meta") or {}
+    if meta.get("message") != DRAIN_MESSAGE:
+        return False
+    # Nomad appends node events in order.
+    latest = next((e.get("Message") for e in reversed(me.get("Events") or []) if e.get("Message") in ELIGIBILITY_EVENTS), None)
+    return latest != MADE_INELIGIBLE and meta.get(WAS_ELIGIBLE) == "true"
+
+
+def _live_allocs(n: Node, node_id: str) -> list[dict[str, Any]]:
+    allocs = _nomad_json(n, f"operator api /v1/node/{node_id}/allocations")
+    return [a for a in allocs if a.get("ClientStatus") in LIVE]
+
+
+def kill_timeout(allocs: list[dict[str, Any]]) -> int:
+    """The longest kill timeout, in seconds, of a task in these allocations: how long
+    the slowest of them may take to stop. Nomad gives it in nanoseconds."""
+    longest = 0
+    for a in allocs:
+        for group in (a.get("Job") or {}).get("TaskGroups") or []:
+            if group.get("Name") == a.get("TaskGroup"):
+                for task in group.get("Tasks") or []:
+                    longest = max(longest, int(task.get("KillTimeout") or 0) // 1_000_000_000)
+    return longest
+
+
+@dataclasses.dataclass(frozen=True)
+class Drain:
+    node_id: str
+    deadline: int  # seconds, after which Nomad stops what is left without waiting its turn
+    wait: int  # seconds avc waits for nothing to be left
+    was_eligible: bool  # false: an operator had made it ineligible, and it stays so
+
+
+def left_on(n: Node, node_id: str) -> list[str]:
+    """What still keeps the node from rebooting: allocations not stopped, apps not
+    released. Anything that cannot be asked counts, since it may be either."""
+    left: list[str] = []
+    try:
+        left += [f"{a.get('JobID', '?')} ({a['ClientStatus']})" for a in _live_allocs(n, node_id)]
+    except AvcError as e:
+        left.append(f"Nomad can't say what runs there: {e}")
+    try:
+        p = n.run(HELD, check=False, timeout=60)
+    except AvcError as e:
+        left.append(f"cluster-state can't say what it holds: {e}")
+        return left
+    if p.returncode != 0:
+        msg = (p.stderr or "").strip().splitlines()
+        left.append(f"cluster-state can't say what it holds: {msg[-1] if msg else f'exit {p.returncode}'}")
+    else:
+        left += [f"{app}'s state, not released" for app in p.stdout.split()]
+    return left
+
+
+def _wait_drained(n: Node, d: Drain, every: float = 5) -> list[str]:
+    """What is left when the wait ends: nothing, once the drain is complete."""
+    end = time.monotonic() + d.wait
+    with ui.spin(f"draining {n.name}: each app stops here and starts on another node with its state"):
+        while True:
+            left = left_on(n, d.node_id)
+            if not left or time.monotonic() >= end:
+                return left
+            time.sleep(every)
+
+
+def undrain(n: Node, was_eligible: bool, tries: int = 1, every: float = 5) -> None:
+    """End the drain, and let Nomad place work here again, unless an operator had
+    stopped that before. Just after a boot, the agent or the token may not be up yet."""
+    args = "node drain -self -disable -yes" + ("" if was_eligible else " -keep-ineligible")
+    last = ""
+    for attempt in range(tries):
+        try:
+            p = n.nomad(args)
+        except AvcError as e:
+            last = str(e)
+        else:
+            if p.returncode == 0:
+                ui.ok(f"{n.name}'s drain is over" + ("" if was_eligible else ", and it stays ineligible, as it was"))
+                return
+            msg = (p.stderr or p.stdout or "").strip().splitlines()
+            last = msg[-1] if msg else f"exit {p.returncode}"
+        if attempt + 1 < tries:
+            time.sleep(every)
+    raise AvcError(f"{n.name} is still drained ({last}), so Nomad places nothing there. On it: `{undrain_by_hand(was_eligible)}`")
+
+
+def _stay_up(n: Node, d: Drain) -> None:
+    """The operator stopped avc while the node was drained and not yet rebooting: end the
+    drain rather than leave the node taking no work, or say how to."""
+    ui.warn(f"{n.name} is not rebooting; ending its drain")
+    try:
+        undrain(n, d.was_eligible)
+    except (AvcError, KeyboardInterrupt):
+        ui.err(f"{n.name} is still drained, so Nomad places nothing there. On it: `{undrain_by_hand(d.was_eligible)}`")
+
+
+def _go_on(n: Node, why: str, d: Drain | None) -> None:
+    """The operator's call, never --yes's: reboot without the move, or leave the node up.
+    Rebooting anyway is the failover the drain was for."""
+    ui.err(why)
+    go = ui.can_ask() and ui.choose(
+        f"Reboot {n.name} anyway?",
+        [
+            ("No: leave it up" + (", and end the drain" if d else ""), False),
+            ("Yes: whatever is still there stops with the node and fails over, as if it had died", True),
+        ],
+    )
+    if go:
+        return
+    if d:
+        try:
+            undrain(n, d.was_eligible)
+        except AvcError as e:
+            raise AvcError(f"not rebooting {n.name}. {e}") from e
+    raise AvcError(f"not rebooting {n.name}" + (": what has moved stays where it is" if d else ""))
+
+
+def drain(n: Node) -> Drain | None:
+    """Move every app off the node, each with its state, and wait until none is left.
+    None when nothing was drained: no other node could take the apps, or the operator
+    chose to reboot without it."""
+    try:
+        me = _nomad_json(n, "node status -self -json")
+        node_id = me.get("ID", "")
+        if not NODE_ID.match(node_id):
+            raise AvcError(f"its node ID is {node_id!r}")
+        nodes = _nomad_json(n, "node status -json")
+        allocs = _live_allocs(n, node_id)
+    except AvcError as e:
+        _go_on(n, f"Nomad on {n.name} can't be asked, so its apps can't be moved first: {e}", None)
+        return None
+    others = any(
+        o.get("ID") != node_id and o.get("Status") == "ready" and o.get("SchedulingEligibility") == "eligible" and not o.get("Drain")
+        for o in nodes
+    )
+    if not others:
+        # A single node, or every other one down or drained: a drain would only stop the
+        # apps, and then keep them from coming back with the node until it ends.
+        ui.info(
+            f"no other node is ready to take {n.name}'s apps, so it is not drained: each stops with the node, "
+            "its state released, and starts again when it is back"
+        )
+        return None
+    kill = kill_timeout(allocs)
+    d = Drain(node_id, kill + DRAIN_MARGIN, 2 * (kill + DRAIN_MARGIN), was_eligible(me))
+    meta = f"{WAS_ELIGIBLE}={'true' if d.was_eligible else 'false'}"
+    # From here the drain may be set, and Ctrl-C (or Esc at the prompt) at any point, the
+    # wait being up to twice the deadline, must not leave the node drained and unrebooted.
+    try:
+        try:
+            p = n.nomad(f"node drain -self -enable -detach -yes -deadline {d.deadline}s -m {shlex.quote(DRAIN_MESSAGE)} -meta {meta}")
+        except AvcError as e:
+            # No answer: the drain may have been set all the same, so leaving the node up ends it.
+            _go_on(n, f"no answer to the drain of {n.name}: {e}", d)
+            return d
+        if p.returncode == 0:
+            left = _wait_drained(n, d)
+            if left:
+                _go_on(n, f"{n.name} has not drained after {d.wait}s. Still there: " + "; ".join(left), d)
+            else:
+                ui.ok(f"{n.name} is drained: nothing runs there, and every app it ran has released its state")
+            return d
+    except (Aborted, KeyboardInterrupt):
+        _stay_up(n, d)
+        raise
+    msg = (p.stderr or p.stdout or "").strip().splitlines()
+    _go_on(n, f"Nomad refused to drain {n.name}: {msg[-1] if msg else f'exit {p.returncode}'}", None)
+    return None
+
+
+@action("boot", "reboot", "Reboot one node, after checking it should come back unattended; its apps move first", Arg("node", "Node", choices=_nodes))
 def reboot(ctx: Ctx, node: str) -> None:
     _boot_info(ctx, node)
     n = ctx.node(node)
@@ -916,12 +1152,31 @@ def reboot(ctx: Ctx, node: str) -> None:
         raise AvcError(f"not rebooting {node}")
     if not ui.confirm(f"Reboot {node} now?"):
         return
-    before = n.run(BOOT_ID, timeout=10).stdout.strip()
+    d = drain(n)
+    rebooting = False
     try:
-        n.run("systemctl reboot", check=False, timeout=30)
-    except AvcError:
-        pass  # the connection may go before the command returns
-    _wait_back(n, before)
+        before = n.run(BOOT_ID, timeout=10).stdout.strip()
+        rebooting = True
+        try:
+            n.run("systemctl reboot", check=False, timeout=30)
+        except AvcError:
+            pass  # the connection may go before the command returns
+        try:
+            _wait_back(n, before)
+        except AvcError as e:
+            if d:
+                raise AvcError(f"{e}. It is still drained: once it is up, on it, `{undrain_by_hand(d.was_eligible)}`") from e
+            raise
+        if d:
+            undrain(n, d.was_eligible, tries=60)
+    except (Aborted, KeyboardInterrupt):
+        # Stopped while it reboots, or before it was told to: either way not left drained
+        # without a word.
+        if d and rebooting:
+            ui.err(f"{n.name} is rebooting and still drained. Once it is up, on it: `{undrain_by_hand(d.was_eligible)}`")
+        elif d:
+            _stay_up(n, d)
+        raise
 
 
 def _probe_boot_id(n: Node) -> str | None:
