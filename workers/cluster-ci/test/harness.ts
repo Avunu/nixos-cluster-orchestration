@@ -26,6 +26,8 @@ export interface HarnessOptions {
   uncoveredRepos?: string[];
   extra?: unknown[] | null;
   lock?: FlakeLock;
+  // The site repository's other branches: name -> what is at its head.
+  branches?: Record<string, { lock?: FlakeLock | null; extra?: unknown[] | null }>;
 }
 
 export type Harness = ReturnType<typeof harness>;
@@ -53,6 +55,7 @@ export function harness({
   uncoveredRepos = [],
   extra = null,
   lock = LOCK,
+  branches = {},
 }: HarnessOptions = {}) {
   const calls: Call[] = [];
   // What the Durable Object's storage holds: nothing until the pipeline first puts it.
@@ -61,16 +64,27 @@ export function harness({
   let tunnels = 0;
   const clock = { t: 1000 };
   const fail = { site: false, mint: false };
-  const state = { lock, extra, installs, mints: 0 };
+  const state = { lock, extra, installs, mints: 0, branches };
+  // A branch's head, as /branches/<name> answers it.
+  const head = (name: string) => `sha-${name}`;
   const github: PipelineGitHub = {
     upsertComment: async (repo, pr, id, body) => (calls.push(["comment", repo, pr, id ?? null, body]), id ?? ++comments),
     setStatus: async (repo, sha, s) => void calls.push(["status", repo, sha, s.state, s.context]),
-    api: async (repo, method, path) => (calls.push(["api", repo, method, path]), { default_branch: "main" }),
+    api: async (repo, method, path) => {
+      calls.push(["api", repo, method, path]);
+      if (!path.startsWith("/branches/")) return { default_branch: "main" };
+      const name = decodeURIComponent(path.slice("/branches/".length));
+      if (fail.site) throw Object.assign(new Error("GitHub GET: HTTP 503"), { status: 503 });
+      if (repo !== SITE || !(name in state.branches)) throw Object.assign(new Error(`GitHub GET ${path}: HTTP 404`), { status: 404 });
+      return { name, commit: { sha: head(name) } };
+    },
     readFile: async (repo, path, ref) => {
       calls.push(["read", repo, path, ref]);
       if (fail.site) throw new Error("GitHub GET: HTTP 503");
-      if (path === "flake.lock") return JSON.stringify(state.lock);
-      if (path === "github-repos.json" && state.extra !== null) return JSON.stringify(state.extra);
+      const at = Object.entries(state.branches).find(([name]) => head(name) === ref)?.[1];
+      const [l, x] = at ? [at.lock === undefined ? state.lock : at.lock, at.extra === undefined ? state.extra : at.extra] : [state.lock, state.extra];
+      if (path === "flake.lock" && l !== null) return JSON.stringify(l);
+      if (path === "github-repos.json" && x !== null) return JSON.stringify(x);
       throw Object.assign(new Error(`GitHub GET ${path}: HTTP 404`), { status: 404 });
     },
     installations: async () => {

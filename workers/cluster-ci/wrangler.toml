@@ -41,3 +41,6 @@ FLAKE_UPDATE_WORKFLOW = "flake-update.yml"
 #                           preview zone, and nothing else
 #   AGENT_TOKENS            `avc ci tokens`: {"<token>": "<node>"}, one per node from
 #                           its `ci/token`
+#   READER_TOKENS           `avc ci reader worker`: {"<token>": "site-ci"}, the site's CI
+#                           runners, which may ask for read tokens and nothing else.
+#                           Optional

@@ -17,6 +17,8 @@ export interface Env {
   CF_API_TOKEN: string;
   // JSON: {"<token>": "<node>"}.
   AGENT_TOKENS: string;
+  // JSON: {"<token>": "<name>"}: who may only ask for read tokens (src/http.ts).
+  READER_TOKENS?: string;
   PIPELINE: DurableObjectNamespace<PipelineObject>;
 }
 

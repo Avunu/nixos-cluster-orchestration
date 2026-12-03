@@ -71,6 +71,9 @@
   # inputs with short-lived tokens the Worker hands them. Without it a node reads
   # public repositories only.
   # ci.url = "https://cluster-ci.example.workers.dev";
+  # The merge gate's runners read the private inputs through the same Worker, with a
+  # token of their own (`avc ci reader`; the README's "GitHub access").
+  # ci.reader = true;
 
   # S3-compatible storage for JuiceFS. Credentials: the `ovh-s3` secret. Loki keeps its logs
   # on each node's own encrypted disk, not here.

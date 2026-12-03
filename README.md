@@ -990,6 +990,7 @@ Generators run offline, so anything a third party issues is a `prompt`, filled o
 | `wg-ctrl/{private,public}` | Each machine's mesh key (per machine); every peer reads the public half | Generated |
 | `audit/token` | Each machine's token for the audit trail (per machine), listed in the Worker's `AUDIT_TOKENS` | Generated |
 | `ci/token` | Each machine's token for the cluster-ci Worker (per machine), listed in the Worker's `AGENT_TOKENS`: what the pipeline's agent and the node's GitHub token refresh sign in with. Only with `ci.url` | Generated |
+| `ci-reader/token` | The site's CI runners' token for the cluster-ci Worker, listed in its `READER_TOKENS` and set as the site repository's `CLUSTER_CI_TOKEN` (`avc ci reader`): read tokens for the site's repositories, and nothing else; never deployed to a node. Only with `ci.url` and `ci.reader = true` | Generated |
 | `canary/value` | The string the [canary scan](#canary-scan) plants and looks for | Generated |
 | `github-app/{app-id,private-key,webhook-secret}` | The site's GitHub App, for the cluster-ci Worker and for `avc ci installations`; never deployed to a node. `avc ci app <value>` prints one for `wrangler secret put`. Only with `ci.url` | Prompt for the id and the private key, from the App's settings; the webhook secret is generated |
 | `restic/password` | Every app's backup repositories, nightly and state. Never regenerate it: a new one opens none of them, and `avc` refuses to rotate it | Generated |
@@ -1071,6 +1072,7 @@ Rotation notes:
 - **`wg-ctrl`:** both ends of a link must switch: a node with a new key is cut off from each peer until that peer lists the new public key, and back within seconds after. Manual in the policy. A node with no mesh key still boots and stays reachable, and its mesh services retry; like any node short of a secret it starts no Nomad on that boot ([Secrets](#secrets)).
 - **`audit`:** a new token must reach the Worker (`avc audit tokens | wrangler secret put AUDIT_TOKENS`), or that node's events are refused (`AuditEventRejected`).
 - **`ci`:** a new token must reach the Worker (`avc ci tokens | wrangler secret put AGENT_TOKENS`), or that node's agent is refused: it then deploys on the timer alone, and its previews stand still.
+- **`ci-reader`:** a new token must reach both the Worker and the site's repository (the two `avc ci reader` lines), or the CI runners read public repositories only, and a gate that needs a private input fails at its fetch.
 - **`canary`:** harmless to regenerate; the next scan plants the new value.
 
 ### Deploying
@@ -1164,10 +1166,16 @@ Setting it up, once per site:
    avc ci app private-key    | wrangler secret put GITHUB_APP_PRIVATE_KEY   # one YubiKey touch
    avc ci app webhook-secret | wrangler secret put GITHUB_WEBHOOK_SECRET    # one touch
    avc ci tokens             | wrangler secret put AGENT_TOKENS             # one touch per node
+   avc ci reader worker      | wrangler secret put READER_TOKENS            # one touch; with ci.reader
    wrangler secret put CF_API_TOKEN          # Cloudflare Tunnel: Edit, and DNS: Edit on the preview zone
    ```
    A secret put after the first deploy needs `wrangler deploy` again: the Worker's one Durable Object reads its secrets when it starts, and the nodes' agents keep it from ever idling out, so until a deploy restarts it, it goes on using the old value.
    In the App's settings, point its webhook at the Worker's `/webhook/github` and paste the webhook secret (`avc ci app webhook-secret`).
+   The site's CI runners read its private repositories the same way (below): set `ci.reader = true` beside `ci.url`, run `avc secrets provision`, and give the site's GitHub repository the reader token and the Worker's address.
+   ```sh
+   avc ci reader secret | gh secret set CLUSTER_CI_TOKEN --repo OWNER/site   # one touch
+   gh variable set CLUSTER_CI_URL --repo OWNER/site --body <ci.url>
+   ```
 4. Install the App on the site's repository and on each private repository the site uses, then `avc ci installations`: it lists who has installed the App and, for every repository the site uses, whether an installation covers it (one touch: it signs in as the App with the private key, on your machine, and only reads).
 5. Add `preview` to an app and ship it. The slots exist once the nodes have deployed.
 
@@ -1185,6 +1193,8 @@ No node holds a GitHub credential that lasts, and no personal access token exist
 
 On the node, `cluster-github-token.service` (`modules/github-access.nix`) writes two files under `/run/cluster-github`, root's alone, each replaced whole: a `nix.conf` fragment with `access-tokens` per repository, which Nix's `github:` fetcher reads, and the tokens for git's credential helper, which answers `git+https://` inputs and `builtins.fetchGit` with the token of the repository git names, or with nothing. A refresh that fails keeps every token that is still good.
 
+**The site's CI runners ask the same way.** A runner is no node: it asks with a reader's bearer token (the Worker's `READER_TOKENS`, `avc ci reader`; the site repository's `CLUSTER_CI_TOKEN`), which is answered at `/agent/token` and nowhere else, so it reports nothing and is given no preview. Each job of the template's merge gate and flake update that evaluates the flake runs `.github/cluster-github-access.sh` first, which writes the same `access-tokens` and credential helper for the rest of the job. The gate names the branch it runs for, and is handed `main`'s set together with what that branch's `flake.lock` and `github-repos.json` add, so that a pull request adding a private input is built before it merges. The branch is one of the site repository's own, looked up by name (`/branches/<name>`), never a commit, which GitHub also serves from a fork; writing one already takes write access to the site's repository. And a branch reaches no new owner: a repository of an owner `main` does not already read is refused, and becomes readable once a merge puts it on `main`. A pull request from a fork is given no secret by GitHub, and reads public repositories only. No personal access token is needed, nor the App's key in a repository secret.
+
 **The Worker is therefore required** for the pull loop of a site with private repositories. `GitHubTokenStale` fires after 25 minutes without an answer, while the tokens a node holds are still good. A site with only public repositories and no `ci.url` runs with no tokens at all. A site with private repositories and no `ci.url` evaluates (whether a repository is private cannot be known at evaluation) and fails at the fetch, in `cluster-upgrade`'s log, with GitHub's "not found".
 
 **The App is public, and that gives nobody anything.** Anyone can install it on their own repositories; what that does is nothing. The Worker's site is its own configuration, not what installs the App and not what a node reports; a webhook about a repository outside the site's set makes no preview, starts no workflow and moves no deploy; and no token is ever made for a repository outside the set, since GitHub is asked for each by name.
@@ -1192,6 +1202,7 @@ On the node, `cluster-github-token.service` (`modules/github-access.nix`) writes
 | Who is compromised | What they reach at GitHub |
 | --- | --- |
 | A node | Read access to the repositories the site uses, for at most an hour after its `ci/token` is taken out of `AGENT_TOKENS`. That is what the node could already read: the site's repository holds every secret as ciphertext, and the node's own as files it can decrypt. No write, no other repository of the same owner, and nothing that renews without the Worker. |
+| The site's CI reader token (`CLUSTER_CI_TOKEN`: a workflow of the site's repository, or anyone who can read its secrets) | Read access to the repositories the site uses, and to those of the same owners that a branch of the site's repository names, which takes write access to that repository to make. For at most an hour after the token is taken out of `READER_TOKENS` (`avc secrets rotate ci-reader`, then both `avc ci reader` lines again). Nothing else at the Worker: no report, no preview, no deploy. |
 | The Worker (its secrets, or the Cloudflare account) | The App itself: on every repository of every installation, read contents, write pull requests and commit statuses, start workflows (`actions: write`). Not push: the App holds no `contents: write`, so nothing merges that the merge gate did not pass, though a workflow it starts runs with that repository's own secrets. Also the preview tunnels, and each node's `ci/token`. Replace the App's private key at GitHub, then `avc secrets rotate github-app` and the `wrangler secret put` lines again. |
 | An operator's YubiKey | Everything in the repository, the App's key included. See [A node left your control](#a-node-left-your-control) for the rest. |
 

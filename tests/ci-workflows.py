@@ -266,6 +266,36 @@ check(
     "merge-gate.yml runs on pull requests, pushes and the merge queue",
     {"pull_request", "push", "merge_group"} <= set(gate[True]),
 )
+# The runner's read access: every job that evaluates the flake asks the Worker first,
+# right after its checkout; the gate for the run's branch, the updates for main's. No
+# personal token is a secret any more.
+def access_step(job):
+    steps = job.get("steps", [])
+    i = next((n for n, st in enumerate(steps) if "cluster-github-access.sh" in st.get("run", "")), None)
+    return (i, steps[i] if i is not None else {})
+
+
+ACCESS_ENV = {"CLUSTER_CI_URL": "${{ vars.CLUSTER_CI_URL }}", "CLUSTER_CI_TOKEN": "${{ secrets.CLUSTER_CI_TOKEN }}"}
+bad = []
+for name, job in gjobs.items():
+    if name == "merge-gate":
+        continue
+    i, st = access_step(job)
+    if not (i == 1 and job["steps"][0].get("uses", "").startswith("actions/checkout@")
+            and st.get("env") == {**ACCESS_ENV, "BRANCH": "${{ github.head_ref || github.ref_name }}"}
+            and st["run"].endswith('bash .github/cluster-github-access.sh "$BRANCH"')):
+        bad.append(name)
+for name in ("update", "split", "refresh"):
+    i, st = access_step(update["jobs"][name])
+    if not (i == 1 and st.get("env") == ACCESS_ENV and st["run"].endswith("bash .github/cluster-github-access.sh")):
+        bad.append(f"flake-update {name}")
+check(
+    "every template job that evaluates the flake asks the cluster-ci Worker for read access first, and none reads NIX_ACCESS_TOKENS",
+    not bad
+    and "NIX_ACCESS_TOKENS" not in (tpl_dir / "merge-gate.yml").read_text() + (tpl_dir / "flake-update.yml").read_text()
+    and access_step(update["jobs"]["merge"])[0] is None,
+    bad,
+)
 utext = runs(update["jobs"]["update"])
 stext = runs(update["jobs"]["split"])
 script = (tpl_dir.parent / "flake-update.sh").read_text()

@@ -30,12 +30,13 @@ concurrency:
   group: merge-gate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  # The runner's own read access to this site's private flake inputs, as a nix.conf line:
-  # "access-tokens = github.com=<token>". The runner is not a node: the nodes get theirs
-  # from the cluster-ci Worker. Optional; leave the secret unset if every input is public
-  # or in this repository.
-  NIX_CONFIG: ${{ secrets.NIX_ACCESS_TOKENS }}
+# Each job that evaluates the flake first asks the cluster-ci Worker for read access to
+# the site's private repositories, as the nodes do (.github/cluster-github-access.sh):
+# those `main` uses, and what this run's branch adds of an owner `main` already reads,
+# so that a pull request adding a private input builds before it merges. It needs the
+# repository variable CLUSTER_CI_URL (topology.ci.url) and the secret CLUSTER_CI_TOKEN
+# (`avc ci reader`); unset, the jobs read public repositories only. A pull request from
+# a fork is given no secret, so it reads public repositories only too.
 
 jobs:
   # The library's boot tests, as this lock resolves the library and its inputs
@@ -46,6 +47,12 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - name: Build checks.x86_64-linux.boot-install
         run: |
           nix config show system-features | grep -qw nixos-test
@@ -57,6 +64,12 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - name: Build checks.x86_64-linux.boot-fallback
         run: |
           nix config show system-features | grep -qw nixos-test
@@ -69,6 +82,12 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - name: Build checks.x86_64-linux.wordpress-site-smoke
         run: |
           nix config show system-features | grep -qw nixos-test
@@ -81,6 +100,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - name: Build checks.x86_64-linux.project-inputs-follow
         run: |
           drv=$(nix --option eval-cores 1 eval --raw .#checks.x86_64-linux.project-inputs-follow.drvPath)
@@ -93,6 +118,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - name: Build checks.x86_64-linux.nixpkgs-follows-library
         run: |
           drv=$(nix --option eval-cores 1 eval --raw .#checks.x86_64-linux.nixpkgs-follows-library.drvPath)
@@ -106,6 +137,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - name: Build checks.x86_64-linux.github-repos
         run: |
           drv=$(nix --option eval-cores 1 eval --raw .#checks.x86_64-linux.github-repos.drvPath)
@@ -118,6 +155,12 @@ jobs:
       names: ${{ steps.list.outputs.names }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - id: list
         run: |
           names=$(nix --option eval-cores 1 eval --json .#nixosConfigurations --apply builtins.attrNames)
@@ -137,6 +180,12 @@ jobs:
         node: ${{ fromJSON(needs.nodes.outputs.names) }}
     steps:
       - uses: actions/checkout@v4
+      - name: Read access to the site's private repositories
+        env:
+          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
+          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh "$BRANCH"
       - name: Build the node's system
         env:
           NODE: ${{ matrix.node }}
