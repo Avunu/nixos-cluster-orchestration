@@ -978,7 +978,9 @@ def was_eligible(me: dict[str, Any]) -> bool:
 
 
 def _live_allocs(n: Node, node_id: str) -> list[dict[str, Any]]:
-    allocs = _nomad_json(n, f"operator api /v1/node/{node_id}/allocations")
+    # -X GET: with no -X, `nomad operator api` sends a POST whenever its stdin is not a
+    # terminal, which over SSH it never is, and Nomad answers "Invalid method", not JSON.
+    allocs = _nomad_json(n, f"operator api -X GET /v1/node/{node_id}/allocations")
     return [a for a in allocs if a.get("ClientStatus") in LIVE]
 
 
