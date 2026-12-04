@@ -763,7 +763,7 @@ class DrainNode:
             return cp(0, json.dumps({"ID": NODE_ID, "Name": "node1", "SchedulingEligibility": self.eligible, **self.me}))
         if args == "node status -json":
             return cp(0, json.dumps([{"ID": NODE_ID, "Name": "node1", "Status": "ready", "SchedulingEligibility": self.eligible, "Drain": False}, *self.others]))
-        if args == f"operator api /v1/node/{NODE_ID}/allocations":
+        if args == f"operator api -X GET /v1/node/{NODE_ID}/allocations":
             return cp(0, json.dumps(self._next(self.allocs)))
         if args.startswith("node drain -self -enable"):
             if self.drain_rc == "timeout":
