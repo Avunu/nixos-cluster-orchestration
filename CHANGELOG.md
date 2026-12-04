@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.0.0...v1.1.0) (2026-12-04)
+
+
+### Features
+
+* **ci:** the site's CI runners read its private repositories through the cluster-ci Worker ([#42](https://github.com/Avunu/nixos-cluster-orchestration/issues/42)) ([006d6eb](https://github.com/Avunu/nixos-cluster-orchestration/commit/006d6eb26d152b29b5576b42a5428d78610df1c6))
+* **flake-update:** merge an update at the commit merge-gate passed, with no branch protection ([#40](https://github.com/Avunu/nixos-cluster-orchestration/issues/40)) ([40617cb](https://github.com/Avunu/nixos-cluster-orchestration/commit/40617cb16303fdf6da136e2619452053f0a19e5d))
+
+
+### Bug Fixes
+
+* **deploy:** the canary publisher waits out a stalled shared filesystem ([#38](https://github.com/Avunu/nixos-cluster-orchestration/issues/38)) ([a8bf142](https://github.com/Avunu/nixos-cluster-orchestration/commit/a8bf14273c3de251f8439215badcbff0516d2fec))
+* **frappe:** generate an encryption key Fernet accepts, and never rotate it ([#41](https://github.com/Avunu/nixos-cluster-orchestration/issues/41)) ([47ff691](https://github.com/Avunu/nixos-cluster-orchestration/commit/47ff691d83dc7cac6f8bb217af424b9358c57a39))
+
 ## 1.0.0 (2026-12-03)
 
 
