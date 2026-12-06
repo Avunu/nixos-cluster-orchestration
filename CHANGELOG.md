@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.1.0...v1.1.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **avc:** ask Nomad for a node's allocations with GET, so a reboot can drain ([#44](https://github.com/Avunu/nixos-cluster-orchestration/issues/44)) ([3d9227a](https://github.com/Avunu/nixos-cluster-orchestration/commit/3d9227a42c6de7bcf6194723125b0830dce33374))
+
 ## [1.1.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.0.0...v1.1.0) (2026-12-04)
 
 
