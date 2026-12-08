@@ -537,9 +537,16 @@ let
   # reboot (modules/app-runner.sh: inactive with a start job queued is still alive), so
   # Nomad sees no exit and counts no restart; a start that fails ends the runner, and
   # Nomad's restart policy decides as for any failure. An app with local state releases
-  # and acquires it again on the same node, as a job restart does. Only a container that
-  # is active with no job queued: one starting or stopping records afresh or is going.
-  # Not a container whose secret is missing here, which would not start. A preview slot
+  # and acquires it again on the same node, as a job restart does. Not a container whose
+  # secret is missing here, which would not start.
+  #
+  # A container still starting, stopping or reloading is looked at again once it is not,
+  # and the follower runs until then. It may have mounted the old value and still be
+  # booting when its node switches: Nomad replaces an allocation when the first server
+  # registers a changed job, on nodes that have not switched yet, and a cold start can
+  # take minutes. Passed over, it would keep the old value until some later deploy. One
+  # still queued behind its state's acquire has recorded nothing yet, and will mount and
+  # record the new value; looked at once it runs, it matches. One that stops is gone. A preview slot
   # mounts its app's secrets, and is restarted the same way. An app that is stopped
   # restarts nothing: its next start mounts what the node has then.
   #
@@ -566,12 +573,24 @@ let
         grep -qE "FLOCK +ADVISORY +WRITE +[0-9]+ +[0-9a-f]+:[0-9a-f]+:$ino " /proc/locks
       }
 
+      # follow [APP...]: every app, or only those named. Sets `unsettled` to the apps
+      # whose containers were starting, stopping or reloading, to look at again.
+      unsettled=()
       follow() {
-        local app digest unit cur
+        local app digest unit state cur
+        local -A only=()
+        for app in "$@"; do only[$app]=1; done
+        unsettled=()
         while read -r app digest; do
+          [ $# -eq 0 ] || [ -n "''${only[$app]:-}" ] || continue
           unit="container@$app.service"
-          [ "$(systemctl show -p ActiveState --value "$unit")" = active ] || continue
-          [ -z "$(systemctl show -p Job --value "$unit")" ] || continue
+          state=$(systemctl show -p ActiveState --value "$unit")
+          if [ -n "$(systemctl show -p Job --value "$unit")" ] \
+            || [ "$state" = activating ] || [ "$state" = deactivating ] || [ "$state" = reloading ]; then
+            unsettled+=("$app")
+            continue
+          fi
+          [ "$state" = active ] || continue
           if ! cur=$("$digest"); then
             echo "$app: a secret it mounts is not on this node; leaving its container as it is"
             continue
@@ -591,14 +610,30 @@ let
         }
       }
 
-      # Again if another switch began meanwhile: its secrets are the ones to follow.
+      # Every app on the first pass and after any switch, whose secrets are then the ones
+      # to follow; in between, only the containers that were not settled.
+      seen=""
+      check=()
+      said=""
       while :; do
         while switching; do sleep 2; done
         generation=$(readlink /run/current-system)
-        follow
-        if [ "$(readlink /run/current-system)" = "$generation" ] && ! switching; then
-          break
+        if [ "$generation" != "$seen" ] || [ ''${#check[@]} -eq 0 ]; then
+          follow
+        else
+          follow "''${check[@]}"
         fi
+        seen=$generation
+        if [ "$(readlink /run/current-system)" = "$generation" ] && ! switching; then
+          [ ''${#unsettled[@]} -eq 0 ] && break
+          # Once for each change in what it waits for, not every five seconds of an
+          # acquire that can take hours.
+          waiting="''${unsettled[*]}"
+          [ "$waiting" = "$said" ] || echo "waiting for the containers of $waiting to settle"
+          said=$waiting
+        fi
+        check=("''${unsettled[@]}")
+        sleep 5
       done
     '';
   };

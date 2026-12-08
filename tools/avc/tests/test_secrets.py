@@ -322,3 +322,16 @@ def test_a_rotation_asks_nomad_for_no_restart(fleet, generated, monkeypatch):
         actions.find("secrets", "rotate").run(fleet, {"generator": "wp-blog"})
     assert generated == [([("node1", "wp-blog")], True)]
     assert shipped and all(not k.get("post") for k in shipped)
+
+
+def test_an_r2_rotation_asks_nomad_for_no_restart(fleet, monkeypatch):
+    # The R2 key is a secret the site's app mounts (wp-<slug>-api), so the deploy restarts
+    # the app as for any other rotation, and a restart asked of Nomad as well would be a
+    # second one.
+    from avc.flows import sites
+
+    monkeypatch.setattr(sites, "_provision", lambda *a, **k: None)
+    shipped = []
+    monkeypatch.setattr(sites.ship, "ship", lambda *a, **k: shipped.append(k) or True)
+    sites.r2_rotate(fleet, "blog")
+    assert shipped and all(not k.get("post") for k in shipped)

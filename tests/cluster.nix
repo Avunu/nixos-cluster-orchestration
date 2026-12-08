@@ -41,8 +41,9 @@
 #     the 0750 directories a task can't read (`vector-still-ships`)
 #   - a secret given a new value on one node restarts the container that mounts it
 #     there, once the switch's lock is released, in place behind its runner, and no
-#     other container on any node; a secret the node lacks restarts nothing
-#     (`secrets-follow`, modules/app-container.nix)
+#     other container on any node; a container still starting is looked at once it has
+#     started; a secret the node lacks restarts nothing (`secrets-follow`,
+#     modules/app-container.nix)
 #
 # The fixture app catalogue is replaced by two probe apps (see probeApps): the
 # probes actually run, and the catalogue's containers are built — and that config
@@ -732,6 +733,51 @@ pkgs.testers.runNixOSTest {
                     f"guest {fresh!r}; probe {others} (was {before}); pinned {pinned_after} (was {pinned_before});"
                     f" allocations {allocs_after} (were {allocs_before})")
             node1.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its secrets changed since its container started; restarting it'")
+
+            # The restart recorded what it mounted afresh: the next switch restarts nothing.
+            restarted = inv(node1, "probe")
+            node1.succeed(f"systemctl start --wait {FOLLOW}")
+            settled = inv(node1, "probe") == restarted
+            print(f"secrets-follow: once restarted, the next switch leaves node1's probe alone: {settled}")
+            control("secrets-follow-restart-records-afresh", settled,
+                    f"probe {inv(node1, 'probe')} (was {restarted}): the restart did not write its record again")
+
+            # A container still starting when its node switches may have mounted the old
+            # value: Nomad replaces an allocation as soon as one server registers a changed
+            # job, on nodes that have not switched yet. The follower looks at it again once
+            # it has started. Here node2's probe is held between its record and its start,
+            # and its secret changes meanwhile.
+            node2.succeed("systemd-run --no-block --unit=ci-hold -p Type=oneshot -p Before=container@probe.service"
+                          " ${pkgs.coreutils}/bin/sleep 600")
+            node2.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value ci-hold.service)\" = activating")
+            node2.succeed("systemctl restart --no-block container@probe.service")
+            node2.wait_until_succeeds(
+                "test \"$(systemctl show -p ActiveState --value container@probe.service)\" = inactive"
+                " && test -n \"$(systemctl show -p Job --value container@probe.service)\""
+                " && test \"$(systemctl show -p ActiveState --value cluster-app-secrets@probe.service)\" = active",
+                timeout=120,
+            )
+            node2.succeed(f"printf ci-fixture-rotated-2 > {SECRET}.new && chmod 0400 {SECRET}.new && mv -f {SECRET}.new {SECRET}")
+            node2.succeed(f"systemctl start {FOLLOW}")
+            time.sleep(10)
+            held_waits = node2.succeed(f"systemctl is-active {FOLLOW} || true").strip() == "active"
+            node2.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'waiting for the containers of probe to settle'")
+            node2.succeed("systemctl stop ci-hold.service; systemctl reset-failed ci-hold.service 2>/dev/null || true")
+            node2.wait_until_succeeds(f"! systemctl is-active --quiet {FOLLOW}", timeout=300)
+            node2.wait_until_succeeds("systemctl is-active --quiet container@probe.service", timeout=300)
+            node2.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its secrets changed since its container started; restarting it'")
+            node2.wait_until_succeeds(
+                "systemctl is-active --quiet container@probe.service"
+                " && test -z \"$(systemctl show -p Job --value container@probe.service)\"",
+                timeout=300,
+            )
+            late = guest_secret(node2)
+            allocs_late = probe_allocs()
+            print(f"secrets-follow: node2's follower waited for its starting probe ({held_waits}), which now reads {late!r};"
+                  f" allocations {allocs_late} (were {allocs_before})")
+            control("secrets-follow-waits-for-a-starting-container",
+                    held_waits and late == "ci-fixture-rotated-2" and allocs_late == allocs_before,
+                    f"follower waited {held_waits}; guest {late!r}; allocations {allocs_late} (were {allocs_before})")
 
             # A secret the node does not have: the container is left as it is, since it
             # could not start again without the file.
