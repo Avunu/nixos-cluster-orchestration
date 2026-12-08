@@ -67,7 +67,7 @@ The first deploy of a library version with boot security waits on every such nod
 
 ## Adding an app
 
-Write `apps/<name>.nix`, `git add` it, and run `avc secrets provision`: it generates the app's secrets, rekeys them for the nodes and ships the lot. To give it ingress, create its Cloudflare tunnel and set `tunnel.id`. The library's README has the full steps and the list of kinds.
+Write `apps/<name>.nix`, `git add` it, and run `avc secrets provision`: it generates the app's secrets, rekeys them for the nodes and ships the lot. An app with files on JuiceFS also needs its bucket's S3 pair: with `topology.cloud`, `avc cloud apply` makes the bucket and writes the pair to the same branch. The merge gate refuses the app until every secret it reads is here, and names each one and the command that makes it. To give it ingress, create its Cloudflare tunnel and set `tunnel.id`. The library's README has the full steps and the list of kinds.
 
 ## GitHub access, deploying on merge, and previews
 
