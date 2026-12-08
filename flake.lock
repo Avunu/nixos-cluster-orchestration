@@ -255,11 +255,11 @@
         "rust-overlay": "rust-overlay_4"
       },
       "locked": {
-        "lastModified": 1794919186,
-        "narHash": "sha256-28wJt3wsO/UqPMKI3plQtQF4TkBFTbRgxF2Vkj22a6M=",
+        "lastModified": 1795506422,
+        "narHash": "sha256-JiMk4WHj8ClBfM17iO5fYmnVvYNheJi4S+qNX+1s2Is=",
         "owner": "cachix",
         "repo": "devenv",
-        "rev": "8efcb88c3fc5d110b0f1c499e01156cab23011d1",
+        "rev": "ea27e8d2bb7eca726558557e7590cc958c421d9b",
         "type": "github"
       },
       "original": {
@@ -296,11 +296,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795168368,
-        "narHash": "sha256-D35n2Q2v1KrlF9LS/pFl8Z3EBMJW6qvPw5q4HMbXXLg=",
+        "lastModified": 1796026689,
+        "narHash": "sha256-D95UsazXHYGv3cCKoiKAdkWttY+IewbtrCy1IB/b7rQ=",
         "owner": "nix-community",
         "repo": "disko",
-        "rev": "44761d4f745b95e037458a0e57133c5700c8e320",
+        "rev": "b4b178f363e2e301a6137d734414b1c0182690aa",
         "type": "github"
       },
       "original": {
@@ -1308,11 +1308,11 @@
         "treefmt-nix": "treefmt-nix_4"
       },
       "locked": {
-        "lastModified": 1793171667,
-        "narHash": "sha256-8h9MU32SjnFWIWRdtP9vYVNV5QrVbai8Oo1LW1rAmwc=",
+        "lastModified": 1795590784,
+        "narHash": "sha256-9ybOgyGkDDk0s5MQwzcnzM88n3qmxKehmVivl/PhuO8=",
         "owner": "nix-community",
         "repo": "nixos-anywhere",
-        "rev": "58132e1d1f813b845382a2aeca4203b18d2ac807",
+        "rev": "2293f6d0dd315cf7b781314d51ef63c97aade80f",
         "type": "github"
       },
       "original": {
@@ -1359,11 +1359,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795318028,
-        "narHash": "sha256-Iw4+rCSjEEwdkXm7gyj92zR4fw3b1jp/BWbok5BjLac=",
+        "lastModified": 1796098840,
+        "narHash": "sha256-+Depq8JAwWVFxau9gebnW2Xk6CMCfNHzk9cTsDt3bC8=",
         "owner": "Avunu",
         "repo": "nixos-install-helper",
-        "rev": "32999daf60d037120f671154f293812fdf8cf3a1",
+        "rev": "45c4593b82771ab2c4415ab9574a4f12a1b7f624",
         "type": "github"
       },
       "original": {
@@ -1504,11 +1504,11 @@
     },
     "nixpkgs_2": {
       "locked": {
-        "lastModified": 1795234589,
-        "narHash": "sha256-f/VVvxf5RsQgWVhUtefoca5ktVg0DA2bnkMOcmSnozo=",
+        "lastModified": 1795911899,
+        "narHash": "sha256-OKvZpNQnLc24N/vuklyiHDYmFT4ZQRb5b3Rovh1/Hkg=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "2786a2a72088ecf32aea5b3ec52099e6a7cff78f",
+        "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
         "type": "github"
       },
       "original": {
@@ -1933,11 +1933,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795312040,
-        "narHash": "sha256-zj68w+JnN5uX6f53DrnS2ZT95TQf4cdYGRiNqmwnsOE=",
+        "lastModified": 1795484240,
+        "narHash": "sha256-sb9f+wPv6tcwDBDQ397J5ss1Uph2nLcsKStTsRX18/k=",
         "owner": "Avunu",
         "repo": "python-devops-nix",
-        "rev": "7391ef964c14e16e6dc29d77bb905274bb4e5774",
+        "rev": "47df1f5d4536ac8c02dadaebe1880977384a3cee",
         "type": "github"
       },
       "original": {
@@ -2280,11 +2280,11 @@
         "python-devops-nix": "python-devops-nix_3"
       },
       "locked": {
-        "lastModified": 1795571899,
-        "narHash": "sha256-kmreSlwJmRRifPuEjSSh8rtCUNmHKjClG6BspeUWPCU=",
+        "lastModified": 1796116341,
+        "narHash": "sha256-fsW3t1dUDbT5bzHIgrFEOYHVXiJJfZ2x8VQYs9bzk+o=",
         "owner": "Avunu",
         "repo": "wordpress-nix",
-        "rev": "a7e97e57fe6c1b4693bcecc4ec68deef36911b36",
+        "rev": "1ca0d5527db1badbf7833ad6c7a4ad09ec55422b",
         "type": "github"
       },
       "original": {
