@@ -168,7 +168,8 @@ jobs:
           echo "names=$names" >> "$GITHUB_OUTPUT"
 
   # Every node's closure, built: the build gates (the initrd's contents, the log label
-  # contract) fail here instead of on the node, where they only stop the deploy.
+  # contract, a secret the node reads that is not in the repository or not rekeyed for
+  # it) fail here instead of on the node, where they only stop the deploy.
   toplevel:
     needs: nodes
     name: toplevel (${{ matrix.node }})
