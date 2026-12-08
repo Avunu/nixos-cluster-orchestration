@@ -75,6 +75,11 @@ let
   # and one that did not has already failed the watch (SecretsMissing) on that node,
   # before any reboot. Nor could the canary's reboot vouch for another node's list: each
   # node's secrets are rekeyed to its own TPM.
+  #
+  # The units it holds stay in its unit file (Before=), and so in the stack: which units
+  # wait for the gate at boot is its logic. They change with the roles a node has, and
+  # once with a site's first app, which brings nomad-bootstrap (modules/nomad-register.nix);
+  # a later app adds none.
   bootUnits = [
     "cluster-boot-report"
     "cluster-secrets"

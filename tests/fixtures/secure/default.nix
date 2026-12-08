@@ -7,8 +7,9 @@
 # modules/boot-security.nix, and the private halves and passwords were discarded, so
 # no key, disk or login anywhere corresponds to them.
 #
-# boot-stack-probe/secret.age is a placeholder of a secret no generator declares: a
-# subtest of tests/security-policy.nix declares it, to give the node one more secret.
+# boot-stack-probe/secret.age is a placeholder of a secret no generator declares:
+# the boot-stack subtests of tests/security-policy.nix declare it, to give the node one
+# more secret.
 #
 # After a change to those generators, make their files here by hand.
 # tests/fixtures/update-secrets.sh looks only at the opted-out fixture, so it does not

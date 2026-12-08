@@ -429,6 +429,35 @@ let
             }
             (
               let
+                app = name: { clusterApps.${name}.module.systemd.services.stub.script = "sleep infinity"; };
+                oneApp = secureWith [ (app "probe-one") ];
+                twoApps = secureWith [
+                  (app "probe-one")
+                  (app "probe-two")
+                  { cluster.secrets.generators.boot-stack-probe.files.secret = { }; }
+                ];
+              in
+              {
+                # The same case as a site meets it: an app, with a secret of its own, added
+                # to a site that already runs one. The site's first app is a new stack, once
+                # (lib/boot-stack.nix, bootUnits: it puts nomad-bootstrap under the gate), so
+                # both sides already have an app. The positive control: the second app is
+                # there, and so is its secret.
+                name = "an app and its secret added to a site with apps are the same boot stack";
+                ok =
+                  lib.attrNames twoApps.config.clusterApps == [
+                    "probe-one"
+                    "probe-two"
+                  ]
+                  &&
+                    lib.length twoApps.config.cluster.secrets.lowered
+                    == lib.length oneApp.config.cluster.secrets.lowered + 1
+                  && stackOf twoApps == stackOf oneApp;
+                detail = stackOf oneApp;
+              }
+            )
+            (
+              let
                 cases = [
                   {
                     module =
