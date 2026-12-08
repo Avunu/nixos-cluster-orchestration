@@ -4,8 +4,11 @@ secret feeds.
 Every secret here is a file of a generator the flake declares (modules/secrets.nix),
 made and kept by avc/core/secretstore.py. A rotation is gated by secrets/policy.toml,
 shows what else regenerates with it (the generators that read its files), and ends in
-the ship pipeline with a restart of every app that consumes any of it — a new
-value reaches a container as a bind mount, which a reload does not refresh.
+the ship pipeline. A new value reaches a container as a bind mount, which a reload
+does not refresh, so the deploy restarts every app that mounts any of it: each node,
+once it has switched, restarts the containers whose secrets changed
+(modules/app-container.nix). No restart is asked of Nomad here as well, which would
+restart each of them twice.
 
 Whatever changes a source ends in `rekey`: a node is given the files under
 secrets/rekeyed/<node>/ and nothing else, so a new value that was not rekeyed is a
@@ -205,12 +208,18 @@ def _age_days(root: Path, s: Scoped) -> int | None:
     return (dt.datetime.now(dt.UTC) - newest).days
 
 
-def _restarts(ctx: Ctx, generators: list[str]) -> list[ship.PostAction]:
-    seen: dict[str, ship.PostAction] = {}
+def _readers(ctx: Ctx, generators: list[str]) -> list[str]:
+    """The apps that mount any of `generators`' files, which the deploy restarts."""
+    seen: dict[str, None] = {}
     for g in generators:
         for app in ctx.index.apps_using(g):
-            seen.setdefault(app.job, ship.restart(app.job))
-    return list(seen.values())
+            seen.setdefault(app.name, None)
+    return list(seen)
+
+
+def _say_restarts(ctx: Ctx, generators: list[str]) -> None:
+    if apps := _readers(ctx, generators):
+        ui.say(f"the deploy restarts what mounts it, on each node as it switches: {', '.join(apps)}")
 
 
 def _statuses(ctx: Ctx, machines: list[str]) -> dict[str, secretstore.Summary]:
@@ -335,7 +344,8 @@ def provision(ctx: Ctx) -> None:
         secretstore.generate(ctx.root, targets, reference=_machine(ctx))
         _stored(ctx)
         names = sorted({g for _, g in targets})
-        ship.ship(ctx, f"feat(secrets): provision {', '.join(names)}", paths=["secrets/"], post=_restarts(ctx, names))
+        _say_restarts(ctx, names)
+        ship.ship(ctx, f"feat(secrets): provision {', '.join(names)}", paths=["secrets/"])
     if held:
         raise AvcError(f"not provisioned on {', '.join(held)}: see above")
 
@@ -388,15 +398,16 @@ def rotate(ctx: Ctx, generator: str) -> None:
         ui.say(f"one value per machine, regenerated on each: {', '.join(targets)}")
     if g.prompts:
         ui.say(f"you will be asked for: {prompts} (issue the new value first; the old one stays valid until you revoke it)")
-    post = _restarts(ctx, closure)
-    for p in post:
-        ui.say(f"then: {p.label}")
+    _say_restarts(ctx, closure)
     if not ui.confirm(f"Regenerate {generator}?"):
         return
     secretstore.generate(ctx.root, [(m, generator) for m in targets], regenerate=True, reference=_machine(ctx))
     _stored(ctx)
-    if ship.ship(ctx, f"chore(secrets): rotate {generator}", paths=["secrets/"], post=post) and g.prompts:
-        ui.info("deployed and restarted — now revoke the old credential at its issuer")
+    if ship.ship(ctx, f"chore(secrets): rotate {generator}", paths=["secrets/"]) and g.prompts:
+        ui.info(
+            "deployed: each node restarts what reads it once it has switched. "
+            "Revoke the old credential at its issuer once those apps answer again"
+        )
 
 
 def replaceable(ctx: Ctx) -> list[str]:
@@ -471,7 +482,8 @@ def set_var(ctx: Ctx, var: str) -> None:
     secretstore.set_value(ctx.root, machine, var_id, value)
     ui.ok(f"{var} stored")
     _stored(ctx)
-    ship.ship(ctx, f"chore(secrets): set {var}", paths=["secrets/"], post=_restarts(ctx, [generator]))
+    _say_restarts(ctx, [generator])
+    ship.ship(ctx, f"chore(secrets): set {var}", paths=["secrets/"])
 
 
 @action("secrets", "reveal", "Reveal a value", Arg("var", "Secret (generator/file, or machine:generator/file)", choices=_var_ids))

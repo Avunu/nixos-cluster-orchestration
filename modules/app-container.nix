@@ -507,6 +507,102 @@ let
     text = builtins.readFile ./app-runner.sh;
   };
 
+  # A deploy that changes a secret an app mounts restarts that app, on whichever node runs
+  # it, and no other. The container's mount still has the value it started with
+  # (lib/mk-app-container.nix, secretsDigest): each start records what it mounted, and
+  # after each switch this compares the record of every running container with what the
+  # node now has, and restarts the containers whose secrets changed.
+  #
+  # Here, on each node, and not in the jobspec. A digest in the jobspec would have Nomad
+  # replace the allocations when the first server registers the new generation, which is
+  # before the other nodes have switched to it: an allocation started on one of them
+  # mounts the old value, and nothing restarts it once its node does switch. The node is
+  # the one that knows when its secrets changed, at its own switch, so it restarts its
+  # own containers then, and a node that is held back restarts nothing until it has the
+  # new values.
+  #
+  # When: once the switch is over. The unit is wanted by multi-user.target, which every
+  # switch starts again, and with it every unit it wants that is not running (the secrets
+  # gate relies on the same, modules/secrets.nix); Type = exec, so that start is done as
+  # soon as the script runs. The script then waits for switch-to-configuration's lock to
+  # be released: a container restarted during the switch would hold it up, and one that
+  # failed to start again in the moments after it would fail the host's switch (status 4)
+  # for every app on the node, which lib/mk-app-container.nix goes to some length to
+  # prevent. It reads the lock from /proc/locks and never takes it, because
+  # switch-to-configuration does not wait for it: a deploy that began while the follower
+  # held it, even for a moment, would fail.
+  #
+  # How: `systemctl restart container@<app>`, as root, the restart `nomad job restart`
+  # makes through the runner, in place. The runner stays through it, as through a guest's
+  # reboot (modules/app-runner.sh: inactive with a start job queued is still alive), so
+  # Nomad sees no exit and counts no restart; a start that fails ends the runner, and
+  # Nomad's restart policy decides as for any failure. An app with local state releases
+  # and acquires it again on the same node, as a job restart does. Only a container that
+  # is active with no job queued: one starting or stopping records afresh or is going.
+  # Not a container whose secret is missing here, which would not start. A preview slot
+  # mounts its app's secrets, and is restarted the same way. An app that is stopped
+  # restarts nothing: its next start mounts what the node has then.
+  #
+  # A container with no record started before its node had this: it is taken to mount
+  # what the node has now, and recorded so. `avc app restart <app>` if that is not so.
+  secretsFollow = digests: {
+    description = "Restart the app containers whose secrets the last switch changed";
+    wantedBy = [ "multi-user.target" ];
+    path = [
+      config.systemd.package
+      pkgs.coreutils
+      pkgs.gnugrep
+    ];
+    serviceConfig.Type = "exec";
+    script = ''
+      set -u
+      lock=/run/nixos/switch-to-configuration.lock
+      records=/run/cluster-app-secrets
+
+      # switch-to-configuration holds an exclusive flock on its lock file while it runs.
+      switching() {
+        local ino
+        ino=$(stat -c %i "$lock" 2>/dev/null) || return 1
+        grep -qE "FLOCK +ADVISORY +WRITE +[0-9]+ +[0-9a-f]+:[0-9a-f]+:$ino " /proc/locks
+      }
+
+      follow() {
+        local app digest unit cur
+        while read -r app digest; do
+          unit="container@$app.service"
+          [ "$(systemctl show -p ActiveState --value "$unit")" = active ] || continue
+          [ -z "$(systemctl show -p Job --value "$unit")" ] || continue
+          if ! cur=$("$digest"); then
+            echo "$app: a secret it mounts is not on this node; leaving its container as it is"
+            continue
+          fi
+          if [ ! -s "$records/$app" ]; then
+            echo "$app: no record of what its container mounted (it started before this node kept one); taking it to be the node's secrets as they are"
+            systemctl restart "cluster-app-secrets@$app.service" || true
+            continue
+          fi
+          [ "$(cat "$records/$app")" = "$cur" ] && continue
+          echo "$app: its secrets changed since its container started; restarting it"
+          systemctl restart --no-block "$unit" || echo "$app: systemd refused the restart"
+        done < ${
+          pkgs.writeText "app-secrets-digests" (
+            lib.concatStrings (lib.mapAttrsToList (app: d: "${app} ${d}\n") digests)
+          )
+        }
+      }
+
+      # Again if another switch began meanwhile: its secrets are the ones to follow.
+      while :; do
+        while switching; do sleep 2; done
+        generation=$(readlink /run/current-system)
+        follow
+        if [ "$(readlink /run/current-system)" = "$generation" ] && ! switching; then
+          break
+        fi
+      done
+    '';
+  };
+
   # Apps whose tunnel is in another Cloudflare account than the cluster's (tunnel.accountId),
   # and the zones whose records `avc cloud` makes (lib/cloud.nix).
   cf = (topology.cloud or { }).cloudflare or null;
@@ -613,7 +709,16 @@ in
       cluster.appFirewall.apps = appNetworks;
 
       containers = mkMerge (map (f: f.containers or { }) frags);
-      systemd.services = mkMerge (map (f: f.systemd.services or { }) frags);
+      systemd.services = mkMerge (
+        map (f: f.systemd.services or { }) frags
+        ++ [
+          {
+            cluster-app-secrets-follow = lib.mkIf (config.clusterApps != { }) (
+              secretsFollow (lib.foldl' (acc: f: acc // (f.appSecretsDigests or { })) { } frags)
+            );
+          }
+        ]
+      );
       # `system.build` is a lazyAttrsOf raw, so `nomadJobs` is an opaque leaf:
       # mkMerge of per-app { <name> = drv; } attrsets would push down as multiple
       # conflicting definitions rather than deep-merge (unlike containers /

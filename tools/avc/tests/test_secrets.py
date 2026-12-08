@@ -302,10 +302,23 @@ def test_replace_offers_only_the_data_bound_keys(with_data_keys):
     assert secrets.replaceable(with_data_keys) == ["blog-jfs", "juicefs-rsa", "restic"]
 
 
-def test_planning_the_restarts_asks_no_node(fleet, monkeypatch):
+def test_the_readers_are_planned_without_asking_a_node(fleet, monkeypatch):
     # Planned before the commit: a probe of every node here would stop a change from
-    # shipping because no node answers, when only the restart needs one.
+    # shipping because no node answers.
     fleet.__dict__["installed"] = ["node1", "node2", "node3"]
-    monkeypatch.setattr(Node, "run", lambda *a, **k: pytest.fail("planning a restart ran something on a node"))
-    post = secrets._restarts(fleet, ["wp-blog", "wp-blog-api"])
-    assert [(p.node, p.arg) for p in post] == [("", "app-blog")]
+    monkeypatch.setattr(Node, "run", lambda *a, **k: pytest.fail("planning ran something on a node"))
+    assert secrets._readers(fleet, ["wp-blog", "wp-blog-api"]) == ["blog"]
+
+
+def test_a_rotation_asks_nomad_for_no_restart(fleet, generated, monkeypatch):
+    # The deploy restarts every app that mounts the new value, on each node once it has
+    # switched (modules/app-container.nix). A restart asked of Nomad after the deploy as
+    # well would restart each of them twice.
+    blog = GeneratorInfo("wp-blog", True, (SecretFile("env", True, True),), (), ())
+    monkeypatch.setattr(secretstore, "generators", lambda root, machine: [blog])
+    shipped = []
+    monkeypatch.setattr(secrets.ship, "ship", lambda *a, **k: shipped.append(k) or True)
+    with ui.scripted([True]):
+        actions.find("secrets", "rotate").run(fleet, {"generator": "wp-blog"})
+    assert generated == [([("node1", "wp-blog")], True)]
+    assert shipped and all(not k.get("post") for k in shipped)

@@ -441,6 +441,38 @@ let
       name = "no deploy-health unit for a switch to trip over";
       ok = !(c.systemd.services ? "app-deploy-probe");
     }
+
+    # ── a changed secret restarts the app ───────────────────────────────────
+    {
+      # Every start of the container writes the record first; every stop or restart of
+      # it takes the record along; a switch never writes it, which would describe the
+      # node's new secrets and not what the container mounts.
+      name = "each start records what the container mounts, in a unit a switch never restarts";
+      ok =
+        let
+          r = c.systemd.services."cluster-app-secrets@probe";
+        in
+        r.wantedBy == [ "container@probe.service" ]
+        && lib.elem "container@probe.service" r.before
+        && r.partOf == [ "container@probe.service" ]
+        && !r.restartIfChanged;
+    }
+    {
+      # container@ is restartIfChanged = false: any change to its unit file but its
+      # reload triggers makes a switch skip it, reload and all.
+      name = "container@probe's own unit names nothing of the record";
+      ok = !(lib.hasInfix "cluster-app-secrets" c.systemd.units."container@probe.service".text);
+    }
+    {
+      # Started by every switch (multi-user.target is started again), and done
+      # starting as soon as it runs, so the switch never waits on it.
+      name = "the follower runs after every switch, and the switch does not wait for it";
+      ok =
+        let
+          f = c.systemd.services.cluster-app-secrets-follow;
+        in
+        f.wantedBy == [ "multi-user.target" ] && f.serviceConfig.Type == "exec" && f.restartIfChanged;
+    }
   ];
 
   failed = lib.filter (c': !c'.ok) checks;
@@ -458,9 +490,29 @@ let
     [ "$last" = "exit 0" ] \
       || { echo "FAILED: reload script ends in '$last', not 'exit 0' — a guest failure would fail the host" >&2; exit 1; }
   '';
+
+  # The follower's text: it names the probe's digest, which covers both of the probe's
+  # mounts by guest and host path, and it reads switch-to-configuration's lock without
+  # ever taking it (a switch that found it taken would fail).
+  followAssertions = ''
+    follow=$(sed -n 's/^ExecStart=//p' ${
+      c.systemd.units."cluster-app-secrets-follow.service".unit
+    }/cluster-app-secrets-follow.service | tr -d ' ')
+    table=$(grep -o '/nix/store/[^ ]*-app-secrets-digests' "$follow")
+    digest=$(awk '$1 == "probe" { print $2 }' "$table")
+    [ -n "$digest" ] || { echo "FAILED: the follower has no digest for probe" >&2; exit 1; }
+    for want in 'add /run/secrets/token /run/secrets/per-machine/node1/probe/token' \
+                'add /run/secrets/cloudflared /run/secrets/per-machine/node1/probe/cloudflared'; do
+      grep -qF "$want" "$digest" || { echo "FAILED: probe's digest lacks: $want" >&2; exit 1; }
+    done
+    grep -q '/proc/locks' "$follow" || { echo "FAILED: the follower does not wait for a switch" >&2; exit 1; }
+    ! grep -v '^ *#' "$follow" | grep -q 'flock' \
+      || { echo "FAILED: the follower takes switch-to-configuration's lock" >&2; exit 1; }
+  '';
 in
 pkgs.runCommand "container-tunnel-checks" { } (
   reloadAssertions
+  + followAssertions
   + (
     if failed == [ ] then
       ''

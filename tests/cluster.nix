@@ -39,6 +39,10 @@
 #     starts it again, a job stopped while its container is still starting ends that
 #     start (`stop-during-start`), and Vector still ships container journals through
 #     the 0750 directories a task can't read (`vector-still-ships`)
+#   - a secret given a new value on one node restarts the container that mounts it
+#     there, once the switch's lock is released, in place behind its runner, and no
+#     other container on any node; a secret the node lacks restarts nothing
+#     (`secrets-follow`, modules/app-container.nix)
 #
 # The fixture app catalogue is replaced by two probe apps (see probeApps): the
 # probes actually run, and the catalogue's containers are built — and that config
@@ -84,6 +88,13 @@ let
   probeApps =
     { lib, ... }:
     {
+      # The probe's own secret (tests/fixtures/secrets/shared/ci-app-secret holds its
+      # placeholder): nothing else reads it, so `secrets-follow` can change it.
+      cluster.secrets.generators.ci-app-secret = {
+        share = true;
+        files.token = { };
+      };
+
       clusterApps = lib.mkForce {
         # On every node (count 3, distinct hosts), on the shared volume. Each
         # replica records its own address there and serves the directory.
@@ -101,6 +112,11 @@ let
             }
           ];
           juicefsPaths."/srv/shared" = "probe";
+          # A secret of its own, which `secrets-follow` changes on one node.
+          secrets.token = {
+            generator = "ci-app-secret";
+            file = "token";
+          };
           resources = {
             cpu = 200;
             memoryMB = 256;
@@ -641,6 +657,95 @@ pkgs.testers.runNixOSTest {
             control("job-restart-stops-cleanly",
                     all(after[k] != before[k] for k in before) and all(ok and not bad for ok, bad in stops.values()),
                     f"before={before} after={after} (deactivated cleanly, failed)={stops}")
+
+        with subtest("secrets-follow: a changed secret restarts the containers that mount it, there, and nothing else"):
+            # What a deploy that changes a secret does on a node (modules/app-container.nix):
+            # agenix puts a new file where the old one was, the container's bind mount keeps
+            # the old one, and once the switch is over cluster-app-secrets-follow restarts
+            # the container whose record no longer matches. The switch is played by hand:
+            # the new file, and switch-to-configuration's lock held while the follower starts.
+            SECRET = "/run/secrets/shared/ci-app-secret/token"
+            FOLLOW = "cluster-app-secrets-follow.service"
+            def inv(n, app):
+                return n.succeed(f"systemctl show -p InvocationID --value container@{app}.service").strip()
+            def guest_secret(n):
+                return n.succeed("nixos-container run probe -- cat /run/secrets/token").strip()
+            def probe_allocs():
+                allocs = nomad_api(node1, NODE1, f"/v1/job/app-probe/allocations?namespace={NS}")
+                return {a["NodeName"]: (a["ID"], a["TaskStates"]["activate"]["Restarts"])
+                        for a in allocs if a["ClientStatus"] == "running"}
+            for n in NODES:
+                n.wait_for_unit("container@probe.service")
+                # Each start recorded what it mounted.
+                n.succeed("test -s /run/cluster-app-secrets/probe")
+            node2.wait_for_unit("container@pinned.service")
+            before = {n.name: inv(n, "probe") for n in NODES}
+            pinned_before = inv(node2, "pinned")
+            allocs_before = probe_allocs()
+            old = guest_secret(node1)
+
+            # A switch that changed no secret restarts nothing.
+            for n in NODES:
+                n.succeed(f"systemctl start --wait {FOLLOW}")
+            unchanged = {n.name: inv(n, "probe") for n in NODES} == before and inv(node2, "pinned") == pinned_before
+            print(f"secrets-follow: nothing changed, nothing restarted: {unchanged}")
+            control("secrets-follow-unchanged-restarts-nothing", unchanged,
+                    f"before={before} after={ {n.name: inv(n, 'probe') for n in NODES} }")
+
+            # node1 is given a new value, as agenix gives one: a new file at the path.
+            node1.succeed(f"printf ci-fixture-rotated > {SECRET}.new && chmod 0400 {SECRET}.new && mv -f {SECRET}.new {SECRET}")
+            stale = guest_secret(node1)
+            print(f"secrets-follow: the guest reads {stale!r} after the host's became 'ci-fixture-rotated'")
+            assert stale == old, f"the bind mount followed the new file ({stale!r}): the premise of the follower is gone"
+
+            # Not during the switch: the follower waits for switch-to-configuration's lock.
+            node1.succeed("mkdir -p /run/nixos && systemd-run --unit=ci-switch ${pkgs.util-linux}/bin/flock /run/nixos/switch-to-configuration.lock ${pkgs.coreutils}/bin/sleep 600")
+            node1.wait_until_succeeds("grep -q FLOCK /proc/locks && systemctl is-active --quiet ci-switch.service")
+            node1.succeed(f"systemctl start {FOLLOW}")
+            time.sleep(10)
+            waited = node1.succeed(f"systemctl is-active {FOLLOW} || true").strip() == "active" and inv(node1, "probe") == before["node1"]
+            print(f"secrets-follow: while the lock is held, the follower waits and the probe runs on: {waited}")
+            control("secrets-follow-waits-for-the-switch", waited,
+                    f"follower {node1.succeed(f'systemctl is-active {FOLLOW} || true').strip()}, probe {inv(node1, 'probe')} (was {before['node1']})")
+            node1.succeed("systemctl stop ci-switch.service")
+            node1.wait_until_succeeds(f"! systemctl is-active --quiet {FOLLOW}", timeout=60)
+            node1.wait_until_succeeds(
+                "systemctl is-active --quiet container@probe.service"
+                f" && test \"$(systemctl show -p InvocationID --value container@probe.service)\" != {before['node1']}",
+                timeout=300,
+            )
+            fresh = guest_secret(node1)
+            # The other nodes' secrets did not change: the follower there restarts nothing.
+            for n in (node2, node3):
+                n.succeed(f"systemctl start --wait {FOLLOW}")
+            others = {n.name: inv(n, "probe") for n in (node2, node3)}
+            pinned_after = inv(node2, "pinned")
+            allocs_after = probe_allocs()
+            print(f"secrets-follow: node1's guest now reads {fresh!r}; probe elsewhere {others} (was {before});"
+                  f" pinned {pinned_after} (was {pinned_before}); allocations {allocs_after} (were {allocs_before})")
+            control("secrets-follow-restarts-what-changed",
+                    fresh == "ci-fixture-rotated"
+                    and all(others[k] == before[k] for k in others)
+                    and pinned_after == pinned_before
+                    # In place, behind the runner: the same allocation, and no restart Nomad counted.
+                    and allocs_after == allocs_before,
+                    f"guest {fresh!r}; probe {others} (was {before}); pinned {pinned_after} (was {pinned_before});"
+                    f" allocations {allocs_after} (were {allocs_before})")
+            node1.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its secrets changed since its container started; restarting it'")
+
+            # A secret the node does not have: the container is left as it is, since it
+            # could not start again without the file.
+            held = node3.succeed(f"cat {SECRET}")
+            node3.succeed(f"rm -f {SECRET}")
+            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            missing_kept = inv(node3, "probe") == before["node3"]
+            node3.succeed(f"printf %s {held} > {SECRET}.new && chmod 0400 {SECRET}.new && mv -f {SECRET}.new {SECRET}")
+            # Back as it was, which is what the container mounts: still nothing to do.
+            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            restored_kept = inv(node3, "probe") == before["node3"]
+            print(f"secrets-follow: node3 kept its probe with the secret gone: {missing_kept}; and with it back: {restored_kept}")
+            assert missing_kept and restored_kept, f"node3's probe restarted: {inv(node3, 'probe')} (was {before['node3']})"
+            node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: a secret it mounts is not on this node'")
 
         with subtest("stop-during-start: Nomad stops an app whose container is still starting, and the start ends"):
             # The runner queues the start and waits in a builtin, so its trap runs at once
