@@ -168,7 +168,15 @@ pkgs.writeShellApplication {
         fi
         if [ -z "$proof" ]; then
           echo "cluster-upgrade: WAITING FOR THE CANARY before activating $new: $why"
-          diff <(echo "$stack_cur") <(echo "$stack_new") || true
+          # Which part of whose boot changed, as `nodes.<node>.<key>`, so whoever reboots
+          # the canary knows what its boot will be the first to run (lib/boot-stack.nix
+          # says what each key is). Two lines of JSON in a diff said nothing of the kind.
+          changed=$(jq -rn --argjson a "$stack_cur" --argjson b "$stack_new" \
+            '[[$a, $b][] | paths(scalars)] | unique
+              | map(select(. as $p | ($a | getpath($p)) != ($b | getpath($p))) | join("."))
+              | join(" ")' 2>/dev/null) || changed=""
+          echo "cluster-upgrade: boot stack parts that differ: ''${changed:-unknown}." \
+            "Reboot the canary into it (avc boot reboot <canary>), or list $(basename "$new") in /run/cluster-upgrade.skip-canary"
           metric "cluster_deploy_canary_wait 1" "cluster_deploy_contract_blocked 0" \
             "cluster_deploy_activation_failed 0"
           exit 0
