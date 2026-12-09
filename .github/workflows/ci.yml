@@ -59,11 +59,14 @@ jobs:
     needs: list
     name: check (${{ matrix.check }})
     runs-on: [self-hosted, linux, x64, kvm]
-    # The slowest, boot-attack, took about 31 minutes on a 125 GB build host.
-    timeout-minutes: 180
+    # The slowest, boot-attack, took about 31 minutes on a 125 GB build host. A VM test
+    # also waits for one of its host's slots (tools/ci/build.sh, CI_VM_SLOTS), behind
+    # other runs' tests, and that wait counts here.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
-      # The runners share one 64 GB host; a check's evaluation alone can take 9 GB.
+      # A check's evaluation alone can take 9 GB. This bounds one run; what bounds the
+      # VMs on a host, across every run and pull request, is the slot build.sh takes.
       max-parallel: 3
       matrix:
         check: ${{ fromJSON(needs.list.outputs.checks) }}
