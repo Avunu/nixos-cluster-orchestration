@@ -1,0 +1,11 @@
+# apps present in the current bench (sites/apps.txt): frappe, payments, print_designer,
+# messaging, gcl, builder, jwt_auth, frappe_editor, studio, newsletter, drive, esign.
+# Branches below are what apps.json records (develop/main). [CONFIRM] against production.
+[submodule "apps/frappe"]     url = https://github.com/frappe/frappe.git         branch = develop   [CONFIRM version-15/16]
+[submodule "apps/payments"]   url = https://github.com/frappe/payments.git       (bench_avunu uses batonac/payments@avunu_patches)
+[submodule "apps/gcl"]        url = https://github.com/Avunu/gcl.git             branch = develop
+[submodule "apps/messaging"]  url = https://github.com/Avunu/messaging.git       branch = main
+[submodule "apps/jwt_auth"]   url = [CONFIRM]                                    branch = develop
+[submodule "apps/builder"], studio, drive, newsletter, print_designer: upstream frappe/* [CONFIRM forks]
+[submodule "apps/frappe_editor"] -> bench_avunu calls this ui_text_editor (renamed)
+[submodule "apps/esign"]      -> esign_webforms (Avunu/esign_webforms)
