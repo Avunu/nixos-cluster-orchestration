@@ -1655,8 +1655,9 @@
                     systemd.services.wan-reserve.script = lib.mkForce (
                       let
                         text = config.system.build.clusterWanReserveScript;
+                        # `:` in place of each line, so the loop around one stays a loop.
                         edited = lib.concatStringsSep "\n" (
-                          lib.filter (l: !(lib.hasInfix "addr replace" l)) (lib.splitString "\n" text)
+                          map (l: if lib.hasInfix "addr replace" l then ":" else l) (lib.splitString "\n" text)
                         );
                       in
                       assert edited != text;

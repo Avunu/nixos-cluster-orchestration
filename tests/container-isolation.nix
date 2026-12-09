@@ -936,6 +936,8 @@ pkgs.testers.runNixOSTest {
                     detail)
 
         with subtest("gateway-neighbour-pinned: another container's forged adverts don't move a container's gateway"):
+            # gprobe has used its gateway, so an entry is there to be moved, pinned or not.
+            run(node1, "gprobe", f"ping -6 -c1 -W2 {NET6}")
             before = neigh(node1, "gprobe", GW6, WAN_IF)
             run(node1, "gprobe", "systemd-run --unit=ci-na-cap -p SuccessExitStatus=143"
                                  f" ${pkgs.tcpdump}/bin/tcpdump -i {WAN_IF} -n -U -w /tmp/na.pcap icmp6")
