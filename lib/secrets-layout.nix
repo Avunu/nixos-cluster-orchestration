@@ -73,6 +73,8 @@
   reserved = [ ".validation-hash" ];
 
   rekeyed = dir: machine: dir + "/secrets/rekeyed/${machine}";
+  # Relative to `dir`, like `storedAs`: what `agenix rekey` writes for a node.
+  rekeyedStoredAs = machine: "secrets/rekeyed/${machine}";
   recipient = dir: machine: dir + "/secrets/recipients/${machine}.pub";
   # Relative to `dir`: what the install writes.
   recipientStoredAs = machine: "secrets/recipients/${machine}.pub";

@@ -206,6 +206,12 @@ let
     in
     {
       age.secrets = lib.mkForce { };
+      # Every file the node is given is written here, whether the repository holds it or
+      # not, so the build gate that refuses a node short of a secret (modules/secrets.nix,
+      # `requireProvisioned`, which mkCluster sets) has nothing to refuse: a test's probe
+      # app has its volume key and S3 pair from this module, never from the fixture's
+      # files.
+      cluster.secrets.requireProvisioned = lib.mkForce false;
       # The gate expects every generated secret. A test that writes only some of them
       # is not a node, and has no gate.
       systemd.services.cluster-secrets.enable = whole;
