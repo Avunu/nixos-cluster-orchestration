@@ -119,8 +119,8 @@ in
         canonical JSON, `boot-stack`, so the canary's file and a follower's are byte for
         byte the same when they run the same stack. A change is a new boot stack, which a
         follower activates only after the canary has booted it (`canary` below). A change
-        to anything else, an app, a userspace tool, a unit a switch restarts, is not, and
-        goes straight through.
+        to anything else, an app, a secret, a userspace tool, a unit a switch restarts, is
+        not, and goes straight through.
 
         Every value must be a pure function of the flake, identical on every evaluation
         and every Nix: a derivation's output path, or a hash of generated text. Never a

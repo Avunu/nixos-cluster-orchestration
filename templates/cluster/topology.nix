@@ -170,8 +170,9 @@
       fqdn = "node1.example.com";
       # The canary: each new boot stack (a new kernel, initrd, bootloader or mount, from
       # whichever bump) activates here first, and every other node waits until this one has been
-      # rebooted into it, with someone watching, and unlocked from its TPM on its own. Exactly
-      # one node, a real one with boot security. README.md, "Deploying".
+      # rebooted into it, with someone watching, and unlocked from its TPM on its own. A new app
+      # (the site's first aside) or secret is not a new boot stack and waits for nothing.
+      # Exactly one node, a real one with boot security. README.md, "Deploying".
       canary = true;
       deployHost = "192.0.2.11"; # SSH target
       roleTag = "worker";
