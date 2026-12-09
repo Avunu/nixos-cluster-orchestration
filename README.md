@@ -72,25 +72,44 @@ Cloudflare edge ──TLS──┐
   │      ▲                                       or nginx│
   │      └── /run/secrets/cloudflared                    │
   │                                                      │
-  │  wan0 ── GUA from node's /64 ──> br-wan ──> WAN NIC  │
+  │  iv-br-wan ── GUA (ipvlan) ──> br-wan ──> WAN NIC    │
   │  eth0 ── DHCPv4 private ───────> br-app ──> NAT      │
   └──────────────────────────────────────────────────────┘
 ```
 
 The route is a socket path rather than an address, so it is correct on every node under any scheduling decision. WAN input is SSH, mosh (UDP 60000-61000) and ICMP only.
 
+The connector dials Cloudflare's edge over IPv6, from the container's own address, so a tunnel's traffic goes through no NAT on the node. That is `tunnel.edgeIPVersion = "6"`, the default; cloudflared's own default is IPv4, which would send it through the node's masquerade. Set `"4"`, or `"auto"` (whichever family the edge's DNS answers first, falling back to the other), on a site whose nodes have no working IPv6.
+
 The tunnel belongs to the app, not the container. Cloudflare requires every connector on a tunnel to serve identical routes, and steers each request to the closest connector with no route awareness, so two different apps on one tunnel would silently serve each other's traffic. Each hostname therefore needs its own `CNAME` to `<tunnel-id>.cfargotunnel.com`.
 
 ### Container networking
 
-| Interface | Bridge | Addressing | Purpose |
+| Interface | Host side | Addressing | Purpose |
 | --- | --- | --- | --- |
-| `eth0` | `br-app` | DHCPv4, private, masqueraded | IPv4-only destinations |
-| `wan0` (`vw-<iid>`) | `br-wan` | static IPv6 GUA from the node's /64, fixed MAC | IPv6 egress, not NATted |
+| `eth0` | a veth on `br-app` | DHCPv4, private, masqueraded | IPv4-only destinations |
+| `iv-br-wan` | an ipvlan slave of `br-wan`, L2 mode | static IPv6 GUA from the node's prefix, and a fixed link-local address | IPv6 egress, not NATted |
 
-Container addresses are derived, never assigned: a hash of the app name against the node's /64 (`lib/net.nix`). Collisions and reserved identifiers are evaluation errors.
+Container addresses are derived, never assigned: a hash of the app name against the node's prefix, `<prefix>::<iid>`, and `fe80::<iid>` beside it (`lib/net.nix`). Collisions and reserved identifiers are evaluation errors.
 
-Bridged frames do not traverse the host's IP hooks, so each container firewalls its own WAN interface, and a bridge table on the host keeps containers from spoofing each other on `br-wan` (neighbour discovery, MAC and address are pinned per port).
+**The WAN link is ipvlan, so every container has the server's MAC.** nspawn makes each container's `iv-br-wan` with `--network-ipvlan=br-wan` (`lib/mk-app-container.nix`). Every slave carries `br-wan`'s MAC, which is the WAN NIC's (`wanMac`), and the driver hands each inbound frame to the slave that holds its destination address. OVH's IPv6 gateway, `fe80::1`, answers neighbour solicitations from the server's own MAC and from nothing else. Containers used to have a bridged veth with a MAC of their own, and the gateway never answered them: every outbound connection from an app tried IPv6 first and stalled before it fell back to IPv4. The stand-in gateway of the cluster VM tests behaves the same way (`tests/lib/cluster-harness.nix`), and `gateway-is-ovh-faithful` in `checks.container-isolation` shows such a veth getting nothing from it. The slave cannot sit on the NIC itself: a bridge port takes no ipvlan.
+
+The host does four things on this link, in `modules/overlay-network.nix`:
+
+- **It keeps its own addresses.** Before any container starts, and again whenever `br-wan` is made, `wan-reserve.service` makes `wan-rsv`: an ipvlan slave of the host's own, kept down, that holds the host's public IPv4 and IPv6 and its link-local address. The driver refuses an address one slave holds to any other ("Address already assigned to an ipvlan device"), so no container can take the host's addresses, and with them its inbound traffic. Being down, `wan-rsv` changes nothing for the host's own traffic. `container@` is ordered after it and will not start unless it succeeded.
+- **The port is `private`.** `wan-rsv` sets the flag, nspawn's slaves leave it as it is, and the driver then passes no unicast between two containers on this link.
+- **`br-wan` has one port, the WAN NIC.** The bridge table drops a frame from any other port before the bridge learns its source. A container started before the ipvlan link came in keeps its old bridged veth there until it next starts, and without this it could send as the gateway's MAC and take the host's own traffic to the gateway. A deploy reloads running apps rather than restarting them, so each app moves to the ipvlan link, and gets working IPv6, at its next start.
+- **It hears nothing from its containers there.** A container's frame addressed to `br-wan`'s own MAC goes up the host's receive path. A `tc` filter on `br-wan`'s ingress drops every frame whose source is `br-wan`'s own MAC or a multicast address, which nothing from outside ever is. Without it a container could reach the node's SSH on its public address, and override the node's neighbour entry for its gateway with one forged advert, cutting the node off.
+
+**Each container pins its gateway.** With `nodes.<n>.publicGw6Mac` set, the container's networkd holds a permanent neighbour entry for the gateway at that MAC, which no neighbour advert changes. A container's root can send any advert it likes, and the driver delivers multicast between slaves whatever the port's flags, so without the pin one forged advert for `fe80::1` sends another container's egress to a MAC of the attacker's choosing. Read the value on a running node with `ip -6 neigh show dev br-wan` (OVH's is `fe:ed:de:ad:be:ef` on the servers seen so far). Left null, nothing is pinned.
+
+**What is knowingly not protected on this link.** There is no anti-spoofing filter on it, by choice: simplicity, and nothing added to every app's packets. A container's root holds `CAP_NET_ADMIN` in its own namespace and the containers are not user-namespaced, so it can:
+
+- send to the internet from any source address it likes, another app's GUA or the node's included, and send the gateway neighbour adverts for addresses that are not its own, which can turn the node's or another app's inbound IPv6 away;
+- add an unused address of the node's prefix to its slave and receive what is sent to it, a stopped app's GUA among them;
+- reconfigure the shared ipvlan port: clear `private`, after which it reaches its sibling containers on this link and they it, or switch the whole port to L3 mode, which cuts every container's IPv6 on the node until `wan-reserve` runs again.
+
+The ipvlan driver delivers inbound traffic for a container's GUA before the host's IP stack sees it, so each container firewalls its own WAN interface.
 
 **Container to host and container to container are default-deny.** A container reaches the internet, its node's DHCP and DNS, and nothing else, unless its app declares it:
 
@@ -125,7 +144,7 @@ export NOMAD_TOKEN=$(cat /run/nomad-tokens/avc)   # read, restart, logs, drain: 
 
 ### Assumptions about the hardware
 
-The network modules were written for bare-metal hosts on OVHcloud's model, and some comments still describe it: a WAN NIC with an off-subnet gateway on both address families, a routed /64 with no router advertisements, and a second NIC trunking tagged private VLANs (`vrackInterface`). Another provider fits if it offers the same shape. Each node needs two NVMe disks for the ZFS mirror (`lib/mk-disk-layout.nix`, `nodes.<n>.disks`), UEFI with Secure Boot that can enter Setup Mode, and a TPM 2.0.
+The network modules were written for bare-metal hosts on OVHcloud's model, and some comments still describe it: a WAN NIC with an off-subnet gateway on both address families (IPv6's at `fe80::1`, answering the server's own MAC only), a routed IPv6 prefix with no router advertisements (OVH delivers a /56), and a second NIC trunking tagged private VLANs (`vrackInterface`). Another provider fits if it offers the same shape. Each node needs two NVMe disks for the ZFS mirror (`lib/mk-disk-layout.nix`, `nodes.<n>.disks`), UEFI with Secure Boot that can enter Setup Mode, and a TPM 2.0.
 
 ## The interface
 
@@ -324,6 +343,8 @@ avc boot preflight <node>
 If it fails, nothing has touched a machine: fix and repeat.
 
 `wanMac` is the WAN NIC's MAC, read in the rescue system (`ip -br link`, or `BOOTMAC=` on its kernel command line). `br-wan` takes it. Without it networkd gives the bridge a MAC made from the machine-id, a provider that filters by source MAC (OVH does) drops every frame from it, and the node boots with no network at all. `avc boot install` refuses a node without one, and a machine with no NIC that has it.
+
+`publicGw6Mac` is read later, on the running node (`ip -6 neigh show dev br-wan`), and is optional: see [Container networking](#container-networking).
 
 ### S1. Firmware
 
@@ -748,7 +769,8 @@ The attribute key under `nodes` is the machine name everywhere: the directory it
 | `tags` | Cluster roles, below. |
 | `hostId` | ZFS machine ID, 8 hex digits. |
 | `publicIp4`, `publicGw4` | Public address (configured as a /32) and its on-link gateway. The initrd uses them too. |
-| `public6Prefix`, `publicIp6`, `publicPrefix6`, `publicGw6` | The node's routed IPv6 prefix, the host's address in it (never the bare `::`), and its on-link gateway. |
+| `public6Prefix`, `publicIp6`, `publicPrefix6`, `publicGw6` | The node's routed IPv6 prefix, the host's address in it (never the bare `::`), and its on-link gateway (`fe80::1` at OVH). |
+| `publicGw6Mac` | The IPv6 gateway's MAC, which every container pins as a permanent neighbour so another container can't redirect its gateway ([Container networking](#container-networking)). Read it on a running node with `ip -6 neigh show dev br-wan`. Optional: null pins nothing. |
 | `wanInterface`, `vrackInterface` | NIC names: the WAN port and the private VLAN trunk. |
 | `wanMac` | The WAN NIC's MAC, which `br-wan` takes: without it networkd makes one up, and a provider that filters by source MAC (OVH does) drops every frame from the node. `avc boot install` refuses a node without it, or a machine with no NIC that has it. |
 | `controlIp`, `storageIp` | Addresses on the control and storage VLANs. |
@@ -1598,7 +1620,7 @@ nix build --no-link "$(nix eval --raw .#checks.x86_64-linux.<name>.drvPath)^*"
 | `control-plane-attack` | A machine on the control VLAN with each credential an attacker could hold: what mTLS and the gossip key refuse, and the documented limit; what a stolen `submit-job` token can and cannot do through `raw_exec`; what a machine on the VLANs reaches without a mesh key. |
 | `control-plane-failure` | The control plane's own failures: the mesh cut, a key rotated on one side, a node booted without its mesh key, every Nomad certificate expired, and recovery from each; and an app's own job run on the worker, which is no Nomad server, by the runner it has itself, through a guest reboot that Nomad does not see and a container killed, which Nomad restarts and systemd does not; the runner's exit status for a start refused, cancelled while queued, and failed in what it needs; and the fence stopping a container still starting with no allocation, and the state a failed one left held, and clearing a failed one only while Nomad runs the app elsewhere. |
 | `jumbo-mtu` | MTU 9000 on the VLANs and 8920 on the mesh, on a link that carries it and on one that silently doesn't (`VrackJumboBroken`). |
-| `container-isolation` | Container to host and container to container: default-deny, the holes an app declares by bridge port, spoofed identities refused, the WAN segment's pinned MACs and neighbour discovery. |
+| `container-isolation` | Container to host and container to container: default-deny, the holes an app declares by bridge port, spoofed identities refused; on the WAN link, IPv6 through a gateway that answers only the node's MAC, the host's addresses held back from the ipvlan port with the host's own traffic intact, the host deaf to its containers there, and each container's gateway pinned against a sibling's forged adverts. |
 | `voter-growth` | One Nomad voter to three: the first voter's switch, a worker promoted, a fresh voter, etcd formed once three nodes carry it, the metadata database growing from the one server's to three members with its data, and the `bootstrap_expect` trap. |
 | `jfs-encrypted` | The JuiceFS volume is encrypted; a plaintext one is refused at format and at mount; restore works with the key, only with the key, and from the offline kit alone; stale dumps, interrupted loads, S3 key rotation. |
 | `jfs-app-switch` | A deploy that changes an app's JuiceFS mount and format units leaves the running app and its mount alone, runs the format again, which brings a new S3 pair to the running mount (it still writes once the old pair is revoked) and refuses to restore or format a volume that is still mounted; the changed mount runs at the app's next start; a format that did not succeed still keeps the mount and the app from starting. |
@@ -1654,7 +1676,7 @@ Each of these is built with a default and is easy to reverse. They are choices f
 | FreeIPA's capabilities | `additionalCapabilities = [ "all" ]` kept, which includes loading kernel modules: a compromised FreeIPA container is host root. | Drop capabilities in `modules/kinds/freeipa.nix`, after testing a real FreeIPA, which no VM here can run. |
 | Audit retention | Nothing chosen: events are kept until someone deletes them. | An R2 lifecycle or bucket lock rule with the period the risk analysis chooses; no code depends on it. |
 | The mesh interface's name | `wg-ctrl`. | `meshIf` in `lib/net.nix`, one line. |
-| Fixed container WAN MACs | `02:76:77:<node index>:<iid>`, so the bridge can pin them. | Drop `linkConfig.MACAddress` in `lib/mk-app-container.nix` and the per-app rules in `modules/overlay-network.nix`. |
+| Container WAN anti-spoofing | None. A container's root can send from any source address on its ipvlan link, and reconfigure the shared port ([Container networking](#container-networking)). Chosen for low per-app overhead. | A `tc` egress program on `br-wan` that matches each packet's socket namespace to its container's two addresses: prototyped, and no slower in a VM, but not built. User namespaces for the app containers would also keep them off the port's settings. |
 | Microsoft keys (D27) | Not enrolled; option ROMs by hash. Chosen by the user. | `cluster.boot.enrollMicrosoftKeys = true` per node, with the risk above. |
 | Restart and reschedule policies | Every app: 2 restarts in 30 minutes, then the allocation fails and is placed again, on another node if one will take it (`Mode = "fail"`, Nomad's default, written down). Stateless apps restart 15 s apart; stateful apps `stopOnClientAfterSeconds` + 30 s apart, and their state moves with a new placement. | `restartPolicy` in `lib/mk-app-container.nix`: `Mode = "delay"` for stateful apps keeps one restarting where its state is instead of moving it, but then a start its node refuses (a legacy directory elsewhere, a silent peer) never moves either. |
 | Old signed generations (D26) | Bootable until the Secure Boot keys rotate. Accepted by the user. | A forward-moving seal (systemd-pcrlock or a signed PCR 11 policy), not built. |
@@ -1667,7 +1689,7 @@ These are accepted deliberately.
 2. **Replicas do not load-balance.** Steering is to the closest connector.
 3. **Request body cap.** Cloudflare's limit (100 MB on Free and Pro) applies to everything proxied, tunnel included.
 4. **Config changes bounce the connector.** A container restart drops its tunnel briefly.
-5. **`br-wan` puts containers on the public L2 segment.** Their inbound filtering is the container's own firewall, with the host pinning each port's MAC and addresses.
+5. **Containers share the node's WAN link.** Their inbound filtering is the container's own firewall, and nothing checks the source of what they send there ([Container networking](#container-networking)).
 6. **No restore is to the second.** An app's state can be had back to the minute for the last four hours and to the hour for the last day, from any node's snapshots ([Where an app runs](#where-an-app-runs)); from off the nodes, to the hour with `backup.state` and to the night without. The continuous database archive an earlier version had is gone: it was the only thing here that reached a second, nothing restored from it, and replication took over what it was for.
 7. **The JuiceFS metadata database needs etcd's quorum.** It survives a node, its primary's included, but with etcd down to a minority it has no primary and every `/mnt/jfs` stalls until the quorum is back. A site with one Nomad server and no etcd has one copy, on that server.
 8. **x86_64-linux only.** The machine platform is fixed in `lib/mk-cluster.nix`.

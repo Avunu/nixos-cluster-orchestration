@@ -213,6 +213,22 @@ let
           page cache, so a probe that passes means the app is up.
         '';
       };
+      edgeIPVersion = mkOption {
+        type = types.enum [
+          "4"
+          "6"
+          "auto"
+        ];
+        default = "6";
+        description = ''
+          The address family the connector dials Cloudflare's edge on
+          (cloudflared's `--edge-ip-version`). "6" sends the tunnel's traffic
+          from the container's own GUA, through no NAT. "4" sends it through
+          the node's IPv4 masquerade, and "auto" takes whichever family the
+          edge's DNS answers first, falling back to the other. Set "4" or
+          "auto" where a site's nodes have no working IPv6.
+        '';
+      };
       socketGroups = mkOption {
         type = types.listOf types.str;
         default = [ ];
@@ -306,7 +322,7 @@ let
         # `address` is gone: with the connector inside the container reaching the
         # app over a unix socket, nothing needs to reach a container inbound, so
         # no address has to be stable or recorded. IPv4 comes from br-app's DHCP
-        # server and IPv6 is derived from the node's /64 (lib/net.nix gua6).
+        # server and IPv6 is derived from the node's routed prefix (lib/net.nix gua6).
         extraBindMounts = mkOption {
           type = types.attrsOf types.anything;
           default = { };

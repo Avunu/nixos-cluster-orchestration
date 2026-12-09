@@ -2,14 +2,15 @@
 # node from the topology in the nixos-router style.
 #
 # Containers are DUAL-STACK: a private DHCPv4 address on br-app (masqueraded,
-# still needed for IPv4-only destinations) plus a routable IPv6 GUA on br-wan,
-# so the bulk of egress leaves without traversing the NAT hook. Nothing needs to
-# reach a container inbound — each carries its own outbound Cloudflare Tunnel.
+# still needed for IPv4-only destinations) plus a routable IPv6 GUA on an ipvlan
+# slave of br-wan, so the bulk of egress leaves without traversing the NAT hook.
+# Nothing needs to reach a container inbound — each carries its own outbound
+# Cloudflare Tunnel.
 #
 # Layout (no VXLAN — the OVH vRack carries tagged VLANs on the trunk NIC):
 #   WAN NIC            -> port on br-wan (no addresses of its own)
-#   br-wan bridge      -> host public IPv4 (/32, on-link gw) + IPv6 (::1/64),
-#                         and the L2 segment containers join for their GUAs
+#   br-wan bridge      -> host public IPv4 (/32, on-link gw) + IPv6 (::1),
+#                         and the ipvlan parent of every container's WAN link
 #   vRack trunk NIC    -> carries VLANs: control / app / storage
 #     control VLAN     -> node.controlIp/24: Nomad (mTLS), and the WireGuard
 #                         control mesh (modules/mesh-control-core.nix) that
@@ -24,8 +25,9 @@
 # working resolver via DHCP option 6.
 #
 # MTU (design D25): each VLAN takes `vlans.<v>.mtu` (9000 on a real vRack), and
-# the trunk the largest of them, because a VLAN can't exceed its parent. br-wan,
-# br-app and the container veths stay at 1500: the internet path is 1500, and a
+# the trunk the largest of them, because a VLAN can't exceed its parent. br-wan
+# (and so every container's ipvlan slave of it), br-app and the container veths
+# stay at 1500: the internet path is 1500, and a
 # container needs no more. The initrd sets no MTU at all (modules/boot-security-core.nix):
 # it brings up only the WAN NIC, for someone to type the passphrase over SSH.
 #
@@ -119,37 +121,6 @@ let
 
   # Bridge prerouting: the mark that names a declared app's frames.
   marks = lines (map (n: ''iifname "${portOf n}" meta mark set ${markOf n}'') markedApps);
-  # Bridge prerouting, per WAN veth: the frame's source is the container's own fixed
-  # MAC (lib/net.nix appWanMac), its IPv6 source its own GUA or its fixed link-local
-  # address (appWanLinkLocal; the container's networkd sets both), and a neighbour
-  # advert it sends speaks only for those two addresses.
-  #   - IPv6 source: a container added a spoofed GUA and its egress worked [RAN, 1.15].
-  #   - Ethernet source: br-wan learns MACs from what arrives on a port, before the
-  #     inet tables see anything, so a frame from a container with the gateway's MAC
-  #     would have moved the gateway to the container's port in br-wan's forwarding
-  #     table, and the host's own traffic to the gateway (IPv4 included) with it.
-  #     Prerouting runs before learning.
-  #   - Neighbour adverts: an unsolicited NA (override flag) from the container's own
-  #     link-local address, claiming node1's public IPv6 for the container's MAC,
-  #     moved the gateway's neighbour entry for the node to the container [RAN, a
-  #     review's probe]: inbound IPv6 for the host went to a tenant. The source check
-  #     alone can't see that; the target is a field of its own (`icmpv6 taddr`).
-  # `nd-spoof-refused` and `wan-mac-pinned` in checks.container-isolation; mutant
-  # `no-nd-guard` (flake.nix) removes the NA rules.
-  perAppGuaRules = lines (
-    lib.concatMap (
-      n:
-      let
-        port = net.appWanPort n;
-        own = "{ ${net.gua6 node n}, ${net.appWanLinkLocal node n} }";
-      in
-      [
-        ''iifname "${port}" ether saddr != ${net.appWanMac node n} drop''
-        ''iifname "${port}" ip6 saddr != ${own} drop''
-        ''iifname "${port}" icmpv6 type nd-neighbor-advert icmpv6 taddr != ${own} drop''
-      ]
-    ) appNames
-  );
   # Bridge forward: a declared same-node flow, port to port. ARP both ways (or
   # neither end finds the other), the declared port one way, and only the replies
   # back: from that port, never a SYN, so the target can't open a connection to its
@@ -228,11 +199,14 @@ let
         meta ibrname "br-app" ether type ip udp sport 67 drop
         meta ibrname "br-app" arp saddr ip ${node.appBridgeIp} drop
         meta ibrname "br-app" ip saddr ${node.appBridgeIp} drop
-        # WAN veths: IPv6 only, no IPv4, no ARP. No container is a router: no router
-        # adverts, no redirects. Then each its own MAC, addresses and adverts (above).
-        iifname "vw-*" ether type { ip, arp } drop
-        iifname "vw-*" icmpv6 type { nd-router-advert, nd-redirect } drop
-    ${perAppGuaRules}
+        # br-wan has one port, the WAN NIC; the containers' WAN links are ipvlan slaves,
+        # not ports. A frame from any other port is dropped here, before the bridge
+        # learns its source MAC. A container started before the ipvlan link came in
+        # keeps its bridged veth on br-wan until it next starts, and nothing else
+        # polices that veth any more: from it, a container that sent as the gateway's
+        # MAC would move the gateway onto its own port in br-wan's forwarding table,
+        # and the host's own traffic to the gateway with it.
+        meta ibrname "br-wan" iifname != "${node.wanInterface}" drop
       }
 
       chain forward {
@@ -241,20 +215,8 @@ let
         # nspawn-truncated vb-<name>, so a 22-character app name still matches (D23).
     ${samenodePeerAccepts}
         # Nothing else between two containers: vb-, vp- and any other port of br-app.
+        # (Their WAN links are no bridge ports: see wan-reserve below.)
         meta ibrname "br-app" drop
-        # Nor between two containers' WAN veths: each one's GUA is on br-wan, and
-        # without this the only thing between two of them is each guest's own firewall,
-        # which a container with CAP_NET_ADMIN can turn off (`wan-segment-l2-denied` in
-        # checks.container-isolation, mutant `no-vw-isolation`).
-        iifname "vw-*" oifname "vw-*" drop
-      }
-
-      chain input {
-        type filter hook input priority 0; policy accept;
-        # Nothing on the host is for a container's WAN veth: not SSH on the public
-        # IPv6 address either. ND for the gateway is multicast and still reaches the
-        # uplink through the forward path.
-        iifname "vw-*" drop
       }
 
       chain output {
@@ -263,6 +225,59 @@ let
         meta mark ${peerIn} drop
       }
     }
+  '';
+
+  # ── The containers' WAN link: what the host keeps for itself ───────────────
+  # Every container's WAN interface is an ipvlan slave of br-wan in L2 mode
+  # (lib/mk-app-container.nix). All of them have br-wan's MAC, and the driver hands an
+  # inbound frame to whichever slave holds its destination address, BEFORE the host's
+  # own IP stack sees it. Nothing stops a container's root from adding an address to
+  # its slave, so a container that added the host's public address would receive the
+  # host's inbound traffic: its SSH, and the replies to everything it sends.
+  #
+  # wan-rsv is a slave of the host's own, kept DOWN, holding every address the host
+  # has on br-wan: its public IPv4 and IPv6 and its link-local address. The driver
+  # refuses an address one slave already holds to any other ("Address already
+  # assigned to an ipvlan device"), so no container can take them. Being down, it is
+  # in none of the driver's lookups, so the host's own traffic to and from those
+  # addresses is untouched (`host-addresses-reserved` and `host-traffic-intact` in
+  # checks.container-isolation). It also sets the port's `private` flag, which the
+  # containers' slaves share: no unicast between two containers on this link.
+  #
+  # And the host hears nothing from its containers over this link. A slave's frame
+  # whose destination MAC is its own source MAC (br-wan's, as every slave's is) goes
+  # nowhere but up br-wan's own receive path: a container's root could talk to the
+  # host on its public addresses there, and override the host's neighbour entry for
+  # its gateway with a forged advert, cutting the node off. No frame from outside
+  # carries br-wan's own MAC as its source, nor a multicast one, so both are dropped
+  # at br-wan's ingress (`host-deaf-to-containers`). In tc rather than the nftables
+  # ruleset: the hook is bound to the device, which the ruleset is loaded before, and
+  # every reload of the ruleset flushes it.
+  #
+  # All of it dies with br-wan, so the unit is bound to the device and runs again
+  # whenever it is made. Idempotent, and never deletes wan-rsv: a restart (a deploy
+  # that changes this script) must not leave a moment with nothing held.
+  wanReserveScript = ''
+    # The link-local address networkd's br-wan makes once it is up.
+    for _ in $(seq 120); do
+      ip -6 -o addr show dev br-wan scope link | grep -q ' fe80:' && break
+      sleep 0.5
+    done
+    ip link show dev wan-rsv >/dev/null 2>&1 || ip link add wan-rsv link br-wan type ipvlan mode l2 private
+    ip link set dev wan-rsv type ipvlan mode l2 private
+    ip link set dev wan-rsv down
+    ip -4 addr replace ${node.publicIp4}/32 dev wan-rsv
+    ip -6 addr replace ${node.publicIp6}/128 dev wan-rsv nodad
+    lls=$(ip -6 -o addr show dev br-wan scope link | awk '{print $4}' | cut -d/ -f1)
+    [ -n "$lls" ] || echo "wan-reserve: br-wan has no link-local address yet; only its public addresses are held" >&2
+    for a in $lls; do
+      ip -6 addr replace "$a"/128 dev wan-rsv nodad
+    done
+
+    mac=$(cat /sys/class/net/br-wan/address)
+    tc qdisc replace dev br-wan clsact
+    tc filter replace dev br-wan ingress pref 1 handle 1 protocol all flower src_mac "$mac" action drop
+    tc filter replace dev br-wan ingress pref 2 handle 2 protocol all flower src_mac 01:00:00:00:00:00/01:00:00:00:00:00 action drop
   '';
 
   ruleset = ''
@@ -345,9 +360,9 @@ let
         ct state { established, related } accept
         # Containers -> internet over IPv4 (masqueraded below): the internet only,
         # not the fabric's private ranges and not this cluster's public addresses.
-        # Their IPv6 is bridged, so it never reaches this chain: bridged frames
-        # bypass the ip/ip6 hooks unless br_netfilter is loaded, which it
-        # deliberately is not; `table bridge guard` above polices those frames.
+        # Their IPv6 never reaches this chain: it leaves from each container's own
+        # ipvlan slave of br-wan, in the container's namespace, and is not routed by
+        # the host.
         iifname "br-app" oifname "br-wan" ip daddr != { ${setOf notInternet4} } accept
         # Cross-node container traffic over the app-VLAN transit: declared peerAccess
         # only, to container subnets only.
@@ -371,8 +386,9 @@ let
     table inet nat {
       chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
-        # IPv4 only, and only for the private container subnet: IPv6 egress is
-        # bridged and unNATted, which is the point of giving containers a GUA.
+        # IPv4 only, and only for the private container subnet: IPv6 egress leaves
+        # from the containers' own GUAs, unNATted, which is the point of giving
+        # containers one.
         # IPv4 stays because it is still needed for v4-only destinations —
         # github.com and wordpress.org publish no AAAA.
         ip saddr ${node.appSubnet} oifname "br-wan" masquerade
@@ -414,18 +430,20 @@ in
       enable = true;
 
       netdevs = {
-        # br-wan bridges the WAN NIC so containers can sit on the same L2 segment
-        # as OVH's gateway and take addresses from the node's routed /64 — the
-        # arrangement already proven on this provider under Proxmox/LXC. Plain
-        # networkd; nothing here needs Open vSwitch.
+        # br-wan bridges the WAN NIC, and carries the host's public addresses. Each
+        # container's WAN link is an ipvlan slave of it (lib/mk-app-container.nix),
+        # on the same L2 segment as the provider's gateway, with an address from the
+        # node's routed prefix. Not of the NIC itself: a bridge port takes no ipvlan
+        # (the kernel answers EBUSY), and br-wan, as a bridge, has no receive handler
+        # of its own for ipvlan to displace. Plain networkd; nothing here needs Open
+        # vSwitch.
         #
         # Its MAC is the WAN NIC's. A provider that filters by source MAC (OVH does: a
         # frame from any MAC but the server's own is dropped) sees the bridge as that
         # NIC, as it saw the NIC before. Left to networkd, a bridge takes a MAC made
         # from the machine-id, and the node boots with no network at all; left to the
-        # kernel, it takes the lowest of its ports', and a container's veth would move
-        # it. The topology says it (wanMac), since the NIC's own is not known at
-        # evaluation; `avc boot install` checks it against the machine before it wipes.
+        # kernel, it takes the lowest of its ports'. The topology says it (wanMac), since
+        # the NIC's own is not known at evaluation; `avc boot install` checks it against the machine before it wipes.
         "05-br-wan".netdevConfig = {
           Name = "br-wan";
           Kind = "bridge";
@@ -472,7 +490,8 @@ in
           linkConfig.RequiredForOnline = "enslaved";
         };
 
-        # br-wan — the host's public addressing, and the segment containers join.
+        # br-wan — the host's public addressing, and the parent of the containers'
+        # ipvlan slaves.
         # Both OVH gateways are off-subnet, so both default routes are on-link
         # (GatewayOnLink), IPv4 via the /32 pattern OVH requires.
         "10-br-wan" = {
@@ -587,19 +606,6 @@ in
           linkConfig.RequiredForOnline = "no";
         };
 
-        # Each container's SECOND veth (lib/mk-app-container.nix extraVeths) ->
-        # br-wan, giving it a GUA on the public segment for egress. Named vw-<iid>
-        # rather than per-app because the host and container ends share a name and
-        # IFNAMSIZ is 16.
-        "51-veth-wan" = {
-          matchConfig.Name = "vw-*";
-          networkConfig = {
-            Bridge = "br-wan";
-            LinkLocalAddressing = "no";
-          };
-          linkConfig.RequiredForOnline = "no";
-        };
-
         # The br-app veth of an app in a peerAccess flow, vp-<iid> (lib/net.nix
         # appPeerPort): named by this repo, not by nspawn, so the ruleset can name it.
         # nspawn creates it (lib/mk-app-container.nix) but does not bridge it.
@@ -647,6 +653,33 @@ in
       '';
     };
 
+    # What the host keeps for itself on the containers' WAN link (wanReserveScript
+    # above). container@ is ordered after it, and won't start unless it succeeded
+    # (lib/mk-app-container.nix).
+    systemd.services.wan-reserve = {
+      description = "Hold the host's own addresses back from the containers' WAN link";
+      wantedBy = [
+        "multi-user.target"
+        "sys-subsystem-net-devices-br\\x2dwan.device"
+      ];
+      bindsTo = [ "sys-subsystem-net-devices-br\\x2dwan.device" ];
+      after = [
+        "sys-subsystem-net-devices-br\\x2dwan.device"
+        "systemd-networkd.service"
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      path = [
+        pkgs.iproute2
+        pkgs.gnugrep
+        pkgs.gawk
+        pkgs.coreutils
+      ];
+      script = wanReserveScript;
+    };
+
     # Host resolver reachable by containers on br-app (DHCP hands out node.appBridgeIp).
     # No LLMNR or mDNS: both answered on every internal address, which an attacker on
     # the VLAN enumerated [RAN, design Appendix O], and nothing here resolves names
@@ -680,5 +713,7 @@ in
     system.build.clusterNftablesRuleset = ruleset;
     # The bridge table alone, which mutant `no-bridge-guard` removes from that text.
     system.build.clusterNftablesBridgeGuard = bridgeGuard;
+    # wan-reserve's script, for the mutants that take one of its lines out.
+    system.build.clusterWanReserveScript = wanReserveScript;
   };
 }
