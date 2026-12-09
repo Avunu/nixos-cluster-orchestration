@@ -358,6 +358,14 @@ let
                   command = appRunner;
                   args = [ n ];
                 };
+                # Nomad keeps no copy of the task's output: no `nomad logmon` process
+                # beside every task (about 19 MiB each), and `nomad alloc logs` has
+                # nothing to show. The app's own output is its container's journal,
+                # which is shipped to Loki (modules/logging.nix) and read with
+                # `avc app logs`. The runner writes the little it says to the host's
+                # journal instead (modules/app-runner.sh), where Nomad sends its stdout
+                # to /dev/null.
+                LogConfig.Disabled = true;
                 KillSignal = "SIGTERM";
                 KillTimeout = seconds app.nomad.killTimeoutSeconds;
                 Resources = {

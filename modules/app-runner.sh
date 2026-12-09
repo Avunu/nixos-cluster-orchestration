@@ -18,14 +18,31 @@
 #   3  the container stopped cleanly, or its start was cancelled, but not because Nomad
 #      asked: an operator's `systemctl stop`, another node's acquire asking this one to
 #      release it (modules/app-state.nix), the fence, or the guest powering off
-# Before it exits it says what systemd knows of the unit, on the task's stdout
-# (`nomad alloc logs`), and where the rest is.
+# Before it exits it says what systemd knows of the unit, and where the rest is: on its
+# stdout, or in the host's journal as cluster-app-run@<app> where its stdout is
+# /dev/null, which is how Nomad runs it (the task's log collection is off,
+# lib/mk-app-container.nix).
 
 if [ $# -ne 1 ] || [[ ! $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   echo "usage: cluster-app-run <app>" >&2
   exit 2
 fi
 unit="container@$1.service"
+
+# Where what it says goes. Not a pipe into systemd-cat for the whole run: Nomad's
+# SIGTERM is for the runner, and a logger beside it that went first would take the
+# report of the stop with it.
+to_journal=""
+if [ /proc/self/fd/1 -ef /dev/null ]; then
+  to_journal="cluster-app-run@$1"
+fi
+say() {
+  if [ -n "$to_journal" ]; then
+    printf '%s\n' "$*" | systemd-cat -t "$to_journal" || true
+  else
+    printf '%s\n' "$*"
+  fi
+}
 # The invocation of the unit this runner last saw running, if any.
 seen=""
 
@@ -46,25 +63,25 @@ props() {
 dep_failed=""
 report() {
   local dep inv
-  echo "cluster-app-run: $unit: $(props "$unit" ActiveState SubState Result ExecMainCode ExecMainStatus)"
+  say "cluster-app-run: $unit: $(props "$unit" ActiveState SubState Result ExecMainCode ExecMainStatus)"
   for dep in $(systemctl show -p Requires -p BindsTo --value "$unit" 2>/dev/null); do
     if systemctl is-failed --quiet "$dep" 2>/dev/null; then
       dep_failed=$dep
-      echo "cluster-app-run: it needs $dep, which failed: $(props "$dep" Result ExecMainCode ExecMainStatus)"
+      say "cluster-app-run: it needs $dep, which failed: $(props "$dep" Result ExecMainCode ExecMainStatus)"
     fi
   done
   # A unit that stopped cleanly may have been unloaded, and forgotten its invocation:
   # then the last one this runner saw.
   inv=$(show InvocationID)
   inv=${inv:-$seen}
-  echo "cluster-app-run: the journal, on $(</proc/sys/kernel/hostname):" \
+  say "cluster-app-run: the journal, on $(</proc/sys/kernel/hostname):" \
     "journalctl -u $unit${inv:+ _SYSTEMD_INVOCATION_ID=$inv}"
 }
 
 # shellcheck disable=SC2329 # the trap runs it
 on_stop() {
   trap '' TERM INT
-  echo "cluster-app-run: asked to stop ($1): stopping $unit"
+  say "cluster-app-run: asked to stop ($1): stopping $unit"
   systemctl stop "$unit" || true
   report
   exit 0
@@ -85,7 +102,7 @@ trap 'on_stop INT' INT
 # older generation that Nomad placed a new app on.
 if ! systemctl start --no-block "$unit"; then
   report
-  echo "cluster-app-run: systemd would not start $unit"
+  say "cluster-app-run: systemd would not start $unit"
   exit 1
 fi
 
@@ -118,16 +135,16 @@ done
 # new [RAN].
 report
 if [ "$state" = failed ]; then
-  echo "cluster-app-run: $unit failed"
+  say "cluster-app-run: $unit failed"
   exit 1
 fi
 if [ -n "$dep_failed" ]; then
-  echo "cluster-app-run: $unit never started: $dep_failed failed"
+  say "cluster-app-run: $unit never started: $dep_failed failed"
   exit 1
 fi
 if [ -n "$seen" ]; then
-  echo "cluster-app-run: $unit stopped, and not because Nomad asked"
+  say "cluster-app-run: $unit stopped, and not because Nomad asked"
 else
-  echo "cluster-app-run: $unit stopped before it was seen running, and not because Nomad asked"
+  say "cluster-app-run: $unit stopped before it was seen running, and not because Nomad asked"
 fi
 exit 3
