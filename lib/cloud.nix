@@ -19,6 +19,13 @@
 #                object VERSION, and the state backup's bucket is versioned, with
 #                versions past `noncurrentDays` expired: a node taken over can hide what
 #                is there, not destroy it.
+#   MinIO        the nightly backup's bucket (`backup.target`), and the state backup's
+#                when it is on the same server: a MinIO-compatible one (MinIO itself,
+#                PGSTY Silo), reached with its admin API. Per bucket: the bucket,
+#                versioned, hidden versions expired after `noncurrentDays`; a user of
+#                its own, whose name and secret are the nodes' key pair; and a policy
+#                that reaches this bucket and no other, without
+#                `s3:DeleteObjectVersion` or any change to the bucket's own settings.
 #   Cloudflare   per app with a hostname: its tunnel (locally configured, as the
 #                container expects), a proxied CNAME per hostname in a zone the
 #                topology lists, and for FreeIPA the private route to its address. The
@@ -35,6 +42,9 @@
 # `tunnel.id` gets an `import` block for it, which is a no-op once it is in the state,
 # and its secret and name are left as they are. A DNS record made by hand has no id the
 # topology knows, so it is imported by hand or deleted first (`avc cloud tofu import`).
+# So is a bucket that exists already, the backup's on a MinIO server among them: an
+# `import` block for one would fail the plan where the bucket does not exist yet, so
+# adopting one is `avc cloud tofu "import minio_s3_bucket.backup <bucket>"`, once.
 #
 # Buckets and tunnels carry `prevent_destroy`: removing one from the topology fails the
 # plan instead of deleting client data.
@@ -47,6 +57,7 @@
 let
   cloud = topology.cloud or { };
   ovh = cloud.ovh or null;
+  minio = cloud.minio or null;
   cf = cloud.cloudflare or null;
 
   reference = clusterLib.net.referenceNode topology;
@@ -151,8 +162,26 @@ let
   );
 
   # What a user may do, in its one bucket. Everything restic and JuiceFS need, deleting
-  # an object included (a prune, a file removed), and not `s3:DeleteObjectVersion`: on
-  # a versioned bucket a delete then hides, and nothing of this user's destroys.
+  # an object included (a prune, a lock removed, a file removed), and not
+  # `s3:DeleteObjectVersion`: on a versioned bucket a delete then hides, and nothing of
+  # this user's destroys. Nor anything that changes the bucket itself (its versioning,
+  # lifecycle or policy), which would undo that.
+  bucketActions = [
+    "s3:GetObject"
+    "s3:PutObject"
+    "s3:DeleteObject"
+    "s3:ListBucket"
+    "s3:GetBucketLocation"
+    "s3:ListBucketMultipartUploads"
+    "s3:ListMultipartUploadParts"
+    "s3:AbortMultipartUpload"
+  ];
+  # The bucket and its objects: the bucket-level actions are checked against the bare
+  # ARN, the object-level ones against `<bucket>/*`.
+  bucketResources = name: [
+    "arn:aws:s3:::${name}"
+    "arn:aws:s3:::${name}/*"
+  ];
   policyFor =
     name:
     builtins.toJSON {
@@ -160,20 +189,8 @@ let
         {
           Sid = "ThisBucketOnly";
           Effect = "Allow";
-          Action = [
-            "s3:GetObject"
-            "s3:PutObject"
-            "s3:DeleteObject"
-            "s3:ListBucket"
-            "s3:GetBucketLocation"
-            "s3:ListBucketMultipartUploads"
-            "s3:ListMultipartUploadParts"
-            "s3:AbortMultipartUpload"
-          ];
-          Resource = [
-            "arn:aws:s3:::${name}"
-            "arn:aws:s3:::${name}/*"
-          ];
+          Action = bucketActions;
+          Resource = bucketResources name;
         }
       ];
     };
@@ -219,6 +236,130 @@ let
         }
       ];
     }) versioned;
+  };
+
+  # ── A MinIO-compatible server ──────────────────────────────────────────────
+  # The backup buckets, where the server is the backup target's: the nightly one is
+  # meant to be away from the nodes and their provider, and a MinIO server of the
+  # operator's own is a usual such place. JuiceFS's buckets stay where they are.
+  target = topology.backup.target or null;
+  minioEndpoint = lib.removeSuffix "/" (
+    minio.endpoint or (
+      if target != null && target ? endpoint then
+        target.endpoint
+      else
+        throw "topology.cloud.minio.endpoint: not set, and backup.target has no endpoint to default to"
+    )
+  );
+  # http(s)://host[:port], which the provider takes as a host and a flag.
+  minioUrl =
+    let
+      m = builtins.match "(https?)://([^/]+)" minioEndpoint;
+    in
+    if m == null then
+      throw "topology.cloud.minio.endpoint: \"${minioEndpoint}\" is not http(s)://host[:port]"
+    else
+      {
+        ssl = lib.head m == "https";
+        server = lib.elemAt m 1;
+      };
+  onMinio =
+    t: t != null && (t.type or "") == "s3" && lib.removeSuffix "/" (t.endpoint or "") == minioEndpoint;
+  minioTargets = lib.filter onMinio [
+    target
+    (state.target or null)
+  ];
+  minioBuckets =
+    if minio == null then
+      { }
+    else if minioTargets == [ ] then
+      throw "topology.cloud.minio: neither backup.target nor backup.state.target is an s3 target on ${minioEndpoint}, so there is nothing to make there"
+    else
+      lib.optionalAttrs (onMinio target) {
+        backup = {
+          name = target.bucket;
+          user = "${clusterName}-backup";
+          vars = {
+            access = "backup-target/access-key";
+            secret = "backup-target/secret-key";
+          };
+        };
+      }
+      // lib.optionalAttrs (state != null && onMinio state.target) {
+        state_backup = {
+          name = state.target.bucket;
+          user = "${clusterName}-state-backup";
+          vars = {
+            access = "backup-state-target/access-key";
+            secret = "backup-state-target/secret-key";
+          };
+        };
+      };
+
+  # The same actions as above. MinIO (and Silo, which refuses a policy MinIO would let
+  # pass) checks a bucket-level action against the bare bucket ARN, and wants the
+  # policy language's version named.
+  minioPolicyFor =
+    name:
+    builtins.toJSON {
+      Version = "2012-10-17";
+      Statement = [
+        {
+          Sid = "ThisBucketOnly";
+          Effect = "Allow";
+          Action = bucketActions;
+          Resource = bucketResources name;
+        }
+      ];
+    };
+
+  minioResources = lib.optionalAttrs (minioBuckets != { }) {
+    minio_s3_bucket = lib.mapAttrs (_: b: {
+      bucket = b.name;
+      lifecycle.prevent_destroy = true;
+    }) minioBuckets;
+    # Removing this would suspend versioning, and the next prune would destroy.
+    minio_s3_bucket_versioning = lib.mapAttrs (k: _: {
+      bucket = ref "minio_s3_bucket" k "bucket";
+      versioning_configuration = [ { status = "Enabled"; } ];
+      lifecycle.prevent_destroy = true;
+    }) minioBuckets;
+    # A hidden version is kept `noncurrentDays`, then expired. A delete marker left with
+    # no version behind it (every pack a prune removed, once its version has expired)
+    # is removed. No rule aborts an upload abandoned halfway: MinIO's lifecycle has no
+    # such action (the server drops the element; `minio_ilm_policy` keeps it only in
+    # the state), and the server removes those uploads itself, by its
+    # `api stale_uploads_expiry` (a day by default).
+    minio_ilm_policy = lib.mapAttrs (k: _: {
+      bucket = ref "minio_s3_bucket" k "bucket";
+      rule = [
+        {
+          id = "expire-hidden-versions";
+          status = "Enabled";
+          noncurrent_expiration = [ { days = "${toString (minio.noncurrentDays or 30)}d"; } ];
+          expired_object_delete_marker = true;
+        }
+      ];
+      depends_on = [ "minio_s3_bucket_versioning.${k}" ];
+    }) minioBuckets;
+    # The nodes' user. MinIO's user is a key pair itself: its name is the access key,
+    # and the secret the provider makes for it is kept in the state and never changed
+    # by a later plan (only `update_secret` would).
+    minio_iam_user = lib.mapAttrs (_: b: { name = b.user; }) minioBuckets;
+    minio_iam_policy = lib.mapAttrs (_: b: {
+      name = b.user;
+      policy = minioPolicyFor b.name;
+    }) minioBuckets;
+    minio_iam_user_policy_attachment = lib.mapAttrs (k: _: {
+      user_name = ref "minio_iam_user" k "name";
+      policy_name = ref "minio_iam_policy" k "name";
+    }) minioBuckets;
+  };
+  # Read at every plan: only an admin may list the server's users, and an operator
+  # account that cannot fails here, before anything is made, rather than halfway
+  # through an apply with a bucket made and no user for it.
+  minioData = lib.optionalAttrs (minio != null) {
+    minio_iam_users.admin_rights.name_prefix = clusterName;
   };
 
   # ── Cloudflare ─────────────────────────────────────────────────────────────
@@ -335,16 +476,22 @@ let
       };
     };
 
-  resources = lib.recursiveUpdate (lib.recursiveUpdate ovhResources ovhLifecycle) cfResources;
+  resources = lib.foldl' lib.recursiveUpdate { } [
+    ovhResources
+    ovhLifecycle
+    minioResources
+    cfResources
+  ];
 in
 {
   # Whether there is anything to run OpenTofu for.
-  enabled = ovh != null || cf != null;
+  enabled = ovh != null || minio != null || cf != null;
 
   config = {
     terraform = {
       required_providers =
         lib.optionalAttrs (ovh != null) { ovh.source = "ovh/ovh"; }
+        // lib.optionalAttrs (minio != null) { minio.source = "aminueza/minio"; }
         // lib.optionalAttrs (cf != null) {
           cloudflare.source = "cloudflare/cloudflare";
           random.source = "hashicorp/random";
@@ -355,9 +502,19 @@ in
     };
     provider =
       lib.optionalAttrs (ovh != null) { ovh.endpoint = ovh.endpoint; }
+      // lib.optionalAttrs (minio != null) {
+        # The operator's account is not here: avc passes it in MINIO_USER and
+        # MINIO_PASSWORD.
+        minio = {
+          minio_server = minioUrl.server;
+          minio_ssl = minioUrl.ssl;
+          minio_region = (lib.head minioTargets).region or "us-east-1";
+        };
+      }
       // lib.optionalAttrs (cf != null) { cloudflare = { }; };
   }
   // lib.optionalAttrs (resources != { }) { resource = resources; }
+  // lib.optionalAttrs (minioData != { }) { data = minioData; }
   // lib.optionalAttrs (tunneled != { }) {
     # Adopt the tunnel an app already names. Nothing happens for one already adopted.
     "import" = lib.mapAttrsToList (app: a: {
@@ -377,6 +534,16 @@ in
           sensitive = true;
         };
       }) buckets
+      // lib.concatMapAttrs (k: _: {
+        "minio_${k}_access_key" = {
+          value = ref "minio_iam_user" k "name";
+          sensitive = true;
+        };
+        "minio_${k}_secret_key" = {
+          value = ref "minio_iam_user" k "secret";
+          sensitive = true;
+        };
+      }) minioBuckets
       // lib.mapAttrs' (
         app: _:
         lib.nameValuePair "tunnel_${slug app}" {
@@ -392,10 +559,15 @@ in
   # Where each output belongs. avc reads this, never the configuration.
   writeback = {
     # output name -> secret (generator/file), written when the value differs.
-    vars = lib.concatMapAttrs (k: b: {
-      "s3_${k}_access_key" = b.vars.access;
-      "s3_${k}_secret_key" = b.vars.secret;
-    }) buckets;
+    vars =
+      lib.concatMapAttrs (k: b: {
+        "s3_${k}_access_key" = b.vars.access;
+        "s3_${k}_secret_key" = b.vars.secret;
+      }) buckets
+      // lib.concatMapAttrs (k: b: {
+        "minio_${k}_access_key" = b.vars.access;
+        "minio_${k}_secret_key" = b.vars.secret;
+      }) minioBuckets;
     # A tunnel made here, for an app that named none: its id into apps/<app>.json, and
     # the connector's credentials file into the app's var. One that was adopted has
     # both already, and the secret in the state is not its own.

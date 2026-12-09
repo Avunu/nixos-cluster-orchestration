@@ -142,7 +142,8 @@
   # number from 3.
   # What `avc cloud` provisions at the providers, from the rest of this file and the
   # apps (the library's lib/cloud.nix). Leave a provider out and nothing of its is
-  # touched. The credentials are vars no node holds: `cloud-ovh`, `cloud-cloudflare`.
+  # touched. The credentials are vars no node holds: `cloud-ovh`, `cloud-minio`,
+  # `cloudflare/provision-token`.
   # cloud = {
   #   ovh = {
   #     # The API's name for where the account is: ovh-us, ovh-eu or ovh-ca.
@@ -151,6 +152,14 @@
   #     project = "00000000000000000000000000000000";
   #     region = "US-EAST-VA";
   #     # How long a deleted or overwritten object stays recoverable in a versioned bucket.
+  #     noncurrentDays = 30;
+  #   };
+  #   # A MinIO-compatible server (MinIO, PGSTY Silo) where the nightly backup goes: its
+  #   # bucket, versioned, and a user for the nodes that cannot delete a version. The
+  #   # operator's account on it needs consoleAdmin.
+  #   minio = {
+  #     # The server's S3 endpoint; backup.target.endpoint unless set.
+  #     endpoint = "https://backup.example.net";
   #     noncurrentDays = 30;
   #   };
   #   cloudflare = {

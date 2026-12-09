@@ -76,6 +76,25 @@ in
       files.application-secret.deploy = false;
       files.consumer-key.deploy = false;
     };
+    # An admin account on the MinIO-compatible server of `topology.cloud.minio`: what
+    # makes the backup buckets, their users and policies there. It needs the server's
+    # admin API (MinIO's `consoleAdmin` policy, or one as wide), which is why it is an
+    # operator secret like the two above, on no node. The nodes get the bucket's own
+    # user, which `avc cloud apply` writes into `backup-target`.
+    cloud-minio = lib.mkIf ((topology.cloud.minio or null) != null) {
+      share = true;
+      prompts.access-key = {
+        description = "MinIO server: the operator's admin access key or user name (avc cloud; consoleAdmin)";
+        persist = true;
+      };
+      prompts.secret-key = {
+        description = "MinIO server: the operator's admin secret key or password";
+        type = "hidden";
+        persist = true;
+      };
+      files.access-key.deploy = false;
+      files.secret-key.deploy = false;
+    };
     # What OpenTofu's state (cloud/terraform.tfstate in the site's repository) is
     # encrypted with: it holds every key pair and tunnel secret the providers issued.
     # Bound to that file: a new passphrase reads none of it.

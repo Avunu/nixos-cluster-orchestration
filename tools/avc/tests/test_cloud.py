@@ -157,3 +157,59 @@ def test_no_provider_is_said_plainly(ctx, monkeypatch):
     monkeypatch.setattr(proc, "out", lambda *a, **k: json.dumps({"enabled": False}))
     with pytest.raises(AvcError, match="topology.cloud"):
         cloud.load(ctx)
+
+
+def minio_site(providers):
+    return {
+        "config": {"terraform": {"required_providers": providers}},
+        "writeback": {"machine": "node1", "unmanagedHosts": [], "vars": {}, "tunnels": {}},
+    }
+
+
+def test_the_minio_account_reaches_tofu_in_its_environment_only(ctx, monkeypatch):
+    values = {
+        "cloud-state/passphrase": "0123456789abcdef" * 4,
+        "cloud-minio/access-key": "operator\n",
+        "cloud-minio/secret-key": "operator-secret\n",
+        "cloudflare/provision-token": "token\n",
+    }
+    monkeypatch.setattr(secretstore, "get_value", lambda root, machine, var_id: values[var_id])
+    env = cloud.environment(ctx, minio_site({"minio": {"source": "aminueza/minio"}}))
+    assert env["MINIO_USER"] == "operator" and env["MINIO_PASSWORD"] == "operator-secret"
+    # Without cloud.minio nothing of it is read, or asked for.
+    env = cloud.environment(ctx, minio_site({"cloudflare": {"source": "cloudflare/cloudflare"}}))
+    assert "MINIO_USER" not in env and "MINIO_PASSWORD" not in env
+
+
+def test_a_minio_account_without_admin_rights_is_named(ctx, monkeypatch):
+    site = minio_site({"minio": {"source": "aminueza/minio"}})
+    monkeypatch.setattr(cloud, "environment", lambda ctx, c: {})
+    monkeypatch.setattr(cloud, "init", lambda d, env: None)
+
+    def tofu(d, env, *args, capture=False):
+        raise AvcError("tofu plan failed (1)")
+
+    monkeypatch.setattr(cloud, "tofu", tofu)
+    with pytest.raises(AvcError, match="consoleAdmin"):
+        cloud.make_plan(ctx, site)
+    # Another provider's failure is its own.
+    with pytest.raises(AvcError) as e:
+        cloud.make_plan(ctx, minio_site({"ovh": {"source": "ovh/ovh"}}))
+    assert "consoleAdmin" not in str(e.value)
+
+
+def test_a_secret_the_state_does_not_hold_is_not_written(ctx, monkeypatch):
+    # A MinIO user brought in with `tofu import` has no secret in the state: the nodes'
+    # key stays what it was rather than becoming empty.
+    site = minio_site({"minio": {"source": "aminueza/minio"}})
+    site["writeback"]["vars"] = {
+        "minio_backup_access_key": "backup-target/access-key",
+        "minio_backup_secret_key": "backup-target/secret-key",
+    }
+    written = {}
+    monkeypatch.setattr(secretstore, "get_value", lambda root, machine, var_id: "old\n")
+    monkeypatch.setattr(secretstore, "set_value", lambda root, machine, var_id, value: written.__setitem__(var_id, value))
+    monkeypatch.setattr(secretstore, "rekey", lambda root: None)
+    outputs = {"minio_backup_access_key": {"value": "site-backup"}, "minio_backup_secret_key": {"value": ""}}
+    cloud.write_back(ctx, site, outputs)
+    assert written == {"backup-target/access-key": "site-backup"}
