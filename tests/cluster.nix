@@ -696,6 +696,7 @@ pkgs.testers.runNixOSTest {
                           f" -address=https://{NODE1}:4646 app-probe")
             after: dict = {}
             stops: dict = {}
+            mounts: dict = {}
             for n in NODES:
                 n.wait_until_succeeds(
                     "systemctl is-active --quiet container@probe.service"
@@ -705,10 +706,17 @@ pkgs.testers.runNixOSTest {
                 after[n.name] = n.succeed("systemctl show -p InvocationID --value container@probe.service").strip()
                 log = n.succeed(f"journalctl -u container@probe.service --after-cursor='{jmark[n.name]}' --no-pager -o cat")
                 stops[n.name] = ("Deactivated successfully" in log, "Failed with result" in log)
-            print(f"nomad job restart: before={before} after={after} (deactivated cleanly, failed)={stops}")
+                # Its mount went with it, and went cleanly: the client unmounted itself on
+                # SIGTERM rather than waiting 30 s for an unmount it could not run and
+                # leaving the unit failed with exit 11 (modules/storage-juicefs.nix).
+                mlog = n.succeed(f"journalctl -u juicefs-mount-probe.service --after-cursor='{jmark[n.name]}' --no-pager -o cat")
+                mounts[n.name] = ("Deactivated successfully" in mlog,
+                                  "Failed with result" in mlog or "umount does not finish" in mlog)
+            print(f"nomad job restart: before={before} after={after} (deactivated cleanly, failed)={stops} mounts={mounts}")
             control("job-restart-stops-cleanly",
-                    all(after[k] != before[k] for k in before) and all(ok and not bad for ok, bad in stops.values()),
-                    f"before={before} after={after} (deactivated cleanly, failed)={stops}")
+                    all(after[k] != before[k] for k in before) and all(ok and not bad for ok, bad in stops.values())
+                    and all(ok and not bad for ok, bad in mounts.values()),
+                    f"before={before} after={after} (deactivated cleanly, failed)={stops} mounts={mounts}")
 
         with subtest("stop-during-start: Nomad stops an app whose container is still starting, and the start ends"):
             # The runner queues the start and waits in a builtin, so its trap runs at once

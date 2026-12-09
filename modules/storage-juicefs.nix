@@ -137,10 +137,24 @@ let
   # launchMount): as many open files as the kernel allows up to 100000, and out of the
   # OOM killer's reach, since a client it killed takes every file under its mount
   # with it.
-  clientLimits = {
+  #
+  # And what it did with the client's exit 11 (meta.UmountCode): a success. The client
+  # exits 11 when its volume's UUID changes or it is no longer formatted, and when a
+  # SIGTERM's unmount has not finished in 30 seconds. Without this every stop that took
+  # that long left the unit failed, for UnitFailed to page on and for a switch to count
+  # against the host, on a node the app had merely left.
+  clientService = {
     LimitNOFILE = 100000;
     OOMScoreAdjust = -1000;
+    SuccessExitStatus = [ 11 ];
   };
+
+  # The client unmounts itself on SIGTERM with `umount -l` (or `fusermount -uz`),
+  # looked up in its PATH (cmd/umount.go, doUmount), and a unit's PATH has neither.
+  # Without it the unmount fails, the client waits 30 seconds for it and exits 11: every
+  # app's stop took that long [RAN, checks.cluster]. The supervisor hid this by
+  # unmounting after it and exiting 0, with the same failing lookup.
+  clientPath = [ pkgs.util-linux ];
 
   # An app's mount is up when this returns: the client is spawned first, and mounts
   # a moment later. Root only, as the cluster volume is (jfs-health says why).
@@ -208,7 +222,8 @@ in
           # else, including an unreachable metadata engine (exit 4), is retried.
           RestartPreventExitStatus = [ 3 ];
         }
-        // clientLimits;
+        // clientService;
+        path = clientPath;
       };
 
       # Containers that bind-mount /mnt/jfs order After this (mkAppContainer);
@@ -419,7 +434,8 @@ in
               # down (BindsTo), Nomad starts the app again, and that starts this.
               Restart = "no";
             }
-            // clientLimits;
+            // clientService;
+            path = clientPath;
           }
         ) appVolumes
       );
