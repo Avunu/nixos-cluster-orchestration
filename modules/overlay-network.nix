@@ -199,6 +199,14 @@ let
         meta ibrname "br-app" ether type ip udp sport 67 drop
         meta ibrname "br-app" arp saddr ip ${node.appBridgeIp} drop
         meta ibrname "br-app" ip saddr ${node.appBridgeIp} drop
+        # br-wan has one port, the WAN NIC; the containers' WAN links are ipvlan slaves,
+        # not ports. A frame from any other port is dropped here, before the bridge
+        # learns its source MAC. A container started before the ipvlan link came in
+        # keeps its bridged veth on br-wan until it next starts, and nothing else
+        # polices that veth any more: from it, a container that sent as the gateway's
+        # MAC would move the gateway onto its own port in br-wan's forwarding table,
+        # and the host's own traffic to the gateway with it.
+        meta ibrname "br-wan" iifname != "${node.wanInterface}" drop
       }
 
       chain forward {
@@ -242,7 +250,7 @@ let
   # host on its public addresses there, and override the host's neighbour entry for
   # its gateway with a forged advert, cutting the node off. No frame from outside
   # carries br-wan's own MAC as its source, nor a multicast one, so both are dropped
-  # at br-wan's ingress (`public-v6-ssh-filtered`). In tc rather than the nftables
+  # at br-wan's ingress (`host-deaf-to-containers`). In tc rather than the nftables
   # ruleset: the hook is bound to the device, which the ruleset is loaded before, and
   # every reload of the ruleset flushes it.
   #
@@ -434,8 +442,8 @@ in
         # frame from any MAC but the server's own is dropped) sees the bridge as that
         # NIC, as it saw the NIC before. Left to networkd, a bridge takes a MAC made
         # from the machine-id, and the node boots with no network at all; left to the
-        # kernel, it takes the lowest of its ports'. The topology says it (wanMac), since the NIC's own is not known at
-        # evaluation; `avc boot install` checks it against the machine before it wipes.
+        # kernel, it takes the lowest of its ports'. The topology says it (wanMac), since
+        # the NIC's own is not known at evaluation; `avc boot install` checks it against the machine before it wipes.
         "05-br-wan".netdevConfig = {
           Name = "br-wan";
           Kind = "bridge";
@@ -646,7 +654,7 @@ in
     };
 
     # What the host keeps for itself on the containers' WAN link (wanReserveScript
-    # above). container@ is ordered after it, and won't start without wan-rsv
+    # above). container@ is ordered after it, and won't start unless it succeeded
     # (lib/mk-app-container.nix).
     systemd.services.wan-reserve = {
       description = "Hold the host's own addresses back from the containers' WAN link";

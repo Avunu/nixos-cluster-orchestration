@@ -58,7 +58,9 @@
 #                                 as OVH's does: a veth on br-wan with a MAC of its
 #                                 own (the containers' old WAN link) gets no neighbour
 #                                 advert for fe80::1 and no IPv6 at all, while the node
-#                                 and every container on its ipvlan link have both
+#                                 and every container on its ipvlan link have both. As
+#                                 the node has it, that veth's frames never leave
+#                                 br-wan: it takes frames from its NIC alone
 #   wan-link-is-ipvlan            each container's WAN link is an L2 ipvlan slave of
 #                                 br-wan, with br-wan's MAC (the topology's wanMac) and
 #                                 only its own fixed link-local address
@@ -841,16 +843,44 @@ pkgs.testers.runNixOSTest {
                           f" && ip -n ci-old -6 addr add {PREFIX['node1']}::b0/{PLEN} dev ci-old1 nodad"
                           " && ip -n ci-old -6 route add default via fe80::1 dev ci-old1 onlink")
             node1.wait_until_succeeds("ip -n ci-old -6 -o addr show dev ci-old1 scope link | grep -qv tentative", timeout=30)
+
+            # What reaches the gateway from this veth's MAC, counted on the gateway.
+            wan.succeed("nft insert rule netdev ovh in ether saddr 02:76:77:01:00:b0 counter")
+
+            def gw_dropped():
+                out = wan.succeed("nft list chain netdev ovh in")
+                m = re.search(r"ether saddr 02:76:77:01:00:b0 counter packets (\d+)", out)
+                assert m, out
+                return int(m.group(1))
+
+            # First as the node has it: br-wan takes frames from its NIC alone, so this
+            # veth's (a container's from before the ipvlan link, until it restarts)
+            # never reach the gateway at all.
+            before = gw_dropped()
+            host_out = node1.execute(f"ip netns exec ci-old ping -6 -c3 -W2 {NET6}")[0] == 0
+            host_drop = gw_dropped() - before
+            # Then let it through the node, to see what the gateway itself does with it.
+            node1.succeed('nft insert rule bridge guard prerouting iifname "ci-old0" accept')
+            node1.succeed("ip -n ci-old -6 neigh flush dev ci-old1")
+            before = gw_dropped()
             old_out = node1.execute(f"ip netns exec ci-old ping -6 -c3 -W2 {NET6}")[0] == 0
+            gw_drop = gw_dropped() - before
             old_gw = node1.succeed(f"ip -n ci-old -6 neigh show {GW6} dev ci-old1").strip()
+            handle = node1.succeed("nft -a list chain bridge guard prerouting"
+                                   " | awk '/iifname \"ci-old0\" accept/ {print $NF}'").strip()
+            node1.succeed(f"nft delete rule bridge guard prerouting handle {handle}")
             node1.succeed("ip netns del ci-old")
             node_out = node1.execute(f"ping -6 -c2 -W2 {NET6}")[0] == 0
             ctr_out = try_in(node1, "plain", f"ping -6 -c2 -W2 {NET6}")[0] == 0
-            dropped = wan.succeed("nft list chain netdev ovh in").strip()
-            detail = (f"a veth with its own MAC: egress {old_out}, its neighbour entry for {GW6} {old_gw!r};"
-                      f" the node: {node_out}; plain on its ipvlan link: {ctr_out}; the gateway's filter: {dropped}")
+            detail = (f"a veth on br-wan as the node has it: egress {host_out}, {host_drop} frames dropped at the"
+                      f" gateway; let through the node: egress {old_out}, {gw_drop} frames dropped at the gateway,"
+                      f" its neighbour entry for {GW6} {old_gw!r}; the node: {node_out};"
+                      f" plain on its ipvlan link: {ctr_out}")
             print(f"gateway-is-ovh-faithful: {detail}")
-            control("gateway-is-ovh-faithful", not old_out and "lladdr" not in old_gw and node_out and ctr_out, detail)
+            control("gateway-is-ovh-faithful",
+                    not host_out and host_drop == 0
+                    and not old_out and gw_drop > 0 and "lladdr" not in old_gw
+                    and node_out and ctr_out, detail)
 
         with subtest("wan-link-is-ipvlan: an L2 ipvlan slave with br-wan's MAC and its own link-local address"):
             br_mac = json.loads(node1.succeed("ip -j link show br-wan"))[0]["address"]

@@ -336,7 +336,7 @@ let
         && builtins.elem "wan-reserve.service" c.systemd.services."container@probe".after
         && builtins.elem "wan-reserve.service" c.systemd.services."container@probe".wants
         &&
-          lib.any (lib.hasInfix "test -e /sys/class/net/wan-rsv")
+          lib.any (lib.hasInfix "is-active --quiet wan-reserve.service")
             c.systemd.services."container@probe".serviceConfig.ExecStartPre
         # Wants, so a restart of wan-reserve restarts no app.
         && !(builtins.elem "wan-reserve.service" (c.systemd.services."container@probe".requires or [ ]));
@@ -352,6 +352,9 @@ let
       name = "no bridged WAN veth is left";
       ok =
         !(hasRule "vw-")
+        # and br-wan takes frames from its NIC alone: a veth a container started
+        # before the ipvlan link still has there is dropped before the bridge learns.
+        && hasRule ''meta ibrname "br-wan" iifname != "${node.wanInterface}" drop''
         && !(c.systemd.network.networks ? "51-veth-wan")
         && lib.all (net: !(lib.hasInfix "vw-" (net.matchConfig.Name or ""))) (
           lib.attrValues c.systemd.network.networks

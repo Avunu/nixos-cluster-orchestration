@@ -681,8 +681,10 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       ExecStartPre = [
         "${pkgs.coreutils}/bin/rm -f ${degradedMarker}"
         "${deployMetric} 0"
-        # No container on br-wan's ipvlan port before the host's addresses are held.
-        "${pkgs.coreutils}/bin/test -e /sys/class/net/wan-rsv"
+        # No container on br-wan's ipvlan port before the host's addresses are held:
+        # wan-reserve finished, not merely wan-rsv made. Wants above starts it, but
+        # does not stop this unit from starting when it failed half-way.
+        "${config.systemd.package}/bin/systemctl is-active --quiet wan-reserve.service"
       ]
       ++ optional (
         bindSources != [ ]
