@@ -157,3 +157,42 @@ def test_no_provider_is_said_plainly(ctx, monkeypatch):
     monkeypatch.setattr(proc, "out", lambda *a, **k: json.dumps({"enabled": False}))
     with pytest.raises(AvcError, match="topology.cloud"):
         cloud.load(ctx)
+
+
+def minio_site(providers):
+    return {
+        "config": {"terraform": {"required_providers": providers}},
+        "writeback": {"machine": "node1", "unmanagedHosts": [], "vars": {}, "tunnels": {}},
+    }
+
+
+def test_the_minio_account_reaches_tofu_in_its_environment_only(ctx, monkeypatch):
+    values = {
+        "cloud-state/passphrase": "0123456789abcdef" * 4,
+        "cloud-minio/access-key": "operator\n",
+        "cloud-minio/secret-key": "operator-secret\n",
+        "cloudflare/provision-token": "token\n",
+    }
+    monkeypatch.setattr(secretstore, "get_value", lambda root, machine, var_id: values[var_id])
+    env = cloud.environment(ctx, minio_site({"minio": {"source": "aminueza/minio"}}))
+    assert env["MINIO_USER"] == "operator" and env["MINIO_PASSWORD"] == "operator-secret"
+    # Without cloud.minio nothing of it is read, or asked for.
+    env = cloud.environment(ctx, minio_site({"cloudflare": {"source": "cloudflare/cloudflare"}}))
+    assert "MINIO_USER" not in env and "MINIO_PASSWORD" not in env
+
+
+def test_a_minio_account_without_admin_rights_is_named(ctx, monkeypatch):
+    site = minio_site({"minio": {"source": "aminueza/minio"}})
+    monkeypatch.setattr(cloud, "environment", lambda ctx, c: {})
+    monkeypatch.setattr(cloud, "init", lambda d, env: None)
+
+    def tofu(d, env, *args, capture=False):
+        raise AvcError("tofu plan failed (1)")
+
+    monkeypatch.setattr(cloud, "tofu", tofu)
+    with pytest.raises(AvcError, match="consoleAdmin"):
+        cloud.make_plan(ctx, site)
+    # Another provider's failure is its own.
+    with pytest.raises(AvcError) as e:
+        cloud.make_plan(ctx, minio_site({"ovh": {"source": "ovh/ovh"}}))
+    assert "consoleAdmin" not in str(e.value)

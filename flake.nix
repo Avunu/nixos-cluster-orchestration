@@ -655,6 +655,7 @@
               };
               tofu = pkgs.opentofu.withPlugins (ps: [
                 ps.ovh_ovh
+                ps.aminueza_minio
                 ps.cloudflare_cloudflare
                 ps.hashicorp_random
               ]);
@@ -694,7 +695,21 @@
                 want '.resource.ovh_cloud_project_storage.wordpress_media.versioning.status == "enabled"' "a versioned WordPress media mirror"
                 want '.resource.ovh_cloud_project_user_s3_policy.wordpress_media.policy | fromjson | .Statement[0].Action | index("s3:DeleteObjectVersion") | not' "a mirror user that cannot delete a version"
                 want '.resource.ovh_cloud_project_storage.wordpress_dev_restore.name == "fixture-juicefs-wordpress-dev-restore"' "the WordPress dev-restore bucket"
+                want '.provider.minio == {"minio_server": "backup.example.net", "minio_ssl": true, "minio_region": "us-east-1"}' "the MinIO server, from its endpoint, and no account"
+                want '.resource.minio_s3_bucket.backup == {"bucket": "${fixtureTopology.backup.target.bucket}", "lifecycle": {"prevent_destroy": true}}' "the nightly backup's bucket on the MinIO server"
+                want '.resource.minio_s3_bucket_versioning.backup.versioning_configuration == [{"status": "Enabled"}] and .resource.minio_s3_bucket_versioning.backup.lifecycle.prevent_destroy' "a versioned backup bucket that stays versioned"
+                want '.resource.minio_ilm_policy.backup.rule == [{"id": "expire-hidden-versions", "status": "Enabled", "noncurrent_expiration": [{"days": "30d"}], "expired_object_delete_marker": true}]' "hidden versions expired after noncurrentDays"
+                want '.resource.minio_iam_user.backup == {"name": "fixture-backup"}' "a user of the backup bucket's own"
+                want '.resource.minio_iam_policy.backup.policy | fromjson | .Version == "2012-10-17" and (.Statement | length == 1) and .Statement[0].Effect == "Allow"
+                  and (.Statement[0].Resource | sort == ["arn:aws:s3:::${fixtureTopology.backup.target.bucket}", "arn:aws:s3:::${fixtureTopology.backup.target.bucket}/*"])
+                  and (.Statement[0].Action | sort == ["s3:AbortMultipartUpload", "s3:DeleteObject", "s3:GetBucketLocation", "s3:GetObject", "s3:ListBucket", "s3:ListBucketMultipartUploads", "s3:ListMultipartUploadParts", "s3:PutObject"])' \
+                  "a policy with exactly what restic needs, on the bucket and its objects: no version deleted, no bucket setting changed"
+                want '.resource.minio_iam_user_policy_attachment.backup == {"user_name": "''${minio_iam_user.backup.name}", "policy_name": "''${minio_iam_policy.backup.name}"}' "the policy attached to that user"
+                want '.output.minio_backup_access_key.value == "''${minio_iam_user.backup.name}" and .output.minio_backup_secret_key.value == "''${minio_iam_user.backup.secret}" and .output.minio_backup_secret_key.sensitive' "the user's key pair as outputs"
+                want '.data.minio_iam_users.admin_rights' "a plan that fails at once for an account that is not the server's admin"
+                want '.resource | has("minio_s3_bucket") and (.minio_s3_bucket | has("state_backup") | not)' "no MinIO bucket for a state target elsewhere"
                 jq -e '.vars."s3_juicefs_secret_key" == "ovh-s3/secret-key" and .vars."s3_state_backup_access_key" == "backup-state-target/access-key" and (.tunnels."demo-odoo".known)
+                  and .vars."minio_backup_access_key" == "backup-target/access-key" and .vars."minio_backup_secret_key" == "backup-target/secret-key"
                   and .vars."s3_wordpress_media_access_key" == "wordpress-media-mirror/access-key"
                   and (.tunnels | has("demo-site") | not) and (.unmanagedHosts | index("demo-site.example.org"))' "$writebackPath" >/dev/null \
                   || { echo "the write-back map is wrong: $(cat "$writebackPath")" >&2; exit 1; }
@@ -707,6 +722,17 @@
           checks.cloud-accounts = detach (
             _:
             import ./tests/cloud-accounts.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              clusterLib = import ./lib { inherit (nixpkgs) lib; };
+            }
+          );
+
+          # topology.cloud.minio's configuration applied to a MinIO-compatible server in a
+          # VM, and the nodes' key it issues used by restic and refused what destroys.
+          checks.cloud-minio = detach (
+            _:
+            import ./tests/cloud-minio.nix {
               inherit pkgs;
               lib = nixpkgs.lib;
               clusterLib = import ./lib { inherit (nixpkgs) lib; };
@@ -1249,9 +1275,12 @@
               _:
               bootTest ./tests/boot-attack.nix {
                 mutant = "audit-says-burned";
-                extraModule = auditEdit [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ] [
-                  "if false; then burned=1"
-                ];
+                extraModule =
+                  auditEdit
+                    [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ]
+                    [
+                      "if false; then burned=1"
+                    ];
               }
             );
             # A leg whose header the audit cannot read is left out of its metrics, so
@@ -1269,9 +1298,12 @@
               _:
               bootTest ./tests/boot-install.nix {
                 mutant = "bind-reruns-the-audit";
-                sealEdit = builtins.replaceStrings [ "if ! systemctl start cluster-boot-audit.service; then" ] [
-                  "if false; then"
-                ];
+                sealEdit =
+                  builtins.replaceStrings
+                    [ "if ! systemctl start cluster-boot-audit.service; then" ]
+                    [
+                      "if false; then"
+                    ];
               }
             );
             # ── TPM unlock ─────────────────────────────────────────────────────────

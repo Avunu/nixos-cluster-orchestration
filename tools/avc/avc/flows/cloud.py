@@ -2,8 +2,9 @@
 made by OpenTofu from the flake's `cloud` output (lib/cloud.nix).
 
 It runs here, on the operator's machine, and nowhere else: the providers' API
-credentials are secrets no node is given (`cloud-ovh`, `cloudflare/provision-token`), and
-they reach OpenTofu in its environment for the length of one command. Its state is
+credentials are secrets no node is given (`cloud-ovh`, `cloud-minio`,
+`cloudflare/provision-token`), and they reach OpenTofu in its environment for the
+length of one command. Its state is
 `cloud/terraform.tfstate` in the repository, encrypted with `cloud-state/passphrase`,
 because it holds every key the providers issued; it is committed like any other change.
 
@@ -100,6 +101,9 @@ def environment(ctx: Ctx, cloud: dict[str, Any]) -> dict[str, str]:
             OVH_APPLICATION_SECRET=var("cloud-ovh/application-secret"),
             OVH_CONSUMER_KEY=var("cloud-ovh/consumer-key"),
         )
+    if "minio" in providers:
+        # The server's address is in the configuration; the account is not.
+        env.update(MINIO_USER=var("cloud-minio/access-key"), MINIO_PASSWORD=var("cloud-minio/secret-key"))
     if "cloudflare" in providers:
         env["CLOUDFLARE_API_TOKEN"] = var("cloudflare/provision-token")
     return env
@@ -171,7 +175,15 @@ def make_plan(ctx: Ctx, cloud: dict[str, Any]) -> tuple[Path, dict[str, str], di
     for host in cloud["writeback"]["unmanagedHosts"]:
         ui.warn(f"{host} is in no zone of topology.cloud.cloudflare.zones: its DNS record is not made here")
     init(d, env)
-    tofu(d, env, "plan", "-input=false", f"-out={PLAN}")
+    try:
+        tofu(d, env, "plan", "-input=false", f"-out={PLAN}")
+    except AvcError as e:
+        if "minio" in cloud["config"]["terraform"]["required_providers"]:
+            raise AvcError(
+                f"{e}\nIf it failed at data.minio_iam_users.admin_rights (Access Denied), `cloud-minio` is "
+                "not an admin of the MinIO server: it needs the consoleAdmin policy, or one as wide."
+            ) from e
+        raise
     ch = changes(json.loads(tofu(d, env, "show", "-json", PLAN, capture=True)))
     return d, env, ch
 

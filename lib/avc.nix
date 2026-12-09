@@ -24,6 +24,7 @@ let
   ]);
   cloudTofu = pkgs.opentofu.withPlugins (ps: [
     ps.ovh_ovh
+    ps.aminueza_minio
     ps.cloudflare_cloudflare
     ps.hashicorp_random
   ]);
