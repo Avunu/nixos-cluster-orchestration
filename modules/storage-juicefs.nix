@@ -89,11 +89,72 @@ let
       # uploads are the durability-correct default for client uploads; apps that
       # feel the latency can offload to S3 directly (WP media plugin / Frappe
       # cloud-storage) instead.
-      exec ${juicefs} mount "$META" ${v.mountPoint} \
+      #
+      # One process, the client itself, as the unit's main process. `juicefs mount`
+      # in the foreground, -d or not, starts a supervisor that runs the real client as
+      # its child (cmd/mount.go, JuiceFS 1.4): a second Go process per mount, 20 MiB
+      # and more of it [RAN, node2]. A non-empty JFS_SUPERVISOR is what that child is
+      # told, and with it the command is the client. What the supervisor did is here
+      # instead: systemd restarts the client (Restart=, below; an app's container goes
+      # down with its mount and Nomad starts both again), the dead-mount detach above
+      # is its unmount before a restart, LimitNOFILE and OOMScoreAdjust are its
+      # rlimit and OOM score, and io-flusher-exec its PR_SET_IO_FLUSHER. Given up: its
+      # hang watchdog (a client whose mount has not answered for two minutes is killed),
+      # and the smooth upgrade (a second `juicefs mount` on a mounted path taking over
+      # the FUSE session), which nothing here does.
+      JFS_SUPERVISOR=systemd exec ${ioFlusherExec}/bin/io-flusher-exec ${juicefs} mount "$META" ${v.mountPoint} \
         --cache-dir ${jfs.cacheDir} \
         --backup-meta ${jfs.backupMeta} \
         --no-usage-report
     '';
+
+  # Marks the client an I/O flusher before it runs, as the supervisor marked itself and
+  # so the client it forked (PR_SET_IO_FLUSHER, kept across execve): the kernel's memory
+  # reclaim then never waits on writeback through the client's own mount, a deadlock a
+  # FUSE server under memory pressure can otherwise walk into. Refused, it says so and
+  # runs the client anyway, as JuiceFS did.
+  ioFlusherExec = pkgs.writeCBin "io-flusher-exec" ''
+    #include <stdio.h>
+    #include <sys/prctl.h>
+    #include <unistd.h>
+    #ifndef PR_SET_IO_FLUSHER
+    #define PR_SET_IO_FLUSHER 57
+    #endif
+    int main(int argc, char **argv) {
+      if (argc < 2) {
+        fprintf(stderr, "usage: io-flusher-exec PROGRAM [ARG]...\n");
+        return 2;
+      }
+      if (prctl(PR_SET_IO_FLUSHER, 1, 0, 0, 0) != 0)
+        perror("io-flusher-exec: PR_SET_IO_FLUSHER");
+      execv(argv[1], argv + 1);
+      perror("io-flusher-exec: exec");
+      return 127;
+    }
+  '';
+
+  # What the JuiceFS supervisor set for itself and its client (cmd/mount_unix.go,
+  # launchMount): as many open files as the kernel allows up to 100000, and out of the
+  # OOM killer's reach, since a client it killed takes every file under its mount
+  # with it.
+  #
+  # And what it did with the client's exit 11 (meta.UmountCode): a success. The client
+  # exits 11 when its volume's UUID changes or it is no longer formatted, and when a
+  # SIGTERM's unmount has not finished in 30 seconds. Without this every stop that took
+  # that long left the unit failed, for UnitFailed to page on and for a switch to count
+  # against the host, on a node the app had merely left.
+  clientService = {
+    LimitNOFILE = 100000;
+    OOMScoreAdjust = -1000;
+    SuccessExitStatus = [ 11 ];
+  };
+
+  # The client unmounts itself on SIGTERM with `umount -l` (or `fusermount -uz`),
+  # looked up in its PATH (cmd/umount.go, doUmount), and a unit's PATH has neither.
+  # Without it the unmount fails, the client waits 30 seconds for it and exits 11: every
+  # app's stop took that long [RAN, checks.cluster]. The supervisor hid this by
+  # unmounting after it and exiting 0, with the same failing lookup.
+  clientPath = [ pkgs.util-linux ];
 
   # An app's mount is up when this returns: the client is spawned first, and mounts
   # a moment later. Root only, as the cluster volume is (jfs-health says why).
@@ -160,7 +221,9 @@ in
           # unit stays failed (UnitFailed) next to cluster_jfs_encrypted 0. Everything
           # else, including an unreachable metadata engine (exit 4), is retried.
           RestartPreventExitStatus = [ 3 ];
-        };
+        }
+        // clientService;
+        path = clientPath;
       };
 
       # Containers that bind-mount /mnt/jfs order After this (mkAppContainer);
@@ -370,7 +433,9 @@ in
               # Not restarted here: a client that ends takes the container bound to it
               # down (BindsTo), Nomad starts the app again, and that starts this.
               Restart = "no";
-            };
+            }
+            // clientService;
+            path = clientPath;
           }
         ) appVolumes
       );

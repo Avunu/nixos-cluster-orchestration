@@ -44,6 +44,10 @@
 #     other container on any node; a container still starting is looked at once it has
 #     started; a secret the node lacks restarts nothing (`secrets-follow`,
 #     modules/app-container.nix)
+#   - what the platform runs beside an app: one JuiceFS process per mount, no Nomad
+#     logmon per task, printed with each one's proportional set size
+#     (`one-process-per-mount-no-logmon`); an app's client killed, its container goes
+#     with it and Nomad starts both again (`app-mount-dies`)
 #
 # The fixture app catalogue is replaced by two probe apps (see probeApps): the
 # probes actually run, and the catalogue's containers are built — and that config
@@ -635,6 +639,70 @@ pkgs.testers.runNixOSTest {
                     and all(v == ["${toString appsUid}"] for v in runners.values()),
                     f"job {users}, command {command} {args}; runners' uids {runners}")
 
+        def unit_pids(n, unit):
+            cg = n.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+            return n.succeed(f"cat /sys/fs/cgroup{cg}/cgroup.procs").split() if cg else []
+
+        def pss_kib(n, pids):
+            # Proportional set size: a page shared by k processes counts 1/k to each,
+            # so the sums below add up to what the processes cost the node together.
+            if not pids:
+                return 0
+            files = " ".join(f"/proc/{p}/smaps_rollup" for p in pids)
+            return int(n.succeed(f"cat {files} 2>/dev/null | awk '/^Pss:/ {{s += $2}} END {{print s + 0}}'").strip())
+
+        def app_overhead(n, app):
+            # What the platform runs for one app on one node, beside the app's container:
+            # its JuiceFS client and its task's Nomad processes (the executor, the
+            # runner's parent, and logmon where Nomad collects the task's output).
+            jfs = unit_pids(n, f"juicefs-mount-{app}.service")
+            runner = n.succeed(f"pgrep -f 'bin/cluster-app-run {app}$'").split()
+            executor = [n.succeed(f"ps -o ppid= -p {p}").strip() for p in runner]
+            logmon = n.execute("pgrep -f 'bin/nomad logmon$'")[1].split()
+            cluster_jfs = unit_pids(n, "juicefs-mount.service")
+            return {
+                "juicefs": (len(jfs), pss_kib(n, jfs)),
+                "executor": (len(executor), pss_kib(n, executor)),
+                "logmon": (len(logmon), pss_kib(n, logmon)),
+                "cluster-juicefs": (len(cluster_jfs), pss_kib(n, cluster_jfs)),
+            }
+
+        with subtest("per-app-overhead: one JuiceFS process per mount, and no logmon beside a task"):
+            # node1 and node3 run probe alone, so every logmon there is probe's.
+            seen = {n.name: app_overhead(n, "probe") for n in (node1, node3)}
+            for name, o in seen.items():
+                print(f"per-app-overhead: {name}: " + ", ".join(
+                    f"{k} {c} process(es) {kib / 1024:.1f} MiB PSS" for k, (c, kib) in o.items()))
+            # What the JuiceFS supervisor gave its client, given by the unit now.
+            client = unit_pids(node3, "juicefs-mount-probe.service")
+            flags = int(node3.succeed(f"awk '{{print $9}}' /proc/{client[0]}/stat").strip()) if client else 0
+            nofile = node3.succeed(f"awk '/^Max open files/ {{print $4}}' /proc/{client[0]}/limits").strip() if client else ""
+            oom = node3.succeed(f"cat /proc/{client[0]}/oom_score_adj").strip() if client else ""
+            detail = f"{seen}; client flags {flags:#x}, open files {nofile}, oom_score_adj {oom}"
+            control("one-process-per-mount-no-logmon",
+                    all(o["juicefs"][0] == 1 and o["cluster-juicefs"][0] == 1 and o["logmon"][0] == 0
+                        and o["executor"][0] == 1 for o in seen.values())
+                    # PF_MEMALLOC_NOIO, which PR_SET_IO_FLUSHER sets (include/linux/sched.h).
+                    and flags & 0x00080000 != 0 and nofile == "100000" and oom == "-1000",
+                    detail)
+
+        with subtest("app-mount-dies: an app's JuiceFS client killed, its container goes, and Nomad brings both back"):
+            # No supervisor restarts the client in place: the container is bound to the
+            # mount, goes down with it, its runner exits 1, and Nomad's restart starts the
+            # container, which starts the mount again.
+            [pid] = unit_pids(node3, "juicefs-mount-probe.service")
+            before = node3.succeed("systemctl show -p InvocationID --value container@probe.service").strip()
+            node3.succeed(f"kill -KILL {pid}")
+            node3.wait_until_succeeds(
+                "systemctl is-active --quiet container@probe.service"
+                f" && test \"$(systemctl show -p InvocationID --value container@probe.service)\" != {before}",
+                timeout=300,
+            )
+            node3.wait_until_succeeds(f"mountpoint -q /mnt/jfs-app/probe && grep -qx {ips['node3']} /mnt/jfs-app/probe/probe/{ips['node3']}", timeout=120)
+            after = unit_pids(node3, "juicefs-mount-probe.service")
+            print(f"app-mount-dies: client {pid} killed; now {after}")
+            assert len(after) == 1 and after != [pid], f"the client after its restart: {after}"
+
         with subtest("nomad job restart: every probe stops cleanly and starts again"):
             # The stop is the runner's trap (systemctl stop, as nomad-apps), the start a
             # new runner's: both through polkit. A refused stop would leave the
@@ -645,6 +713,7 @@ pkgs.testers.runNixOSTest {
                           f" -address=https://{NODE1}:4646 app-probe")
             after: dict = {}
             stops: dict = {}
+            mounts: dict = {}
             for n in NODES:
                 n.wait_until_succeeds(
                     "systemctl is-active --quiet container@probe.service"
@@ -654,10 +723,17 @@ pkgs.testers.runNixOSTest {
                 after[n.name] = n.succeed("systemctl show -p InvocationID --value container@probe.service").strip()
                 log = n.succeed(f"journalctl -u container@probe.service --after-cursor='{jmark[n.name]}' --no-pager -o cat")
                 stops[n.name] = ("Deactivated successfully" in log, "Failed with result" in log)
-            print(f"nomad job restart: before={before} after={after} (deactivated cleanly, failed)={stops}")
+                # Its mount went with it, and went cleanly: the client unmounted itself on
+                # SIGTERM rather than waiting 30 s for an unmount it could not run and
+                # leaving the unit failed with exit 11 (modules/storage-juicefs.nix).
+                mlog = n.succeed(f"journalctl -u juicefs-mount-probe.service --after-cursor='{jmark[n.name]}' --no-pager -o cat")
+                mounts[n.name] = ("Deactivated successfully" in mlog,
+                                  "Failed with result" in mlog or "umount does not finish" in mlog)
+            print(f"nomad job restart: before={before} after={after} (deactivated cleanly, failed)={stops} mounts={mounts}")
             control("job-restart-stops-cleanly",
-                    all(after[k] != before[k] for k in before) and all(ok and not bad for ok, bad in stops.values()),
-                    f"before={before} after={after} (deactivated cleanly, failed)={stops}")
+                    all(after[k] != before[k] for k in before) and all(ok and not bad for ok, bad in stops.values())
+                    and all(ok and not bad for ok, bad in mounts.values()),
+                    f"before={before} after={after} (deactivated cleanly, failed)={stops} mounts={mounts}")
 
         with subtest("secrets-follow: a changed secret restarts the containers that mount it, there, and nothing else"):
             # What a deploy that changes a secret does on a node (modules/app-container.nix):
@@ -824,6 +900,7 @@ pkgs.testers.runNixOSTest {
             starting = node2.succeed("systemctl show -p ActiveState -p InvocationID container@pinned.service").split()
             [alloc] = [a["ID"] for a in nomad_api(node1, NODE1, f"/v1/job/app-pinned/allocations?namespace={NS}")
                        if a["ClientStatus"] == "running"]
+            runner_mark = journal_mark(node2)
             t0 = time.monotonic()
             node1.succeed(stop_job)
             took = None
@@ -833,9 +910,15 @@ pkgs.testers.runNixOSTest {
                     break
                 time.sleep(1)
             ended_as = node2.succeed("systemctl show -p ActiveState -p SubState -p Result -p Job -p MainPID container@pinned.service").split()
-            logs = node1.succeed(f"NOMAD_TOKEN={NOMAD_TOKEN} nomad alloc logs -namespace={NS}"
-                                 f" -address=https://{NODE1}:4646 {alloc} activate || true")
-            said = "asked to stop (TERM)" in logs and "journalctl -u container@pinned.service" in logs
+            # Nomad keeps no log of the task (LogConfig.Disabled): the runner says it in
+            # the journal of the node it ran on, under its own identifier.
+            # Its report is its last word, a moment after the container has ended.
+            for _ in range(30):
+                logs = node2.succeed(f"journalctl -t cluster-app-run@pinned --after-cursor='{runner_mark}' --no-pager -o cat")
+                said = "asked to stop (TERM)" in logs and "journalctl -u container@pinned.service" in logs
+                if said:
+                    break
+                time.sleep(1)
             detail = (f"while {starting}, the job stopped; the start ended after {took}s: {ended_as};"
                       f" the runner said {logs.strip()[-600:]!r}")
             print(f"stop-during-start: {detail}")

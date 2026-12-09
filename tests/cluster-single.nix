@@ -257,9 +257,19 @@ pkgs.testers.runNixOSTest {
     with subtest("a client that dies under its mount is detached and remounted"):
         # The 2026-10-30 outage: the client died, left a dead FUSE endpoint
         # (ENOTCONN), and juicefs-mount's restarts all failed on it.
-        node1.succeed("systemctl kill -s KILL juicefs-mount.service")
+        # One process: the client is the unit's main process, with no JuiceFS supervisor
+        # in front of it (modules/storage-juicefs.nix), so systemd is what restarts it.
+        def client_pids():
+            cg = node1.succeed("systemctl show -p ControlGroup --value juicefs-mount.service").strip()
+            return node1.succeed(f"cat /sys/fs/cgroup{cg}/cgroup.procs").split()
+        [client] = client_pids()
+        assert node1.succeed("systemctl show -p MainPID --value juicefs-mount.service").strip() == client
+        node1.succeed(f"kill -KILL {client}")
         node1.wait_until_succeeds("journalctl -u juicefs-mount.service | grep -q 'detached a dead mount'", timeout=60)
         node1.wait_until_succeeds("mountpoint -q /mnt/jfs && test -w /mnt/jfs", timeout=60)
+        restarted = client_pids()
+        assert len(restarted) == 1 and restarted != [client], f"the client after its restart: {restarted}"
+        assert int(node1.succeed("systemctl show -p NRestarts --value juicefs-mount.service")) >= 1
         # The restart takes jfs-health (and so the containers) with it; it
         # must come back up on the new mount, not fail on the dead one.
         node1.wait_for_unit("jfs-health.service")

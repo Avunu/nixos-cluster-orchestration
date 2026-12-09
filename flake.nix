@@ -1872,7 +1872,7 @@
                 ''
                   if ! systemctl start --no-block "$unit"; then
                     report
-                    echo "cluster-app-run: systemd would not start $unit"
+                    say "cluster-app-run: systemd would not start $unit"
                     exit 1
                   fi
                 ''
