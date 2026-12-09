@@ -209,6 +209,55 @@ let
     }
   ) appSecrets;
 
+  # What the container mounted of its secrets, and whether that is still what the node
+  # has. A bind mount of one file pins the file the path named when nspawn started: agenix
+  # decrypts each activation into a new directory and points /run/secrets at it, so after a
+  # deploy that changed a secret the host's path has the new value and the guest's mount
+  # the old one, for as long as the container runs. A reload cannot change a mount, and a
+  # deploy reaches a running container by reload alone (below). So the node keeps a record
+  # of what each container started with, and restarts the one whose record no longer
+  # matches once the switch is over (modules/app-container.nix, cluster-app-secrets-follow).
+  #
+  # The digest is of the plaintext the node has, read as root, so it changes exactly when
+  # the value does: a re-encryption to new master recipients (`avc secrets fix`) changes
+  # every ciphertext and no value, and restarts nothing. Each line names the guest path
+  # and the host path as well, so a secret mounted anew or moved is a change too, and an
+  # app with no secret has a digest (of nothing) like any other, so that its first secret
+  # restarts it. A file the node does not have is recorded as missing, and the script
+  # exits 1 for it: the follower does not restart a container into a mount whose source
+  # is not there. Only root reads the digest (the record directory is 0700), since a hash
+  # of a short secret is as good as the secret to anyone who can guess it.
+  secretsRecordDir = "/run/cluster-app-secrets";
+  secretsDigest = pkgs.writeShellScript "app-secrets-digest-${n}" ''
+    set -u
+    lines=""
+    missing=0
+    add() {
+      local h
+      if h=$(${pkgs.coreutils}/bin/sha256sum 2>/dev/null < "$2"); then
+        lines+="$1 $2 ''${h%% *}"$'\n'
+      else
+        lines+="$1 $2 missing"$'\n'
+        missing=1
+      fi
+    }
+    ${lib.concatStrings (
+      lib.mapAttrsToList (guest: s: ''
+        add ${lib.escapeShellArg "${secretsGuestDir}/${guest}"} ${lib.escapeShellArg (secretHostPath s)}
+      '') appSecrets
+    )}
+    printf '%s' "$lines" | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.coreutils}/bin/cut -d' ' -f1
+    exit "$missing"
+  '';
+  # Written as the container starts, from the paths its mounts are about to resolve. A
+  # missing file is recorded as one; the start fails on the mount by itself.
+  secretsRecord = pkgs.writeShellScript "app-secrets-record-${n}" ''
+    set -u
+    ${pkgs.coreutils}/bin/install -d -m 0700 ${secretsRecordDir}
+    ${secretsDigest} > ${secretsRecordDir}/${n}.tmp || true
+    ${pkgs.coreutils}/bin/mv ${secretsRecordDir}/${n}.tmp ${secretsRecordDir}/${n}
+  '';
+
   # The app's own JuiceFS volume, mounted on this node for as long as the container
   # runs here (modules/storage-juicefs.nix). A preview slot's files are in the
   # volume of the app it previews, and two apps can name one volume.
@@ -627,7 +676,8 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
   #   nomad job restart app-<name>
   # which is the clean stop/start through the owner of the lifecycle. So does a
   # change to the app's JuiceFS mount unit (a JuiceFS update), which a switch leaves
-  # running as it was (below).
+  # running as it was (below). The one bind-mount change that restarts the app by
+  # itself is a change to its secrets, a value or a mount (cluster-app-secrets@ below).
   # ...and a guest that fails to converge must not fail the NODE. Upstream's
   # ExecReload propagates the guest switch-to-configuration's exit status, so
   # one app whose guest unit fails to start fails the host's
@@ -716,6 +766,28 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     };
   };
 
+  # The record of the secrets the container started with (secretsDigest above). A unit
+  # of its own rather than an ExecStartPre: any change to container@'s unit file other
+  # than its reload triggers makes a switch skip the unit altogether, reload included,
+  # because it is restartIfChanged = false. Wanted by the container (a link, not a line in
+  # its unit) and ordered before it, so every start writes it first, after the app's
+  # state is acquired, which can take hours; part of it, so every stop or restart of the
+  # container stops or writes it again. Never restarted by a switch: written then, it
+  # would describe the new secrets and not what is mounted.
+  systemd.services."cluster-app-secrets@${n}" = {
+    description = "Record the secrets container@${n} mounts";
+    wantedBy = [ "container@${n}.service" ];
+    before = [ "container@${n}.service" ];
+    after = optional stateful "cluster-state-hold@${n}.service";
+    partOf = [ "container@${n}.service" ];
+    restartIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = secretsRecord;
+    };
+  };
+
   # (b) rendered Nomad job for the bootstrap oneshot to register.
   # Not for a slot: the agent starts and stops it, on the node the Worker gave it.
   system.build.nomadJobs = optionalAttrs (!isPreview) {
@@ -723,4 +795,8 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
   };
   # The same job as a value, for whatever asks where an app may run without building.
   system.build.nomadJobSpecs = optionalAttrs (!isPreview) { ${n} = job; };
+
+  # For the node's follower (modules/app-container.nix), which compares it with the record.
+  # Not a NixOS option: modules/app-container.nix takes it from this fragment by name.
+  appSecretsDigests.${n} = secretsDigest;
 }

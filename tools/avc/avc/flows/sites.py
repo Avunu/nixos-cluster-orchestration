@@ -132,15 +132,13 @@ def cutover(ctx: Ctx, slug: str) -> None:
 
 @action("site", "r2-rotate", "Rotate the site's R2 key", Arg("slug", "Site", choices=site_slugs))
 def r2_rotate(ctx: Ctx, slug: str) -> None:
+    # No restart asked of Nomad: the key is a secret the app mounts, and the deploy
+    # restarts the app on each node once it has switched (modules/app-container.nix). A
+    # restart after the deploy as well would restart it twice.
     _provision(ctx, "r2-rotate", slug)
-    ship.ship(
-        ctx,
-        f"chore(secrets): rotate {slug} R2 key",
-        paths=["secrets/"],
-        post=[ship.restart(f"app-{slug}")]
-        if slug in ctx.index.apps
-        else [],
-    )
+    if slug in ctx.index.apps:
+        ui.say(f"the deploy restarts {slug}, on each node as it switches")
+    ship.ship(ctx, f"chore(secrets): rotate {slug} R2 key", paths=["secrets/"])
 
 
 @action("site", "sql", "Run SQL against the site's database", Arg("slug", "Site", choices=site_slugs), Arg("sql", "SQL"))
