@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -47,6 +48,25 @@ def test_the_state_is_encrypted_or_nothing_runs():
     for bad in ("short", 'has"quote-0123456789abcdef', "has\nnewline-0123456789abcdef"):
         with pytest.raises(AvcError, match="refusing"):
             cloud.encryption(bad)
+
+
+def test_init_follows_the_providers_nix_supplies_not_an_old_lock(tmp_path, monkeypatch):
+    # What a run before the library's nixpkgs moved leaves behind: a lock that names a
+    # provider version the store no longer has, so a plain `tofu init` fails.
+    (tmp_path / cloud.LOCK).write_text('provider "registry.opentofu.org/ovh/ovh" {\n  version = "2.22.0"\n}\n')
+    calls = []
+
+    def run(argv, cwd, env, text, capture_output):
+        calls.append((argv, (cwd / cloud.LOCK).exists()))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    cloud.init(tmp_path, {})
+    # Gone before tofu ran, so init writes it again from the plugins in the store.
+    assert calls == [(["tofu", "init", "-input=false"], False)]
+    # And with none there at all, init runs just the same.
+    cloud.init(tmp_path, {})
+    assert len(calls) == 2
 
 
 def test_a_tunnels_credentials_are_what_cloudflared_reads():
