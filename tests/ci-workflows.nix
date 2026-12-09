@@ -77,11 +77,24 @@ pkgs.runCommand "ci-workflows-checks"
     #!${pkgs.runtimeShell}
     echo "$*" >>"$CALLS"
     case " $* " in
+      *" shell "*)
+        # `nix shell … --command CMD…`: run CMD, here with the sandbox's own python3.
+        while [ "$1" != --command ]; do shift; done
+        shift
+        exec "$@"
+        ;;
       *" eval "*)
         [ "$STUB_EVAL" = fail ] && { echo "error: stub evaluation failed" >&2; exit 1; }
         printf '%s' "$STUB_EVAL"
         ;;
-      *" build "*) exit 0 ;;
+      *" build "*)
+        # $STUB_PROBE_SLOT: whether that slot is taken while the build runs.
+        if [ -n "''${STUB_PROBE_SLOT:-}" ]; then
+          python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind("\0" + sys.argv[1])' "$STUB_PROBE_SLOT" 2>/dev/null \
+            && echo "probe: slot free" >>"$CALLS" || echo "probe: slot held" >>"$CALLS"
+        fi
+        exit 0
+        ;;
     esac
     STUB
     chmod +x stub/nix
@@ -107,6 +120,42 @@ pkgs.runCommand "ci-workflows-checks"
     STUB_EVAL=/nix/store/aaaa-a.drv CI_EVAL_ONLY=1 run build.sh devShells.x86_64-linux.default
     [ "$rc" = 0 ] && ! grep -q ' build ' "$CALLS" || fail "build.sh: CI_EVAL_ONLY built"
     ok "build.sh: CI_EVAL_ONLY evaluates only"
+
+    # A VM test takes one of the host's slots (vm-slot.py); anything else builds directly.
+    export CI_VM_SLOT_NAME=ci-workflows-test CI_VM_SLOT_POLL=0.1
+    STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv run build.sh checks.x86_64-linux.boot
+    [ "$rc" = 0 ] || fail "build.sh: a VM test failed through its slot: rc=$rc $(cat out err)"
+    grep -q '^shell --inputs-from \. nixpkgs#python3 --command python3 .*/vm-slot\.py 3 ci-workflows-test -- nix build --no-link .*aaaa-vm-test-run-boot\.drv\^\*$' "$CALLS" \
+      || fail "build.sh: the VM test was not built inside a slot: $(cat "$CALLS")"
+    grep -q '^build --no-link .*aaaa-vm-test-run-boot\.drv\^\*$' "$CALLS" || fail "build.sh: the slot did not run the build: $(cat "$CALLS")"
+    grep -q 'slot 1 of 3' out || fail "build.sh: the slot was not reported: $(cat out)"
+    STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv CI_VM_SLOTS=1 STUB_PROBE_SLOT=ci-workflows-test-0 run build.sh checks.x86_64-linux.boot
+    [ "$rc" = 0 ] && grep -qx 'probe: slot held' "$CALLS" || fail "build.sh: the slot was not held while the VM test built: $(cat "$CALLS")"
+    STUB_EVAL=/nix/store/aaaa-a.drv run build.sh checks.x86_64-linux.a
+    [ "$rc" = 0 ] && ! grep -q '^shell ' "$CALLS" || fail "build.sh: a check that boots no VM waited for a slot"
+    STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv CI_VM_SLOTS=0 run build.sh checks.x86_64-linux.boot
+    [ "$rc" = 0 ] && ! grep -q '^shell ' "$CALLS" || fail "build.sh: CI_VM_SLOTS=0 still took a slot"
+    STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv CI_VM_SLOTS=three run build.sh checks.x86_64-linux.boot
+    [ "$rc" != 0 ] && ! grep -q ' build ' "$CALLS" || fail "build.sh: a CI_VM_SLOTS that is not a number passed"
+    ok "build.sh: a VM test builds inside a host slot, anything else and CI_VM_SLOTS=0 directly"
+
+    # The slot is the host's: while another process holds the only one, the build waits,
+    # and starts once it is freed; a dead holder frees it.
+    python3 -c 'import socket,time; s=socket.socket(socket.AF_UNIX); s.bind("\0ci-workflows-test-0"); open("held","w").close(); time.sleep(3)' &
+    holder=$!
+    while [ ! -e held ]; do sleep 0.1; done
+    : >"$CALLS"
+    start=$SECONDS
+    STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv CI_VM_SLOTS=1 bash "$scripts/build.sh" checks.x86_64-linux.boot >out 2>err \
+      || fail "build.sh: failed waiting for a slot: $(cat out err)"
+    wait "$holder"
+    grep -q 'all 1 VM slots on this host are taken' out || fail "build.sh: did not wait for the held slot: $(cat out)"
+    [ $((SECONDS - start)) -ge 2 ] || fail "build.sh: built while the only slot was held"
+    grep -q '^build --no-link ' "$CALLS" || fail "build.sh: did not build once the slot was freed"
+    python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.bind("\0ci-workflows-test-0")' \
+      || fail "vm-slot.py: the slot stayed taken after the build"
+    ok "vm-slot.py: a held slot makes a VM test wait, and the slot is freed after"
+    unset CI_VM_SLOT_NAME CI_VM_SLOT_POLL
 
     STUB_EVAL=/nix/store/aaaa-a.drv run build.sh ""
     [ "$rc" != 0 ] || fail "build.sh: an empty name passed"
