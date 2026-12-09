@@ -1275,12 +1275,9 @@
               _:
               bootTest ./tests/boot-attack.nix {
                 mutant = "audit-says-burned";
-                extraModule =
-                  auditEdit
-                    [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ]
-                    [
-                      "if false; then burned=1"
-                    ];
+                extraModule = auditEdit [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ] [
+                  "if false; then burned=1"
+                ];
               }
             );
             # A leg whose header the audit cannot read is left out of its metrics, so
@@ -1298,12 +1295,9 @@
               _:
               bootTest ./tests/boot-install.nix {
                 mutant = "bind-reruns-the-audit";
-                sealEdit =
-                  builtins.replaceStrings
-                    [ "if ! systemctl start cluster-boot-audit.service; then" ]
-                    [
-                      "if false; then"
-                    ];
+                sealEdit = builtins.replaceStrings [ "if ! systemctl start cluster-boot-audit.service; then" ] [
+                  "if false; then"
+                ];
               }
             );
             # ── TPM unlock ─────────────────────────────────────────────────────────

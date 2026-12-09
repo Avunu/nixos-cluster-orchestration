@@ -196,3 +196,20 @@ def test_a_minio_account_without_admin_rights_is_named(ctx, monkeypatch):
     with pytest.raises(AvcError) as e:
         cloud.make_plan(ctx, minio_site({"ovh": {"source": "ovh/ovh"}}))
     assert "consoleAdmin" not in str(e.value)
+
+
+def test_a_secret_the_state_does_not_hold_is_not_written(ctx, monkeypatch):
+    # A MinIO user brought in with `tofu import` has no secret in the state: the nodes'
+    # key stays what it was rather than becoming empty.
+    site = minio_site({"minio": {"source": "aminueza/minio"}})
+    site["writeback"]["vars"] = {
+        "minio_backup_access_key": "backup-target/access-key",
+        "minio_backup_secret_key": "backup-target/secret-key",
+    }
+    written = {}
+    monkeypatch.setattr(secretstore, "get_value", lambda root, machine, var_id: "old\n")
+    monkeypatch.setattr(secretstore, "set_value", lambda root, machine, var_id, value: written.__setitem__(var_id, value))
+    monkeypatch.setattr(secretstore, "rekey", lambda root: None)
+    outputs = {"minio_backup_access_key": {"value": "site-backup"}, "minio_backup_secret_key": {"value": ""}}
+    cloud.write_back(ctx, site, outputs)
+    assert written == {"backup-target/access-key": "site-backup"}

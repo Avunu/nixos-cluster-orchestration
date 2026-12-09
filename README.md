@@ -1052,7 +1052,7 @@ Beside a generator's files, `secrets/<scope>/<generator>/.validation-hash` recor
 | `avc boot bind` | None: the node's own TPM slot authorises the new one |
 | `avc boot install` | Three for the partitioning secrets, and one per secret the new node is given (none of those when the machine's TPM still holds the identity in the repository, and they are already rekeyed) |
 | `avc boot identity` | One for the identity file in the repository, and one per secret the node is given when a new identity is made |
-| `avc cloud plan`, `avc cloud apply`, `avc cloud tofu` | One per credential: the state's passphrase, and up to four for the providers |
+| `avc cloud plan`, `avc cloud apply`, `avc cloud tofu` | One per credential: the state's passphrase, and up to six for the providers |
 | `avc secrets rekey` | One per secret a node lacks; a source that several nodes lack is decrypted once for all of them. An install rekeys by itself |
 | `avc secrets fix` | One per secret in the repository |
 | `avc secrets check`, `avc secrets inventory` | None |
@@ -1246,7 +1246,7 @@ avc cloud tofu "state list"    # OpenTofu itself, same configuration, state and 
 | Cloudflare | The private route to a FreeIPA server's address | `freeipa.privateIp4` |
 | Cloudflare | The audit trail's R2 bucket, with a lock rule | `cloud.cloudflare.auditBucket` |
 
-No user may delete an object version, so on the versioned bucket a node that is taken over can hide backups and not destroy them. On the MinIO server the users' policy names exactly what restic needs, on the bucket's bare ARN and on its objects (`arn:aws:s3:::<bucket>` and `<bucket>/*`, which Silo requires for a bucket-level action): get, put and delete an object, list the bucket and its uploads, abort an upload. Not `s3:DeleteObjectVersion`, and nothing that changes the bucket's versioning, lifecycle or policy (`checks.cloud`, `checks.cloud-accounts`, `checks.cloud-minio`).
+No user may delete an object version, so on the versioned bucket a node that is taken over can hide backups and not destroy them. On the MinIO server the users' policy names exactly what restic needs, on the bucket's bare ARN and on its objects (`arn:aws:s3:::<bucket>` and `<bucket>/*`, which Silo requires for a bucket-level action): get, put and delete an object, list the bucket, its uploads and an upload's parts, find the bucket's location, abort an upload. Not `s3:DeleteObjectVersion`, and nothing that changes the bucket's versioning, lifecycle or policy (`checks.cloud`, `checks.cloud-accounts`, `checks.cloud-minio`).
 
 **The MinIO server needs an admin account, and only you hold it.** OpenTofu makes users and policies through the server's admin API, so `cloud-minio` is an account with `consoleAdmin` (or a policy as wide), the server's root user or one you made for this. It is an operator secret like the others here: on no node. One without admin rights fails the plan at once, at `data.minio_iam_users.admin_rights` (Access Denied), before anything is made, and `avc cloud plan` says which secret to fix. Each bucket's user is named for the site and the bucket, `<site>-backup` and `<site>-state-backup`; MinIO's user is a key pair itself (its name is the access key), and its secret is made once and kept in the state: a later plan does not change it.
 

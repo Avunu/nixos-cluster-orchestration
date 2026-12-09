@@ -219,6 +219,11 @@ def write_back(ctx: Ctx, cloud: dict[str, Any], outputs: dict[str, Any]) -> list
         done.append(f"{app}: tunnel {made['id']}, in apps/{app}.json and {t['credentials']}")
     for output, var_id in sorted(wb["vars"].items()):
         value = outputs[output]["value"]
+        if not value:
+            # A key the state does not hold, such as a MinIO user's secret after
+            # `tofu import`: writing it would leave the nodes no key at all.
+            ui.warn(f"{output} is empty in OpenTofu's state, so {var_id} is left as it is")
+            continue
         try:
             current = secretstore.get_value(ctx.root, machine, var_id)
         except AvcError:

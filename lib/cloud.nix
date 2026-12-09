@@ -326,9 +326,10 @@ let
     }) minioBuckets;
     # A hidden version is kept `noncurrentDays`, then expired. A delete marker left with
     # no version behind it (every pack a prune removed, once its version has expired)
-    # is removed. No rule aborts an upload abandoned halfway: the server removes those
-    # itself (its `api stale_uploads_expiry`, a day by default), and the provider does
-    # not send that element to it anyway, only keeps it in the state.
+    # is removed. No rule aborts an upload abandoned halfway: MinIO's lifecycle has no
+    # such action (the server drops the element; `minio_ilm_policy` keeps it only in
+    # the state), and the server removes those uploads itself, by its
+    # `api stale_uploads_expiry` (a day by default).
     minio_ilm_policy = lib.mapAttrs (k: _: {
       bucket = ref "minio_s3_bucket" k "bucket";
       rule = [
