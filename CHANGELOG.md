@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.2.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.1.0...v1.2.0) (2026-12-09)
+
+
+### Features
+
+* **cloud:** avc cloud makes the backup buckets on a MinIO-compatible server ([#55](https://github.com/Avunu/nixos-cluster-orchestration/issues/55)) ([ca3e5e0](https://github.com/Avunu/nixos-cluster-orchestration/commit/ca3e5e0937af8081114ef320694fa0612fb41adf))
+* **net:** app containers' public IPv6 over an ipvlan L2 slave of br-wan, and their tunnels over IPv6 ([#53](https://github.com/Avunu/nixos-cluster-orchestration/issues/53)) ([b324e56](https://github.com/Avunu/nixos-cluster-orchestration/commit/b324e56f9306a1e29233e53e9086ff8ee92a1bbe))
+* **secrets:** a node's system does not build while a secret it reads is not in the repository ([#49](https://github.com/Avunu/nixos-cluster-orchestration/issues/49)) ([b3f7f4f](https://github.com/Avunu/nixos-cluster-orchestration/commit/b3f7f4f7064f6c5dab461c06c006a7e1177e7bf5))
+
+
+### Bug Fixes
+
+* **apps:** a deploy that changes an app's secrets restarts that app ([#50](https://github.com/Avunu/nixos-cluster-orchestration/issues/50)) ([14b6c73](https://github.com/Avunu/nixos-cluster-orchestration/commit/14b6c7318ea9f882221e9cf2a0ac469bf77c28dd))
+* **avc:** ask Nomad for a node's allocations with GET, so a reboot can drain ([#44](https://github.com/Avunu/nixos-cluster-orchestration/issues/44)) ([3d9227a](https://github.com/Avunu/nixos-cluster-orchestration/commit/3d9227a42c6de7bcf6194723125b0830dce33374))
+* **avc:** tofu init follows the providers Nix supplies, never an old lock ([#47](https://github.com/Avunu/nixos-cluster-orchestration/issues/47)) ([ec93e8c](https://github.com/Avunu/nixos-cluster-orchestration/commit/ec93e8cedb80d13236c1a848942e161b3c517796))
+* **ci:** a host boots at most CI_VM_SLOTS VM tests at once, whichever run they came from ([#52](https://github.com/Avunu/nixos-cluster-orchestration/issues/52)) ([f5b68a1](https://github.com/Avunu/nixos-cluster-orchestration/commit/f5b68a10d05460070f8b5ff36377151febede5b6))
+* **deps:** bump the nix group with 4 updates ([#46](https://github.com/Avunu/nixos-cluster-orchestration/issues/46)) ([fc3709a](https://github.com/Avunu/nixos-cluster-orchestration/commit/fc3709a8025f2603868066717e612c885d953a2d))
+* **secrets:** a secret added or rotated is not a new boot stack ([#48](https://github.com/Avunu/nixos-cluster-orchestration/issues/48)) ([74936b0](https://github.com/Avunu/nixos-cluster-orchestration/commit/74936b03d9489857210b253bb19d90e1340337f9))
+
+
+### Performance Improvements
+
+* one JuiceFS process per mount, and no Nomad logmon per app ([#54](https://github.com/Avunu/nixos-cluster-orchestration/issues/54)) ([76d7554](https://github.com/Avunu/nixos-cluster-orchestration/commit/76d75545f0572a2d8d6ab9f074687345250ed37d))
+
 ## [1.1.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.0.0...v1.1.0) (2026-12-04)
 
 
