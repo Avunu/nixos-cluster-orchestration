@@ -81,10 +81,29 @@ def _changed_secrets(root: Path) -> list[str]:
     return sorted(c.path for c in repo.changes(root) if c.path.startswith("secrets/"))
 
 
+# What a node is given and the repository does not hold (modules/secrets.nix,
+# `requireProvisioned`). That is a build gate, not an assertion, because a site evaluates
+# before its secrets exist; so evaluating the toplevel's drvPath passes, and without this
+# the install would find out only when it builds the system, after the node's identity was
+# made and rekeyed to. Read through `requireProvisioned`, as the gate is.
+UNPROVISIONED = "unprovisioned = if c.cluster.secrets.requireProvisioned then c.cluster.secrets.unprovisioned else [ ];"
+
 PREFLIGHT_APPLY = (
     "c: { toplevel = c.system.build.toplevel.drvPath; disko = c.system.build.diskoScript.drvPath; "
-    "identity = c.cluster.boot.identity.hash; }"
+    f"identity = c.cluster.boot.identity.hash; {UNPROVISIONED} }}"
 )
+
+
+def refuse_unprovisioned(node: str, facts: dict[str, Any]) -> None:
+    """The preflight's refusal of a node whose system would not build for want of a secret:
+    each file, and the command that makes it, as the build gate would print them."""
+    lines = facts.get("unprovisioned") or []
+    if lines:
+        raise AvcError(
+            f"{node}'s system would not build: {len(lines)} secret(s) it reads are not in the repository, or not rekeyed for it:\n  "
+            + "\n  ".join(lines)
+            + "\nRun the command named for each, commit, and preflight again. Nothing has touched a machine."
+        )
 
 
 def preflight_facts(ctx: Ctx, node: str) -> dict[str, Any]:
@@ -102,6 +121,7 @@ def preflight_facts(ctx: Ctx, node: str) -> dict[str, Any]:
             cwd=ctx.root,
         )
     facts = json.loads(out)
+    refuse_unprovisioned(node, facts)
     facts["hostKeyPub"] = boot.get("hostKeyPub")
     facts["sshPort"] = boot.get("sshPort")
     return facts
@@ -114,7 +134,7 @@ def _opted_out(ctx: Ctx, node: str) -> bool:
     return not (info.get("boot") or {}).get("enabled")
 
 
-PLAIN_PREFLIGHT_APPLY = "c: { toplevel = c.system.build.toplevel.drvPath; disko = c.system.build.diskoScript.drvPath; }"
+PLAIN_PREFLIGHT_APPLY = f"c: {{ toplevel = c.system.build.toplevel.drvPath; disko = c.system.build.diskoScript.drvPath; {UNPROVISIONED} }}"
 
 
 def plain_preflight(ctx: Ctx, node: str) -> None:
@@ -124,7 +144,8 @@ def plain_preflight(ctx: Ctx, node: str) -> None:
     if changed:
         raise AvcError("secrets are not committed (git add secrets, then commit):\n  " + "\n  ".join(changed))
     with ui.spin(f"evaluating {node}: toplevel and disko script"):
-        proc.out(["nix", "eval", "--json", f".#nixosConfigurations.{node}.config", "--apply", PLAIN_PREFLIGHT_APPLY], cwd=ctx.root)
+        out = proc.out(["nix", "eval", "--json", f".#nixosConfigurations.{node}.config", "--apply", PLAIN_PREFLIGHT_APPLY], cwd=ctx.root)
+    refuse_unprovisioned(node, json.loads(out))
     ui.ok(f"{node} evaluates")
 
 
@@ -138,7 +159,7 @@ def _fingerprint(pub: str | None) -> str:
 @action("boot", "preflight", "Check a node before install or reboot (forces every assertion)", Arg("node", "Node", choices=_all_nodes))
 def preflight(ctx: Ctx, node: str) -> None:
     facts = preflight_facts(ctx, node)
-    ui.ok(f"{node} evaluates: every boot security assertion holds")
+    ui.ok(f"{node} evaluates: every boot security assertion holds, and every secret it reads is in the repository")
     ui.say(f"volume identity hash: {facts['identity']}")
     ui.say(f"initrd host key: {_fingerprint(facts['hostKeyPub'])}")
     ui.say("Record these with the node. Never regenerate volume-identity or luks after install.")

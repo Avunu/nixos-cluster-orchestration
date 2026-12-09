@@ -105,6 +105,27 @@ let
     );
   };
 
+  # The generators whose files `avc cloud apply` writes (lib/cloud.nix, `writeback`;
+  # tools/avc/avc/flows/cloud.py, `issued`): an S3 pair of a bucket it makes, and the
+  # credentials of a tunnel it makes. A node missing one is told to run that and not
+  # `avc secrets provision`, which leaves them to it. Read only to say so, and a
+  # topology cloud.nix cannot read names none.
+  cloudIssued =
+    let
+      cloud = import ./cloud.nix {
+        inherit lib topology clusterLib;
+        inherit nixosConfigurations;
+      };
+      issued = lib.unique (
+        map (v: lib.head (lib.splitString "/" v)) (
+          lib.attrValues cloud.writeback.vars
+          ++ map (t: t.credentials) (lib.filter (t: !t.known) (lib.attrValues cloud.writeback.tunnels))
+        )
+      );
+      tried = builtins.tryEval (if cloud.enabled then builtins.deepSeq issued issued else [ ]);
+    in
+    if tried.success then tried.value else [ ];
+
   # A machine as a module, so a test can boot it with what a VM needs on top
   # (tests/lib/cluster-harness.nix). nixosConfigurations.<name> is this and nothing else.
   machineModules = lib.mapAttrs (
@@ -123,6 +144,11 @@ let
         inherit directory masterIdentities;
         machine = name;
         extraEncryptionPubkeys = extraRecipients;
+        # A node of a site does not build while a secret it reads is not in the
+        # repository (modules/secrets.nix), so the merge gate's build of every node
+        # refuses the change that needs it.
+        requireProvisioned = true;
+        inherit cloudIssued;
       };
     }
   ) topology.nodes;
