@@ -26,74 +26,79 @@ let
     systemd.services.stub.script = "sleep infinity";
   };
 
-  sys = lib.nixosSystem {
-    system = pkgs.stdenv.hostPlatform.system;
-    specialArgs = {
-      inherit topology clusterLib node;
-      nodeName = "node1";
-    };
-    modules = [
-      # modules/secrets.nix supplies cluster.secrets.*, which the secret bind mounts
-      # resolve through.
-      secretsModule
-      appContainerModule
-      overlayNetworkModule
-      {
-        boot.loader.grub.devices = [ "/dev/null" ];
-        fileSystems."/" = {
-          device = "/dev/null";
-          fsType = "ext4";
-        };
-        system.stateVersion = topology.stateVersion;
-        # Normally supplied by mkCluster; this fixture builds a bare nixosSystem.
-        cluster.secrets = {
-          machine = "node1";
-          # A string: see tests/fixtures/default.nix.
-          directory = toString ../.;
-          masterIdentities = import ./fixtures/master-identities.nix;
-        };
-
-        # A stand-in generator. Nothing is actually generated in a test fixture,
-        # so every `.path` here resolves to the "/no-such-path" sentinel — which
-        # is exactly why the assertions below check the GUEST side (mount points,
-        # credentialsFile) rather than host paths. What can regress in this file
-        # is the wiring, and the wiring is guest-side.
-        cluster.secrets.generators.probe = {
-          files.cloudflared = { };
-          files.token = { };
-          script = "";
-        };
-
-        clusterApps.probe = {
-          tier = "monolith";
-          module = stubApp;
-          secrets.token = {
-            generator = "probe";
-            file = "token";
+  # A function of the node, for the one check that needs it without a gateway MAC.
+  sysFor =
+    node:
+    lib.nixosSystem {
+      system = pkgs.stdenv.hostPlatform.system;
+      specialArgs = {
+        inherit topology clusterLib node;
+        nodeName = "node1";
+      };
+      modules = [
+        # modules/secrets.nix supplies cluster.secrets.*, which the secret bind mounts
+        # resolve through.
+        secretsModule
+        appContainerModule
+        overlayNetworkModule
+        {
+          boot.loader.grub.devices = [ "/dev/null" ];
+          fileSystems."/" = {
+            device = "/dev/null";
+            fsType = "ext4";
           };
-          tunnel = {
-            id = "00000000-0000-4000-8000-000000000010";
-            credentials = {
+          system.stateVersion = topology.stateVersion;
+          # Normally supplied by mkCluster; this fixture builds a bare nixosSystem.
+          cluster.secrets = {
+            machine = "node1";
+            # A string: see tests/fixtures/default.nix.
+            directory = toString ../.;
+            masterIdentities = import ./fixtures/master-identities.nix;
+          };
+
+          # A stand-in generator. Nothing is actually generated in a test fixture,
+          # so every `.path` here resolves to the "/no-such-path" sentinel — which
+          # is exactly why the assertions below check the GUEST side (mount points,
+          # credentialsFile) rather than host paths. What can regress in this file
+          # is the wiring, and the wiring is guest-side.
+          cluster.secrets.generators.probe = {
+            files.cloudflared = { };
+            files.token = { };
+            script = "";
+          };
+
+          clusterApps.probe = {
+            tier = "monolith";
+            module = stubApp;
+            secrets.token = {
               generator = "probe";
-              file = "cloudflared";
+              file = "token";
             };
-            ingress."probe.example.com" = "unix:/run/probe/app.sock";
-            socketGroups = [ "probe" ];
+            tunnel = {
+              id = "00000000-0000-4000-8000-000000000010";
+              credentials = {
+                generator = "probe";
+                file = "cloudflared";
+              };
+              ingress."probe.example.com" = "unix:/run/probe/app.sock";
+              socketGroups = [ "probe" ];
+            };
           };
-        };
-      }
-    ];
-  };
+        }
+      ];
+    };
 
+  sys = sysFor node;
   c = sys.config;
   inner = c.containers.probe.config;
   iid = clusterLib.net.gua6Iid "probe";
-  wanIf = "vw-${iid}";
-  # Written out here rather than asked of lib/net.nix: 02:76:77, the node's index, the
-  # app's identifier; and that MAC's EUI-64 link-local address.
-  wanMac = "02:76:77:0${toString node.index}:${lib.substring 0 2 iid}:${lib.substring 2 2 iid}";
-  wanLinkLocal = "fe80::76:77ff:fe0${toString node.index}:${iid}";
+  # Written out here rather than asked of lib/net.nix: nspawn's name for an ipvlan
+  # slave of br-wan, and fe80:: with the app's identifier.
+  wanIf = "iv-br-wan";
+  wanLinkLocal = "fe80::${iid}";
+  wanNet = inner.systemd.network.networks."20-${wanIf}";
   unit = "cloudflared-tunnel-00000000-0000-4000-8000-000000000010";
+  wanReserve = c.systemd.services.wan-reserve;
 
   ruleset = c.networking.nftables.ruleset;
   hasRule = s: lib.hasInfix s ruleset;
@@ -167,11 +172,6 @@ let
       ok = !(inner ? sops) || inner.sops.secrets == { };
     }
     {
-      # cloudflared runs under DynamicUser, so without this it cannot open the
-      # app's socket at all.
-      name = "connector gets the app's group";
-      ok = inner.systemd.services.${unit}.serviceConfig.SupplementaryGroups == [ "probe" ];
-    {
       # From the container's own GUA, through no NAT: tunnel.edgeIPVersion's default,
       # which the nixpkgs module passes to cloudflared as TUNNEL_EDGE_IP_VERSION.
       name = "connector dials the edge over IPv6 by default";
@@ -191,6 +191,11 @@ let
         in
         v4.containers.probe.config.systemd.services.${unit}.environment.TUNNEL_EDGE_IP_VERSION == "4";
     }
+    {
+      # cloudflared runs under DynamicUser, so without this it cannot open the
+      # app's socket at all.
+      name = "connector gets the app's group";
+      ok = inner.systemd.services.${unit}.serviceConfig.SupplementaryGroups == [ "probe" ];
     }
 
     # ── no static addressing survives ───────────────────────────────────────
@@ -203,30 +208,57 @@ let
 
     # ── dual-stack ──────────────────────────────────────────────────────────
     {
-      name = "second veth is bridged onto the WAN segment";
-      ok = c.containers.probe.extraVeths.${wanIf}.hostBridge == "br-wan";
+      # An ipvlan slave of br-wan, which has the WAN NIC's MAC, not a bridged veth with
+      # a MAC of its own: OVH's gateway answers the server's MAC and nothing else.
+      name = "the WAN link is an ipvlan slave of br-wan, with no MAC of its own";
+      ok =
+        builtins.elem "--network-ipvlan=br-wan" c.containers.probe.extraFlags
+        && c.containers.probe.extraVeths == { }
+        && !(wanNet.linkConfig ? MACAddress);
     }
     {
       # And its fixed link-local address beside it, nothing else.
-      name = "container takes a derived GUA from the node's /64";
+      name = "container takes a derived GUA from the node's prefix, and a fixed link-local address";
       ok =
-        inner.systemd.network.networks."20-${wanIf}".address == [
+        wanNet.address == [
           "${node.public6Prefix}::${iid}/64"
           "${wanLinkLocal}/64"
+        ]
+        && wanNet.networkConfig.LinkLocalAddressing == "no"
+        && wanNet.networkConfig.IPv6AcceptRA == false;
+    }
+    {
+      # The gateway sits outside the prefix, so without this there is no route.
+      name = "IPv6 gateway is on-link";
+      ok =
+        (builtins.head wanNet.routes).GatewayOnLink
+        && (builtins.head wanNet.routes).Gateway == node.publicGw6;
+    }
+    {
+      # A sibling's forged advert can't move it.
+      name = "the gateway's MAC is pinned, from the topology";
+      ok =
+        wanNet.neighbors == [
+          {
+            Address = node.publicGw6;
+            LinkLayerAddress = node.publicGw6Mac;
+          }
         ];
     }
     {
-      # The gateway sits outside the /64, so without this there is no route.
-      name = "IPv6 gateway is on-link";
-      ok = (builtins.head inner.systemd.network.networks."20-${wanIf}".routes).GatewayOnLink;
+      name = "with no gateway MAC in the topology, nothing is pinned";
+      ok =
+        (sysFor (node // { publicGw6Mac = null; }))
+        .config.containers.probe.config.systemd.network.networks."20-${wanIf}".neighbors == [ ];
     }
     {
       name = "derived identifier avoids the reserved ones";
       ok = !(builtins.elem iid clusterLib.net.gua6Reserved);
     }
     {
-      # Bridged frames bypass the host's ip/ip6 hooks, so the container must
-      # filter for itself or its WAN interface is unprotected.
+      # The ipvlan driver hands a frame for the container's GUA to its slave before
+      # the host's IP stack sees it, so the container must filter for itself or its
+      # WAN interface is unprotected.
       name = "container firewalls its own WAN interface";
       ok = inner.networking.firewall.enable;
     }
@@ -291,33 +323,39 @@ let
         && hasRule ''meta ibrname "br-app" arp saddr ip ${node.appBridgeIp} drop'';
     }
     {
-      name = "a WAN veth sends only from its own GUA or the link-local address of its fixed MAC";
-      ok = hasRule ''iifname "${wanIf}" ip6 saddr != { ${node.public6Prefix}::${iid}, ${wanLinkLocal} } drop'';
-    }
-    {
-      # Before the bridge learns anything from the frame: a container can't move the
-      # gateway's MAC onto its own port.
-      name = "a WAN veth sends only from its own fixed MAC and link-local address, which the container sets";
+      # Before any container: the host's own addresses, held on a down slave so no
+      # container can take them on its own, and the port private.
+      name = "the host holds its addresses back from the ipvlan port before any container starts";
       ok =
-        hasRule ''iifname "${wanIf}" ether saddr != ${wanMac} drop''
-        && inner.systemd.network.networks."20-${wanIf}".linkConfig.MACAddress == wanMac
-        && lib.elem "${wanLinkLocal}/64" inner.systemd.network.networks."20-${wanIf}".address
-        && inner.systemd.network.networks."20-${wanIf}".networkConfig.LinkLocalAddressing == "no";
+        lib.hasInfix "type ipvlan mode l2 private" wanReserve.script
+        && lib.hasInfix "${node.publicIp4}/32 dev wan-rsv" wanReserve.script
+        && lib.hasInfix "${node.publicIp6}/128 dev wan-rsv" wanReserve.script
+        && lib.hasInfix "ip link set dev wan-rsv down" wanReserve.script
+        && builtins.elem "sys-subsystem-net-devices-br\\x2dwan.device" wanReserve.wantedBy
+        && builtins.elem "sys-subsystem-net-devices-br\\x2dwan.device" wanReserve.bindsTo
+        && builtins.elem "wan-reserve.service" c.systemd.services."container@probe".after
+        && builtins.elem "wan-reserve.service" c.systemd.services."container@probe".wants
+        &&
+          lib.any (lib.hasInfix "test -e /sys/class/net/wan-rsv")
+            c.systemd.services."container@probe".serviceConfig.ExecStartPre
+        # Wants, so a restart of wan-reserve restarts no app.
+        && !(builtins.elem "wan-reserve.service" (c.systemd.services."container@probe".requires or [ ]));
     }
     {
-      name = "a WAN veth's neighbour adverts speak only for its own two addresses, and it sends no router adverts or redirects";
+      # A container's frame to br-wan's own MAC goes up br-wan's receive path.
+      name = "the host hears nothing from its containers over br-wan";
       ok =
-        hasRule ''iifname "${wanIf}" icmpv6 type nd-neighbor-advert icmpv6 taddr != { ${node.public6Prefix}::${iid}, ${wanLinkLocal} } drop''
-        && hasRule ''iifname "vw-*" icmpv6 type { nd-router-advert, nd-redirect } drop'';
+        lib.hasInfix ''flower src_mac "$mac" action drop'' wanReserve.script
+        && lib.hasInfix "flower src_mac 01:00:00:00:00:00/01:00:00:00:00:00 action drop" wanReserve.script;
     }
     {
-      name = "nothing on the host answers a container's WAN veth";
-      ok = hasRule ''iifname "vw-*" drop'' && hasRule ''iifname "vw-*" ether type { ip, arp } drop'';
-    }
-    {
-      # The only host control between two containers' GUAs on br-wan.
-      name = "no frame from one container's WAN veth to another's";
-      ok = hasRule ''iifname "vw-*" oifname "vw-*" drop'';
+      name = "no bridged WAN veth is left";
+      ok =
+        !(hasRule "vw-")
+        && !(c.systemd.network.networks ? "51-veth-wan")
+        && lib.all (net: !(lib.hasInfix "vw-" (net.matchConfig.Name or ""))) (
+          lib.attrValues c.systemd.network.networks
+        );
     }
     {
       # It declares nothing, so nothing names it: no mark, no accept.

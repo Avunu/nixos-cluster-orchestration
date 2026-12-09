@@ -1642,86 +1642,85 @@
               }
             );
 
-            # Two containers' WAN veths may talk: each one's GUA is open to the others on
-            # br-wan, with only the guests' own firewalls between them.
-            no-vw-isolation = detach (
+            # ── The containers' WAN link (wan-reserve, modules/overlay-network.nix) ──
+            # wan-rsv made, but holding nothing: a container may then take the host's
+            # public addresses on its own slave, and the host's inbound traffic with them.
+            no-wan-reserve = detach (
+              _:
+              containerIsolation {
+                mutant = "host-addresses-reserved";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    systemd.services.wan-reserve.script = lib.mkForce (
+                      let
+                        text = config.system.build.clusterWanReserveScript;
+                        edited = lib.concatStringsSep "\n" (
+                          lib.filter (l: !(lib.hasInfix "addr replace" l)) (lib.splitString "\n" text)
+                        );
+                      in
+                      assert edited != text;
+                      edited
+                    );
+                  };
+              }
+            );
+            # The port without its `private` flag: two containers' GUAs reach each other
+            # on the WAN link, with only the guests' own firewalls between them.
+            wan-port-not-private = detach (
               _:
               containerIsolation {
                 mutant = "wan-segment-l2-denied";
                 extraModule =
                   { config, lib, ... }:
                   {
-                    networking.nftables.ruleset = lib.mkForce (
+                    systemd.services.wan-reserve.script = lib.mkForce (
                       let
-                        text = config.system.build.clusterNftablesRuleset;
-                        edited = builtins.replaceStrings [ ''iifname "vw-*" oifname "vw-*" drop'' ] [ "" ] text;
+                        text = config.system.build.clusterWanReserveScript;
+                        edited = builtins.replaceStrings [ "mode l2 private" ] [ "mode l2 bridge" ] text;
                       in
                       assert edited != text;
-                      assert !(lib.hasInfix ''oifname "vw-*"'' edited);
+                      assert !(lib.hasInfix "private" edited);
                       edited
                     );
                   };
               }
             );
-            # Neighbour adverts judged by their source alone, as before: a container's
-            # advert from its own link-local address may claim any target.
-            no-nd-guard = detach (
+            # No drop at br-wan's ingress: a container's frame addressed to br-wan's own
+            # MAC reaches the host, its SSH on the public address and its neighbour table.
+            no-wan-ingress-drop = detach (
               _:
               containerIsolation {
-                mutant = "nd-spoof-refused";
+                mutant = "host-deaf-to-containers";
                 extraModule =
+                  { config, lib, ... }:
                   {
-                    config,
-                    lib,
-                    node,
-                    ...
-                  }:
-                  {
-                    networking.nftables.ruleset = lib.mkForce (
+                    systemd.services.wan-reserve.script = lib.mkForce (
                       let
-                        net = clusterLib.net;
-                        text = config.system.build.clusterNftablesRuleset;
-                        rules = map (
-                          n:
-                          ''iifname "${net.appWanPort n}" icmpv6 type nd-neighbor-advert icmpv6 taddr != { ${net.gua6 node n}, ${net.appWanLinkLocal node n} } drop''
-                        ) (lib.attrNames config.cluster.appFirewall.apps);
-                        edited = builtins.replaceStrings rules (map (_: "") rules) text;
-                      in
-                      assert edited != text;
-                      assert !(lib.hasInfix "icmpv6 taddr" edited);
-                      edited
-                    );
-                  };
-              }
-            );
-            # No MAC rule on the WAN veths: a container that sends as the gateway's MAC
-            # moves the gateway onto its own port in br-wan's forwarding table.
-            no-wan-mac-pin = detach (
-              _:
-              containerIsolation {
-                mutant = "wan-mac-pinned";
-                extraModule =
-                  {
-                    config,
-                    lib,
-                    node,
-                    ...
-                  }:
-                  {
-                    networking.nftables.ruleset = lib.mkForce (
-                      let
-                        net = clusterLib.net;
-                        text = config.system.build.clusterNftablesRuleset;
-                        rules = map (n: ''iifname "${net.appWanPort n}" ether saddr != ${net.appWanMac node n} drop'') (
-                          lib.attrNames config.cluster.appFirewall.apps
+                        text = config.system.build.clusterWanReserveScript;
+                        edited = lib.concatStringsSep "\n" (
+                          lib.filter (l: !(lib.hasInfix "tc filter" l)) (lib.splitString "\n" text)
                         );
-                        edited = builtins.replaceStrings rules (map (_: "") rules) text;
                       in
                       assert edited != text;
-                      assert !(lib.hasInfix "ether saddr !=" edited);
                       edited
                     );
                   };
+              }
+            );
+            # No pinned gateway in the containers: one container's forged advert for
+            # fe80::1 moves another's gateway.
+            no-gateway-pin = detach (
+              _:
+              containerIsolation {
+                mutant = "gateway-neighbour-pinned";
+                extraModule = {
+                  containers.gprobe.config =
+                    { lib, ... }:
+                    {
+                      systemd.network.networks."20-${clusterLib.net.appWanIf}".neighbors = lib.mkForce [ ];
+                    };
+                };
               }
             );
 

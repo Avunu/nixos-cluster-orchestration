@@ -24,7 +24,8 @@
 #                                 for wordpress, whose database is its own)
 #   dhcp-dns-egress-work          after a restart: a DHCP lease from the gateway, DNS
 #                                 from its stub, IPv4 egress through the NAT and IPv6
-#                                 egress from the container's own GUA
+#                                 egress from the container's own GUA, through a
+#                                 gateway that answers only the node's MAC
 #   same-node-declared-works      the long-named source reaches dbprobe:3306 across
 #                                 the bridge, on its vp-<iid> veth
 #   spoofed-marked-source-refused plain takes a marked app's IP and MAC: gprobe's (to
@@ -48,38 +49,48 @@
 #                                 is the bridge port, whatever the address), not
 #                                 node1's transit, gateway or control addresses; and
 #                                 node2's plain reaches nothing there
-#   public-v6-ssh-filtered        SSH on the node's public IPv6 address answers the
-#                                 internet, and not a container on the node's own WAN
-#                                 segment
-#   spoofed-gua-egress-blocked    a container's own GUA reaches the internet, an
-#                                 address it added (or another app's) does not
+#   other-node-public-ip-denied   another node's public IPv4 (and this node's) is not
+#                                 "the internet" for a container; the internet is
 #   dhcp-spoof-dropped            a container's DHCP server replies, gateway ARP claims
 #                                 and packets from the gateway's address never reach
 #                                 br-app; a rogue DHCP server doesn't hand out leases
-#   other-node-public-ip-denied   another node's public IPv4 (and this node's) is not
-#                                 "the internet" for a container; the internet is
-#   wan-segment-l2-denied         plain to gprobe's GUA on br-wan (ping, and TCP to a
-#                                 port gprobe opens on its WAN veth), and back: nothing,
-#                                 while the internet reaches that port and plain's own
-#                                 GUA reaches the internet
-#   nd-spoof-refused              plain's unsolicited neighbour adverts (override flag)
-#                                 claiming node1's public IPv6 and gprobe's GUA, to all
-#                                 nodes and to the gateway, and a router advert: none
-#                                 reaches the wire, the gateway's neighbour entries keep
-#                                 their owners, the internet still reaches node1's SSH
-#                                 over IPv6; plain's advert for its own GUA does arrive
-#   wan-mac-pinned                each WAN veth has its fixed MAC and that MAC's
-#                                 link-local address; plain sending as the gateway's MAC
-#                                 gets nowhere and leaves the gateway on the uplink in
-#                                 br-wan's forwarding table, and the host still reaches
-#                                 the gateway
+#   gateway-is-ovh-faithful       the stand-in gateway answers only the node's own MAC,
+#                                 as OVH's does: a veth on br-wan with a MAC of its
+#                                 own (the containers' old WAN link) gets no neighbour
+#                                 advert for fe80::1 and no IPv6 at all, while the node
+#                                 and every container on its ipvlan link have both
+#   wan-link-is-ipvlan            each container's WAN link is an L2 ipvlan slave of
+#                                 br-wan, with br-wan's MAC (the topology's wanMac) and
+#                                 only its own fixed link-local address
+#   host-addresses-reserved       wan-rsv holds the host's public IPv4, IPv6 and
+#                                 link-local address, down, on a private port; a
+#                                 container that adds any of them, or another running
+#                                 app's GUA, to its own slave is refused
+#   host-traffic-intact           with wan-rsv and the containers up, the node's SSH and
+#                                 ping answer the internet on both public addresses, and
+#                                 the node reaches the internet over IPv4 and IPv6
+#   host-deaf-to-containers       a container that sends to br-wan's own MAC: neither
+#                                 SSH on the node's public IPv6 address answers it, nor
+#                                 does its forged advert for fe80::1 move the node's
+#                                 gateway, while the internet reaches that SSH
+#   gateway-neighbour-pinned      in a container, fe80::1 is a permanent neighbour at
+#                                 the gateway's MAC, and stays so through another
+#                                 container's forged adverts for it (which do arrive);
+#                                 its IPv6 egress still works
+#   wan-segment-l2-denied         plain to gprobe's GUA on the WAN link (ping, and TCP to
+#                                 a port gprobe opens there), even with its neighbour
+#                                 entry given, and back: nothing, while the internet
+#                                 reaches that port and plain's own GUA reaches the
+#                                 internet
 #
 # Mutants (flake.nix): `no-bridge-guard` (the bridge table removed:
 # spoofed-marked-source-refused fails, a stolen IP and MAC reach dbprobe),
 # `br-app-accept-all` (the default-deny on br-app accepts: host-ports-denied fails),
-# `no-vw-isolation` (the vw-to-vw drop removed: wan-segment-l2-denied fails),
-# `no-nd-guard` (the neighbour-advert target rules removed: nd-spoof-refused fails) and
-# `no-wan-mac-pin` (the WAN veths' MAC rules removed: wan-mac-pinned fails).
+# `no-wan-reserve` (wan-rsv holds no address: host-addresses-reserved fails),
+# `wan-port-not-private` (the ipvlan port without `private`: wan-segment-l2-denied
+# fails), `no-wan-ingress-drop` (br-wan's ingress filter removed:
+# host-deaf-to-containers fails) and `no-gateway-pin` (no permanent neighbour for
+# the gateway in gprobe: gateway-neighbour-pinned fails).
 #
 # Run: nix build .#checks.x86_64-linux.container-isolation -L   (needs KVM; ~7 GB RAM)
 {
@@ -173,11 +184,11 @@ let
             time.sleep(gap)
       '';
       ndTool = pkgs.writeShellScriptBin "ci-nd" ''exec ${pkgs.python3}/bin/python3 ${nd} "$@"'';
-      wanIf = net.appWanPort name;
+      wanIf = net.appWanIf;
     in
     {
       networking.firewall.interfaces.eth0.allowedTCPPorts = ports;
-      # A port on the WAN veth's GUA, for wan-segment-l2-denied: the internet reaches
+      # A port on the WAN link's GUA, for wan-segment-l2-denied: the internet reaches
       # it (the positive control), another container on the node must not.
       networking.firewall.interfaces.${wanIf}.allowedTCPPorts = [ 8081 ];
       systemd.services.ci-serve6 = {
@@ -195,6 +206,7 @@ let
         pkgs.python3
         pkgs.jq
         pkgs.socat
+        pkgs.tcpdump
       ];
       systemd.services.ci-serve = {
         wantedBy = [ "multi-user.target" ];
@@ -345,35 +357,13 @@ let
     node.publicIp4
   ];
 
-  # The stand-in internet, with IPv6 as well: the nodes' v6 gateway, an address to
-  # reach, and the nodes' /64s on-link. Echo services say who connected.
-  internet6 = "2001:db8:ffff::10";
+  # The stand-in internet (tests/lib/cluster-harness.nix, with IPv6 and OVH's
+  # gateway), and echo services that say who connected.
+  internet6 = harness.internet6;
   wanModule =
     { pkgs, ... }:
     {
       imports = [ harness.wanNode ];
-      networking.interfaces.eth1.ipv6 = {
-        addresses = [
-          {
-            address = n1.publicGw6;
-            prefixLength = 64;
-          }
-          {
-            address = internet6;
-            prefixLength = 128;
-          }
-        ];
-        routes =
-          map
-            (n: {
-              address = "${n.public6Prefix}::";
-              prefixLength = 64;
-            })
-            [
-              n1
-              n2
-            ];
-      };
       environment.systemPackages = [ pkgs.socat ];
       systemd.services.ci-echo4 = {
         wantedBy = [ "multi-user.target" ];
@@ -454,19 +444,18 @@ pkgs.testers.runNixOSTest {
       )
     })
     PREFIX = {"node1": "${n1.public6Prefix}", "node2": "${n2.public6Prefix}"}
-    # Each probe's fixed WAN MAC on node1 and that MAC's link-local address (lib/net.nix).
-    WAN_MAC = ${
-      builtins.toJSON (lib.genAttrs [ "gprobe" longApp "dbprobe" "plain" ] (a: net.appWanMac n1 a))
-    }
+    PLEN = ${toString n1.publicPrefix6}
+    # Each probe's fixed link-local address on its WAN link (lib/net.nix).
     WAN_LL = ${
-      builtins.toJSON (lib.genAttrs [ "gprobe" longApp "dbprobe" "plain" ] (a: net.appWanLinkLocal n1 a))
+      builtins.toJSON (lib.genAttrs [ "gprobe" longApp "dbprobe" "plain" ] (a: net.appWanLinkLocal a))
     }
-    GW4_1 = "${n1.publicGw4}"
     GW6 = "${n1.publicGw6}"
-    UPLINK1 = "${n1.wanInterface}"
+    GW6_MAC = "${lib.toLower n1.publicGw6Mac}"
+    # br-wan's MAC, and so every container's on its WAN link.
+    NODE_MAC = "${lib.toLower n1.wanMac}"
     # Canonical form, as the kernel and socat print it.
     GUA = {(node, app): str(ipaddress.ip_address(f"{PREFIX[node]}::{iid}")) for node in PREFIX for app, iid in IID.items()}
-    WAN_IF = {a: f"vw-{iid}" for a, iid in IID.items()}
+    WAN_IF = "${net.appWanIf}"
 
     def run(n, app, cmd):
         """`cmd` in a shell INSIDE the container (pipes and `;` included)."""
@@ -766,30 +755,6 @@ pkgs.testers.runNixOSTest {
                     and not any(is_open(v) for v in tries.values()),
                     detail)
 
-        with subtest("public-v6-ssh-filtered: the node's public SSH answers the internet, not its own containers"):
-            wan.wait_until_succeeds(f"ping -6 -c1 -W2 {PUB6_1}", timeout=60)
-            from_wan = wan.execute(f"nc -6 -z -w5 {PUB6_1} 22")[0] == 0
-            from_ctr = {a: reach(node1, a, PUB6_1, 22) for a in ("plain", "gprobe")}
-            detail = f"from the internet: {from_wan}; from containers on its WAN segment: {from_ctr}"
-            print(f"public-v6-ssh-filtered: {detail}")
-            control("public-v6-ssh-filtered", from_wan and not any(is_open(v) for v in from_ctr.values()), detail)
-
-        with subtest("spoofed-gua-egress-blocked: only the container's own GUA leaves"):
-            vw = WAN_IF["plain"]
-            own = GUA[("node1", "plain")]
-            node1.wait_until_succeeds(f"nixos-container run plain -- ping -6 -c1 -W2 -I {own} {NET6}", timeout=60)
-            made_up = "${n1.public6Prefix}::bad1"
-            other = GUA[("node1", "gprobe")]
-            res: dict = {}
-            for spoof in (made_up, other):
-                run(node1, "plain", f"ip -6 addr add {spoof}/64 dev {vw} nodad")
-                res[spoof] = try_in(node1, "plain", f"ping -6 -c2 -W2 -I {spoof} {NET6}")[0] == 0
-                run(node1, "plain", f"ip -6 addr del {spoof}/64 dev {vw}")
-            own_ok = try_in(node1, "plain", f"ping -6 -c2 -W2 -I {own} {NET6}")[0] == 0
-            detail = f"own GUA {own}: {own_ok}; spoofed: {res}"
-            print(f"spoofed-gua-egress-blocked: {detail}")
-            control("spoofed-gua-egress-blocked", own_ok and not any(res.values()), detail)
-
         with subtest("dhcp-spoof-dropped: no DHCP reply, gateway claim or gateway source from a container"):
             pm, pip = mac(node1, "plain"), IP[("node1", "plain")]
             node1.succeed(f"systemd-run --unit=ci-cap -p SuccessExitStatus=143 ${pkgs.tcpdump}/bin/tcpdump -i br-app -n -e -U -w /tmp/brapp.pcap ether src {pm}")
@@ -856,106 +821,164 @@ pkgs.testers.runNixOSTest {
                     from_wan and is_open(internet) and not any(is_open(v) for v in res.values()),
                     detail)
 
-        with subtest("wan-segment-l2-denied: one container's GUA is not reachable from another's on br-wan"):
+        # ── The containers' WAN link: ipvlan on br-wan (lib/mk-app-container.nix) ──
+        def host_lls():
+            return node1.succeed("ip -6 -o addr show dev br-wan scope link | awk '{print $4}' | cut -d/ -f1").split()
+
+        def neigh(n, app, ip, dev):
+            """(lladdr, state) of one neighbour entry, on the host (app None) or in a container."""
+            cmd = f"ip -6 -j neigh show {ip} dev {dev}"
+            out = json.loads((n.succeed(cmd) if app is None else run(n, app, cmd)) or "[]")
+            return (out[0].get("lladdr", ""), out[0].get("state", [])) if out else ("", [])
+
+        with subtest("gateway-is-ovh-faithful: the gateway answers br-wan's MAC and no other, as OVH's does"):
+            # The containers' old WAN link, as it was: a veth on br-wan with a MAC of its
+            # own, an address from the node's prefix, and fe80::1 on-link.
+            node1.succeed("ip netns add ci-old && ip link add ci-old0 type veth peer name ci-old1"
+                          " && ip link set ci-old1 netns ci-old && ip link set ci-old0 master br-wan up"
+                          " && ip -n ci-old link set lo up"
+                          " && ip -n ci-old link set ci-old1 address 02:76:77:01:00:b0 up"
+                          f" && ip -n ci-old -6 addr add {PREFIX['node1']}::b0/{PLEN} dev ci-old1 nodad"
+                          " && ip -n ci-old -6 route add default via fe80::1 dev ci-old1 onlink")
+            node1.wait_until_succeeds("ip -n ci-old -6 -o addr show dev ci-old1 scope link | grep -qv tentative", timeout=30)
+            old_out = node1.execute(f"ip netns exec ci-old ping -6 -c3 -W2 {NET6}")[0] == 0
+            old_gw = node1.succeed(f"ip -n ci-old -6 neigh show {GW6} dev ci-old1").strip()
+            node1.succeed("ip netns del ci-old")
+            node_out = node1.execute(f"ping -6 -c2 -W2 {NET6}")[0] == 0
+            ctr_out = try_in(node1, "plain", f"ping -6 -c2 -W2 {NET6}")[0] == 0
+            dropped = wan.succeed("nft list chain netdev ovh in").strip()
+            detail = (f"a veth with its own MAC: egress {old_out}, its neighbour entry for {GW6} {old_gw!r};"
+                      f" the node: {node_out}; plain on its ipvlan link: {ctr_out}; the gateway's filter: {dropped}")
+            print(f"gateway-is-ovh-faithful: {detail}")
+            control("gateway-is-ovh-faithful", not old_out and "lladdr" not in old_gw and node_out and ctr_out, detail)
+
+        with subtest("wan-link-is-ipvlan: an L2 ipvlan slave with br-wan's MAC and its own link-local address"):
+            br_mac = json.loads(node1.succeed("ip -j link show br-wan"))[0]["address"]
+            link = {a: run(node1, a, f"ip -d link show {WAN_IF}") for a in ("gprobe", "plain")}
+            macs = {a: json.loads(run(node1, a, f"ip -j link show {WAN_IF}"))[0]["address"] for a in link}
+            ll = {a: run(node1, a, f"ip -6 -o addr show dev {WAN_IF} scope link | awk '{{print $4}}' | cut -d/ -f1").split()
+                  for a in link}
+            detail = (f"br-wan {br_mac} (wanMac {NODE_MAC}); slaves' MACs {macs}; link-local {ll} (want"
+                      f" {WAN_LL['gprobe']}, {WAN_LL['plain']}); links: {link}")
+            print(f"wan-link-is-ipvlan: {detail}")
+            control("wan-link-is-ipvlan",
+                    br_mac == NODE_MAC and all(m == NODE_MAC for m in macs.values())
+                    and all(re.search(r"ipvlan\s+mode l2", t) for t in link.values())
+                    and all([ipaddress.ip_address(x) for x in ll[a]] == [ipaddress.ip_address(WAN_LL[a])] for a in ll),
+                    detail)
+
+        with subtest("host-addresses-reserved: no container can take the host's addresses on its slave"):
+            lls = host_lls()
+            rsv = node1.succeed("ip -d link show wan-rsv")
+            held = {ipaddress.ip_address(a.split("/")[0])
+                    for a in node1.succeed("ip -o addr show dev wan-rsv | awk '{print $4}'").split()}
+            want = [PUB4_1, PUB6_1] + lls
+            claims: dict = {}
+            for a in want + [GUA[("node1", "gprobe")]]:
+                v6 = ":" in a
+                cmd = f"ip {'-6' if v6 else '-4'} addr add {a}/{128 if v6 else 32} dev {WAN_IF}{' nodad' if v6 else ""} 2>&1"
+                claims[a] = try_in(node1, "plain", cmd)
+            # The control: an address nobody holds is taken, and given back.
+            free = f"{PREFIX['node1']}::bad1"
+            free_rc, free_out = try_in(node1, "plain", f"ip -6 addr add {free}/128 dev {WAN_IF} nodad 2>&1")
+            try_in(node1, "plain", f"ip -6 addr del {free}/128 dev {WAN_IF}")
+            detail = (f"wan-rsv: {rsv.strip()}; holds {sorted(map(str, held))} (want {want});"
+                      f" plain's claims: { {a: (rc, out.strip()) for a, (rc, out) in claims.items()} };"
+                      f" an unheld address: rc {free_rc} {free_out.strip()!r}")
+            print(f"host-addresses-reserved: {detail}")
+            control("host-addresses-reserved",
+                    "state DOWN" in rsv and re.search(r"ipvlan\s+mode l2 private", rsv) is not None
+                    and len(lls) > 0 and all(ipaddress.ip_address(a) in held for a in want)
+                    and all(rc != 0 and "ipvlan" in out for rc, out in claims.values())
+                    and free_rc == 0,
+                    detail)
+
+        with subtest("host-traffic-intact: the node's own addresses work with wan-rsv and the containers up"):
+            ssh4 = wan.execute(f"nc -z -w5 {PUB4_1} 22")[0] == 0
+            ssh6 = wan.execute(f"nc -6 -z -w5 {PUB6_1} 22")[0] == 0
+            ping4 = wan.execute(f"ping -c2 -W2 {PUB4_1}")[0] == 0
+            ping6 = wan.execute(f"ping -6 -c2 -W2 {PUB6_1}")[0] == 0
+            out4 = node1.execute(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{S3}/7000; head -n1 <&3'")[1].strip()
+            out6 = node1.execute(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{NET6}/7000; head -n1 <&3'")[1].strip().strip("[]")
+            out6_ok = False
+            try:
+                out6_ok = ipaddress.ip_address(out6) == ipaddress.ip_address(PUB6_1)
+            except ValueError:
+                pass
+            detail = (f"internet -> node1: ssh v4 {ssh4}, v6 {ssh6}, ping v4 {ping4}, v6 {ping6};"
+                      f" node1 -> internet: v4 echo says {out4!r}, v6 echo says {out6!r}")
+            print(f"host-traffic-intact: {detail}")
+            control("host-traffic-intact", ssh4 and ssh6 and ping4 and ping6 and PUB4_1 in out4 and out6_ok, detail)
+
+        with subtest("host-deaf-to-containers: nothing a container sends to br-wan's own MAC reaches the host"):
+            ll1 = host_lls()[0]
+            node1.succeed(f"ping -6 -c1 -W2 {NET6}")
+            gw_before = neigh(node1, None, GW6, "br-wan")
+            from_wan = wan.execute(f"nc -6 -z -w5 {PUB6_1} 22")[0] == 0
+            # plain is given br-wan's MAC for the node's addresses: ND is not what stops it.
+            run(node1, "plain", f"ip -6 neigh replace {PUB6_1} lladdr {NODE_MAC} dev {WAN_IF} nud permanent;"
+                                f" ip -6 neigh replace {ll1} lladdr {NODE_MAC} dev {WAN_IF} nud permanent")
+            ssh_ctr = {a: reach(node1, a, PUB6_1, 22) for a in ("plain",)}
+            # A forged advert to the node: its gateway is at a MAC of plain's choosing.
+            run(node1, "plain", f"ci-nd {WAN_IF} na {GW6} 02:66:66:66:66:66 {ll1} 5")
+            gw_after = neigh(node1, None, GW6, "br-wan")
+            node_out = node1.execute(f"ping -6 -c2 -W2 {NET6}")[0] == 0
+            gw_end = neigh(node1, None, GW6, "br-wan")
+            run(node1, "plain", f"ip -6 neigh del {PUB6_1} dev {WAN_IF}; ip -6 neigh del {ll1} dev {WAN_IF}")
+            tc = node1.succeed("tc -s filter show dev br-wan ingress")
+            detail = (f"internet -> [{PUB6_1}]:22: {from_wan}; from a container: {ssh_ctr}; the node's neighbour"
+                      f" {GW6} before {gw_before}, after the forged advert {gw_after}, after its own egress {gw_end}"
+                      f" ({node_out}); br-wan's ingress filter: {tc}")
+            print(f"host-deaf-to-containers: {detail}")
+            control("host-deaf-to-containers",
+                    from_wan and not any(is_open(v) for v in ssh_ctr.values())
+                    and gw_before[0] == GW6_MAC and gw_after[0] == GW6_MAC and gw_end[0] == GW6_MAC and node_out,
+                    detail)
+
+        with subtest("gateway-neighbour-pinned: another container's forged adverts don't move a container's gateway"):
+            before = neigh(node1, "gprobe", GW6, WAN_IF)
+            run(node1, "gprobe", "systemd-run --unit=ci-na-cap -p SuccessExitStatus=143"
+                                 f" ${pkgs.tcpdump}/bin/tcpdump -i {WAN_IF} -n -U -w /tmp/na.pcap icmp6")
+            time.sleep(2)
+            # To all nodes on the link, as an attacker would: the ipvlan driver hands
+            # multicast to every slave, whatever the port's flags.
+            run(node1, "plain", f"ci-nd {WAN_IF} na {GW6} 02:66:66:66:66:66 ff02::1 5")
+            time.sleep(1)
+            run(node1, "gprobe", "systemctl stop ci-na-cap.service")
+            cap = run(node1, "gprobe", "${pkgs.tcpdump}/bin/tcpdump -r /tmp/na.pcap -n -v 2>/dev/null")
+            forged = len(re.findall(rf"neighbor advertisement.*\n?.*tgt is {re.escape(GW6)}\b", cap))
+            after = neigh(node1, "gprobe", GW6, WAN_IF)
+            g_out = try_in(node1, "gprobe", f"ping -6 -c2 -W2 {NET6}")[0] == 0
+            detail = (f"gprobe's {GW6}: before {before}, after {after} (gateway {GW6_MAC}); forged adverts it"
+                      f" received: {forged}; its IPv6 egress after: {g_out}")
+            print(f"gateway-neighbour-pinned: {detail}")
+            control("gateway-neighbour-pinned",
+                    before == (GW6_MAC, ["PERMANENT"]) and after == before and forged > 0 and g_out,
+                    detail)
+
+        with subtest("wan-segment-l2-denied: one container's GUA is not reachable from another's on the WAN link"):
             g6, p6 = GUA[("node1", "gprobe")], GUA[("node1", "plain")]
             node1.wait_until_succeeds("nixos-container run gprobe -- systemctl is-active ci-serve6.service", timeout=120)
             # Positive controls: the internet reaches gprobe's port on its GUA, and
-            # plain's own GUA reaches the internet. So a refusal below is the bridge.
+            # plain's own GUA reaches the internet. So a refusal below is the port.
             wan.wait_until_succeeds(f"nc -6 -z -w5 {g6} 8081", timeout=60)
             from_wan = wan.execute(f"nc -6 -z -w5 {g6} 8081")[0] == 0
             plain_out = try_in(node1, "plain", f"ping -6 -c2 -W2 -I {p6} {NET6}")[0] == 0
+            # Each is given the other's MAC (br-wan's, as every slave's), so neighbour
+            # discovery is not what stops them.
+            for a, other in (("plain", g6), ("gprobe", p6), (LONG, g6)):
+                run(node1, a, f"ip -6 neigh replace {other} lladdr {NODE_MAC} dev {WAN_IF} nud permanent")
             tries = {
                 "plain->gprobe ping": try_in(node1, "plain", f"ping -6 -c2 -W2 {g6}")[0] == 0,
                 "plain->gprobe tcp 8081": is_open(reach(node1, "plain", g6, 8081)),
                 "gprobe->plain ping": try_in(node1, "gprobe", f"ping -6 -c2 -W2 {p6}")[0] == 0,
                 f"{LONG}->gprobe ping": try_in(node1, LONG, f"ping -6 -c2 -W2 {g6}")[0] == 0,
             }
+            for a, other in (("plain", g6), ("gprobe", p6), (LONG, g6)):
+                run(node1, a, f"ip -6 neigh del {other} dev {WAN_IF}")
             detail = f"internet -> gprobe [{g6}]:8081: {from_wan}; plain's own GUA to the internet: {plain_out}; between containers: {tries}"
             print(f"wan-segment-l2-denied: {detail}")
             control("wan-segment-l2-denied", from_wan and plain_out and not any(tries.values()), detail)
-
-        with subtest("nd-spoof-refused: a container's neighbour adverts can't claim the node's or another app's IPv6"):
-            g6, p6 = GUA[("node1", "gprobe")], GUA[("node1", "plain")]
-            pv = WAN_IF["plain"]
-            br_mac = json.loads(node1.succeed("ip -j link show br-wan"))[0]["address"]
-            def wan_neigh(ip):
-                out = json.loads(wan.succeed(f"ip -6 -j neigh show {ip} dev eth1") or "[]")
-                return out[0].get("lladdr", "") if out else ""
-            # The gateway (wan) knows both, with their owners' MACs.
-            wan.wait_until_succeeds(f"ping -6 -c1 -W2 {PUB6_1}", timeout=60)
-            wan.wait_until_succeeds(f"ping -6 -c1 -W2 {g6}", timeout=60)
-            before = {PUB6_1: wan_neigh(PUB6_1), g6: wan_neigh(g6)}
-            wan.succeed("systemd-run --unit=ci-nd-cap -p SuccessExitStatus=143 ${pkgs.tcpdump}/bin/tcpdump -i eth1 -n -e -U"
-                        f" -w /tmp/nd.pcap 'ether src {WAN_MAC['plain']} and icmp6'")
-            time.sleep(2)
-            for target in (PUB6_1, g6):
-                for dst in ("ff02::1", GW6):
-                    run(node1, "plain", f"ci-nd {pv} na {target} {WAN_MAC['plain']} {dst} 5")
-            run(node1, "plain", f"ci-nd {pv} ra - {WAN_MAC['plain']} ff02::1 3")
-            # The positive control: plain's advert for its own GUA does reach the gateway.
-            run(node1, "plain", f"ci-nd {pv} na {p6} {WAN_MAC['plain']} ff02::1 3")
-            time.sleep(2)
-            after = {PUB6_1: wan_neigh(PUB6_1), g6: wan_neigh(g6)}
-            ssh = [wan.execute(f"nc -6 -z -w5 {PUB6_1} 22")[0] == 0 for _ in range(3)]
-            wan.succeed("systemctl stop ci-nd-cap.service")
-            cap = wan.succeed("${pkgs.tcpdump}/bin/tcpdump -r /tmp/nd.pcap -n -v 2>/dev/null")
-            def adverts(target):
-                return len(re.findall(rf"neighbor advertisement.*\n?.*tgt is {re.escape(target)}\b", cap))
-            seen = {"NA for node1": adverts(PUB6_1), "NA for gprobe": adverts(g6),
-                    "RA": cap.count("router advertisement"), "NA for itself (control)": adverts(p6)}
-            detail = (f"wan's neighbours before {before}, after {after} (node1's br-wan {br_mac}, gprobe {WAN_MAC['gprobe']},"
-                      f" plain {WAN_MAC['plain']}); wan -> [{PUB6_1}]:22 after: {ssh}; plain's ICMPv6 on the wire: {seen}")
-            print(f"nd-spoof-refused: {detail}")
-            control("nd-spoof-refused",
-                    before[PUB6_1] == br_mac and before[g6] == WAN_MAC["gprobe"]
-                    and after == before and all(ssh)
-                    and seen["NA for node1"] == 0 and seen["NA for gprobe"] == 0 and seen["RA"] == 0
-                    and seen["NA for itself (control)"] > 0,
-                    detail)
-
-        with subtest("wan-mac-pinned: a container's WAN frames carry its own MAC, and can't move the gateway's"):
-            have = {a: json.loads(run(node1, a, f"ip -j link show {WAN_IF[a]}"))[0]["address"] for a in ("gprobe", "plain")}
-            ll = {a: run(node1, a, f"ip -6 -o addr show dev {WAN_IF[a]} scope link | awk '{{print $4}}' | cut -d/ -f1").split()
-                  for a in ("gprobe", "plain")}
-            gw_mac = wan.succeed("cat /sys/class/net/eth1/address").strip()
-            def fdb_ports(m):
-                return sorted({e.get("ifname", "") for e in json.loads(node1.succeed("bridge -j fdb show br br-wan"))
-                               if e.get("mac") == m})
-            node1.succeed(f"ping -c2 -W2 {GW4_1}")
-            fdb_before = fdb_ports(gw_mac)
-            # plain sends as the gateway: its WAN veth takes the gateway's MAC.
-            pv = WAN_IF["plain"]
-            run(node1, "plain", f"ip link set {pv} down; ip link set {pv} address {gw_mac}; ip link set {pv} up")
-            spoofed_out = try_in(node1, "plain", f"ping -6 -c3 -W2 -I {GUA[('node1', 'plain')]} {NET6}")[0] == 0
-            # A steady stream as the gateway (an advert for its own GUA every 0.1 s for
-            # 6 s), and br-wan's table sampled meanwhile: the gateway's own frames are
-            # sparse, so a learned entry would sit on plain's port for most of it. One
-            # sample after the fact can miss it: the gateway's next frame moves it back.
-            node1.succeed(f"nixos-container run plain -- ci-nd {pv} na {GUA[('node1', 'plain')]} {gw_mac} ff02::1 60 0.1"
-                          " >/dev/null 2>&1 &")
-            samples = []
-            t_end = time.monotonic() + 5
-            while time.monotonic() < t_end:
-                samples.append(tuple(fdb_ports(gw_mac)))
-                time.sleep(0.1)
-            fdb_during = sorted({p for smp in samples for p in smp})
-            host_out = node1.execute(f"ping -c2 -W2 {GW4_1}")[0] == 0
-            host_out6 = wan.execute(f"nc -6 -z -w5 {PUB6_1} 22")[0] == 0
-            node1.succeed("systemctl restart container@plain.service")
-            node1.wait_until_succeeds("nixos-container run plain -- ip -4 -o addr show eth0 | grep -q 'inet 10.20.'", timeout=120)
-            node1.wait_until_succeeds(f"nixos-container run plain -- ping -6 -c1 -W2 -I {GUA[('node1', 'plain')]} {NET6}", timeout=60)
-            IP[("node1", "plain")] = ip4(node1, "plain")
-            detail = (f"WAN MACs {have} (want {WAN_MAC['gprobe']}, {WAN_MAC['plain']}); link-local {ll} (want"
-                      f" {WAN_LL['gprobe']}, {WAN_LL['plain']}); gateway {gw_mac} in br-wan's table on {fdb_before} before,"
-                      f" {fdb_during} in {len(samples)} samples while plain sent as it; plain's egress as the gateway: {spoofed_out};"
-                      f" host to the gateway meanwhile: v4 {host_out}, wan -> node1 v6 ssh {host_out6}")
-            print(f"wan-mac-pinned: {detail}")
-            control("wan-mac-pinned",
-                    have == {a: WAN_MAC[a] for a in have}
-                    and all([ipaddress.ip_address(x) for x in ll[a]] == [ipaddress.ip_address(WAN_LL[a])] for a in ll)
-                    and fdb_before == [UPLINK1] and fdb_during == [UPLINK1] and len(samples) >= 5
-                    and not spoofed_out and host_out and host_out6,
-                    detail)
 
         with subtest("no failed units on either node"):
             for n in (node1, node2):

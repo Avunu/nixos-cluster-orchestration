@@ -19,6 +19,9 @@
 #                answers for the topology's object-storage hostnames over TLS (a
 #                test CA the nodes trust). JuiceFS, Loki, restic and rclone talk
 #                to topology.objectStorage.endpoint exactly as on a real node.
+#                It is OVH's gateway as the nodes meet it: IPv6 at publicGw6
+#                (fe80::1) on publicGw6Mac, and deaf to every frame whose source
+#                MAC is not a node's wanMac, neighbour solicitations included.
 #   disks        the qemu VM module overrides disko's fileSystems/swap; the disk
 #                layout is covered by tests/install-boot.nix instead.
 #   pull loop    the timer is unhooked: it would fetch github: and fail offline.
@@ -271,6 +274,18 @@ let
     };
 
   gateways = lib.unique (lib.mapAttrsToList (_: n: n.publicGw4) topology.nodes);
+  gateways6 = lib.unique (lib.mapAttrsToList (_: n: n.publicGw6) topology.nodes);
+  # OVH's gateway answers the server's own MAC and nothing else: a frame from any other
+  # source MAC is dropped, a neighbour solicitation for fe80::1 included. A container
+  # with a MAC of its own on the WAN segment then has no IPv6 at all, which is how the
+  # containers' bridged veths failed on the real cluster while every VM test passed.
+  # So the stand-in answers only the nodes' wanMac, which their br-wan carries.
+  nodeMacs = lib.unique (lib.mapAttrsToList (_: n: lib.toLower n.wanMac) topology.nodes);
+  gwMacs = lib.unique (
+    lib.mapAttrsToList (_: n: lib.toLower (n.publicGw6Mac or "fe:ed:de:ad:be:ef")) topology.nodes
+  );
+  # An address on "the internet" over IPv6, on the wan VM itself.
+  internet6 = "2001:db8:ffff::10";
 
   # The nodes' upstream: their gateways, and the object storage behind them.
   wanNode =
@@ -289,7 +304,60 @@ let
       environment.systemPackages = [
         pkgs.netcat
         pkgs.openssh
+        pkgs.tcpdump
       ];
+      assertions = [
+        {
+          assertion = lib.all (n: (n.wanMac or null) != null) (lib.attrValues topology.nodes);
+          message = "cluster-harness: every node needs a wanMac: the stand-in gateway answers nothing else.";
+        }
+        {
+          assertion = builtins.length gwMacs == 1;
+          message = "cluster-harness: the nodes name more than one publicGw6Mac, and the stand-in gateway has one MAC.";
+        }
+      ];
+      networking.interfaces.eth1.macAddress = lib.head gwMacs;
+      networking.interfaces.eth1.ipv6 = {
+        # The nodes' IPv6 gateway (fe80::1, as OVH's), and an address to reach.
+        addresses =
+          map (address: {
+            inherit address;
+            prefixLength = 64;
+          }) gateways6
+          ++ [
+            {
+              address = internet6;
+              prefixLength = 128;
+            }
+          ];
+        # Each node's routed prefix, on-link.
+        routes = lib.mapAttrsToList (_: n: {
+          address = "${n.public6Prefix}::";
+          prefixLength = n.publicPrefix6;
+        }) topology.nodes;
+      };
+      networking.nftables = {
+        enable = true;
+        # The chain is bound to eth1, which the build sandbox that checks a ruleset has not.
+        checkRuleset = false;
+        tables.ovh = {
+          family = "netdev";
+          content = ''
+            set nodes {
+              type ether_addr
+              elements = { ${lib.concatStringsSep ", " nodeMacs} }
+            }
+            chain in {
+              type filter hook ingress device "eth1" priority -500; policy accept;
+              ether saddr != @nodes counter drop
+            }
+          '';
+        };
+      };
+      systemd.services.nftables = {
+        after = [ "sys-subsystem-net-devices-eth1.device" ];
+        wants = [ "sys-subsystem-net-devices-eth1.device" ];
+      };
       networking.interfaces.eth1.ipv4.addresses =
         # Every node's gateway (topology.nodes.<n>.publicGw4)…
         map (address: {
@@ -435,6 +503,7 @@ in
     vmModule
     secretsModuleFor
     wanNode
+    internet6
     pythonHelpers
     fixtureFor
     fixtureSource

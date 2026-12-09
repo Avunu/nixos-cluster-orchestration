@@ -322,7 +322,7 @@ let
         # `address` is gone: with the connector inside the container reaching the
         # app over a unix socket, nothing needs to reach a container inbound, so
         # no address has to be stable or recorded. IPv4 comes from br-app's DHCP
-        # server and IPv6 is derived from the node's /64 (lib/net.nix gua6).
+        # server and IPv6 is derived from the node's routed prefix (lib/net.nix gua6).
         extraBindMounts = mkOption {
           type = types.attrsOf types.anything;
           default = { };
