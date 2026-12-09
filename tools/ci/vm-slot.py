@@ -19,6 +19,7 @@ Waiting counts against the job's timeout; it prints a line now and then, so a jo
 waits says so.
 """
 
+import ctypes
 import os
 import signal
 import socket
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import time
 
+PR_SET_PDEATHSIG = 1
 POLL_SECONDS = float(os.environ.get("CI_VM_SLOT_POLL", "10"))
 REPORT_EVERY = 300.0
 
@@ -51,6 +53,19 @@ def main(argv):
     if sep != "--" or not command or slots < 1 or not name:
         sys.exit("usage: vm-slot.py SLOTS NAME -- COMMAND...")
 
+    child = None
+
+    # A cancelled job signals the step's processes. Before the build starts that ends the
+    # wait; after, it is passed on, and this waits for the build to stop, so the slot is
+    # not freed while its VMs still run.
+    def forward(signum, _frame):
+        if child is None:
+            sys.exit(128 + signum)
+        child.send_signal(signum)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, forward)
+
     start = time.monotonic()
     reported = start
     i, held = take(name, slots)
@@ -65,14 +80,19 @@ def main(argv):
             reported = now
     print(f"vm-slot: slot {i + 1} of {slots} after {int(time.monotonic() - start)}s", flush=True)
 
-    child = subprocess.Popen(command)
-    # A cancelled job signals the step's processes; pass it on and wait for the build to
-    # stop, so the slot is not freed while its VMs still run.
-    def forward(signum, _frame):
-        child.send_signal(signum)
+    # And if this process dies without passing anything on (SIGKILL, or a signal between
+    # the build starting and `child` naming it), the build is stopped with it: the kernel
+    # frees the slot then, and the build must not run on outside it.
+    libc = ctypes.CDLL(None, use_errno=True)
 
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, forward)
+    def die_with_parent():
+        if libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
+        if os.getppid() != parent:
+            os._exit(1)
+
+    parent = os.getpid()
+    child = subprocess.Popen(command, preexec_fn=die_with_parent)
     rc = child.wait()
     held.close()
     return rc if rc >= 0 else 128 - rc

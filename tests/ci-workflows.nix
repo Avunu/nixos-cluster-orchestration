@@ -90,9 +90,16 @@ pkgs.runCommand "ci-workflows-checks"
       *" build "*)
         # $STUB_PROBE_SLOT: whether that slot is taken while the build runs.
         if [ -n "''${STUB_PROBE_SLOT:-}" ]; then
-          python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind("\0" + sys.argv[1])' "$STUB_PROBE_SLOT" 2>/dev/null \
-            && echo "probe: slot free" >>"$CALLS" || echo "probe: slot held" >>"$CALLS"
+          python3 -c '
+    import errno, socket, sys
+    try:
+        socket.socket(socket.AF_UNIX).bind("\0" + sys.argv[1])
+        print("probe: slot free")
+    except OSError as e:
+        print("probe: slot held" if e.errno == errno.EADDRINUSE else f"probe: {e}")
+    ' "$STUB_PROBE_SLOT" >>"$CALLS" 2>&1
         fi
+        [ "''${STUB_BUILD:-}" = fail ] && { echo "error: stub build failed" >&2; exit 1; }
         exit 0
         ;;
     esac
@@ -131,6 +138,8 @@ pkgs.runCommand "ci-workflows-checks"
     grep -q 'slot 1 of 3' out || fail "build.sh: the slot was not reported: $(cat out)"
     STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv CI_VM_SLOTS=1 STUB_PROBE_SLOT=ci-workflows-test-0 run build.sh checks.x86_64-linux.boot
     [ "$rc" = 0 ] && grep -qx 'probe: slot held' "$CALLS" || fail "build.sh: the slot was not held while the VM test built: $(cat "$CALLS")"
+    STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv STUB_BUILD=fail run build.sh checks.x86_64-linux.boot
+    [ "$rc" != 0 ] && grep -q '^build --no-link ' "$CALLS" || fail "build.sh: a VM test that failed inside its slot passed: rc=$rc"
     STUB_EVAL=/nix/store/aaaa-a.drv run build.sh checks.x86_64-linux.a
     [ "$rc" = 0 ] && ! grep -q '^shell ' "$CALLS" || fail "build.sh: a check that boots no VM waited for a slot"
     STUB_EVAL=/nix/store/aaaa-vm-test-run-boot.drv CI_VM_SLOTS=0 run build.sh checks.x86_64-linux.boot
