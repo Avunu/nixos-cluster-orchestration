@@ -275,6 +275,7 @@ let
           let
             nodeKeys = [
               "ageBin"
+              "ageIdentityPaths"
               "bootUnits"
               "bootloader"
               "firmware"
@@ -405,6 +406,56 @@ let
                 && stackOf changedNode == stackOf baseline;
               detail = stackOf baseline;
             }
+            {
+              # The case that held a real site's followers for a canary reboot: an app, and
+              # with it a secret, added to every node. A switch decrypts the new secret with
+              # the same agenix, `age`, identity and TPM a boot would (lib/boot-stack.nix,
+              # bootUnits), so it is not a new stack. The positive control: the node is
+              # given one more secret, and the gate's list in /etc names it.
+              name = "a secret added is the same boot stack, so no follower waits for the canary";
+              ok =
+                let
+                  withSecret = secureWith [
+                    # Its placeholder is tests/fixtures/secure/secrets/per-machine/node1/boot-stack-probe.
+                    { cluster.secrets.generators.boot-stack-probe.files.secret = { }; }
+                  ];
+                  list = c: c.environment.etc."cluster-secrets/expected".source;
+                in
+                lib.length withSecret.config.cluster.secrets.lowered
+                == lib.length baseline.config.cluster.secrets.lowered + 1
+                && toString (list withSecret.config) != toString (list baseline.config)
+                && stackOf withSecret == stackOf baseline;
+              detail = stackOf baseline;
+            }
+            (
+              let
+                app = name: { clusterApps.${name}.module.systemd.services.stub.script = "sleep infinity"; };
+                oneApp = secureWith [ (app "probe-one") ];
+                twoApps = secureWith [
+                  (app "probe-one")
+                  (app "probe-two")
+                  { cluster.secrets.generators.boot-stack-probe.files.secret = { }; }
+                ];
+              in
+              {
+                # The same case as a site meets it: an app, with a secret of its own, added
+                # to a site that already runs one. The site's first app is a new stack, once
+                # (lib/boot-stack.nix, bootUnits: it puts nomad-bootstrap under the gate), so
+                # both sides already have an app. The positive control: the second app is
+                # there, and so is its secret.
+                name = "an app and its secret added to a site with apps are the same boot stack";
+                ok =
+                  lib.attrNames twoApps.config.clusterApps == [
+                    "probe-one"
+                    "probe-two"
+                  ]
+                  &&
+                    lib.length twoApps.config.cluster.secrets.lowered
+                    == lib.length oneApp.config.cluster.secrets.lowered + 1
+                  && stackOf twoApps == stackOf oneApp;
+                detail = stackOf oneApp;
+              }
+            )
             (
               let
                 cases = [
@@ -466,6 +517,15 @@ let
                       };
                     keys = [ "ageBin" ];
                   }
+                  {
+                    # The identity it decrypts with at boot.
+                    module.cluster.secrets.identityPath = lib.mkForce "/var/lib/boot-stack-probe/identity.txt";
+                    keys = [
+                      "ageIdentityPaths"
+                      # The gate's message names it too.
+                      "bootUnits"
+                    ];
+                  }
                 ];
                 got = map (c: changed (stackOf baseline) (stackOf (secureWith [ c.module ]))) cases;
               in
@@ -473,7 +533,7 @@ let
                 # Each one first runs at a reboot, so each must hold the followers for the
                 # canary's. Each names the keys it must change, and must change no other, or
                 # a key that changes with everything would pass.
-                name = "a new kernel, initrd, command line, mount, bootloader, boot-time unit or decrypter is a new boot stack";
+                name = "a new kernel, initrd, command line, mount, bootloader, boot-time unit, decrypter or decrypting identity is a new boot stack";
                 ok = got == map (c: c.keys) cases;
                 detail = got;
               }

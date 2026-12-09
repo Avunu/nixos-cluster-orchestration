@@ -170,8 +170,9 @@
       fqdn = "node1.example.com";
       # The canary: each new boot stack (a new kernel, initrd, bootloader or mount, from
       # whichever bump) activates here first, and every other node waits until this one has been
-      # rebooted into it, with someone watching, and unlocked from its TPM on its own. Exactly
-      # one node, a real one with boot security. README.md, "Deploying".
+      # rebooted into it, with someone watching, and unlocked from its TPM on its own. A new app
+      # (the site's first aside) or secret is not a new boot stack and waits for nothing.
+      # Exactly one node, a real one with boot security. README.md, "Deploying".
       canary = true;
       deployHost = "192.0.2.11"; # SSH target
       roleTag = "worker";
@@ -183,11 +184,18 @@
 
       publicIp4 = "192.0.2.11";
       publicGw4 = "192.0.2.254";
-      # The node's routed /64. Containers take derived addresses from it.
+      # The node's routed prefix (OVH delivers a /56). Containers take derived
+      # addresses from it.
       public6Prefix = "2001:db8:0:1";
       publicIp6 = "2001:db8:0:1::1";
       publicPrefix6 = 64;
-      publicGw6 = "2001:db8:0:ff::1";
+      # OVH's IPv6 gateway is fe80::1, on-link.
+      publicGw6 = "fe80::1";
+      # The gateway's MAC, which every app container pins as a permanent neighbour so
+      # another container's forged advert can't move its gateway. Read it on the
+      # running node: `ip -6 neigh show dev br-wan` (OVH's has been fe:ed:de:ad:be:ef).
+      # Unset, nothing is pinned.
+      # publicGw6Mac = "fe:ed:de:ad:be:ef";
 
       wanInterface = "eth0";
       vrackInterface = "eth1"; # the private VLAN trunk

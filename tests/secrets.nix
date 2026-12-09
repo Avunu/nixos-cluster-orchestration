@@ -378,6 +378,18 @@ let
           == c.systemd.services.cluster-secrets.serviceConfig.ExecStart;
     }
     {
+      # The gate's unit file is in the boot stack (lib/boot-stack.nix), so it names the
+      # list of secrets by its place in /etc, which a switch writes, and not by content.
+      name = "the gate reads the node's secrets from /etc, and that list is every secret the node is given";
+      ok =
+        let
+          list = c.environment.etc."cluster-secrets/expected".source;
+        in
+        lib.hasSuffix " /etc/cluster-secrets/expected" c.systemd.services.cluster-secrets.serviceConfig.ExecStart
+        && builtins.readFile list == lib.concatMapStrings (f: "${f.path}\n") c.cluster.secrets.lowered
+        && c.cluster.secrets.lowered != [ ];
+    }
+    {
       # A node whose secrets failed has to be reachable, and has to be able to pull the
       # commit that repairs it.
       name = "nothing a repair needs waits for the gate";

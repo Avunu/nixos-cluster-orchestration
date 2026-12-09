@@ -79,6 +79,9 @@ let
           RestartSec = 5;
           LogExtraFields = [ "APP_SERVICE=tunnel" ];
         };
+        # As an app's own connector (tunnelModule): the edge over the container's GUA
+        # unless the app says otherwise. cloudflared reads this as --edge-ip-version.
+        environment.TUNNEL_EDGE_IP_VERSION = app.tunnel.edgeIPVersion;
       };
     };
 
@@ -173,6 +176,10 @@ let
         credentialsFile = "${secretsGuestDir}/${credsGuestName}";
         ingress = tun.ingress;
         default = tun.default;
+        # "6" by default: the connector dials Cloudflare's edge from the container's
+        # own GUA, which needs no NAT on the host. cloudflared's own default is IPv4,
+        # which goes through the host's masquerade instead (see the option).
+        edgeIPVersion = tun.edgeIPVersion;
       };
     };
     # cloudflared runs under DynamicUser, so reaching the app's socket needs the
@@ -208,6 +215,55 @@ let
       isReadOnly = true;
     }
   ) appSecrets;
+
+  # What the container mounted of its secrets, and whether that is still what the node
+  # has. A bind mount of one file pins the file the path named when nspawn started: agenix
+  # decrypts each activation into a new directory and points /run/secrets at it, so after a
+  # deploy that changed a secret the host's path has the new value and the guest's mount
+  # the old one, for as long as the container runs. A reload cannot change a mount, and a
+  # deploy reaches a running container by reload alone (below). So the node keeps a record
+  # of what each container started with, and restarts the one whose record no longer
+  # matches once the switch is over (modules/app-container.nix, cluster-app-secrets-follow).
+  #
+  # The digest is of the plaintext the node has, read as root, so it changes exactly when
+  # the value does: a re-encryption to new master recipients (`avc secrets fix`) changes
+  # every ciphertext and no value, and restarts nothing. Each line names the guest path
+  # and the host path as well, so a secret mounted anew or moved is a change too, and an
+  # app with no secret has a digest (of nothing) like any other, so that its first secret
+  # restarts it. A file the node does not have is recorded as missing, and the script
+  # exits 1 for it: the follower does not restart a container into a mount whose source
+  # is not there. Only root reads the digest (the record directory is 0700), since a hash
+  # of a short secret is as good as the secret to anyone who can guess it.
+  secretsRecordDir = "/run/cluster-app-secrets";
+  secretsDigest = pkgs.writeShellScript "app-secrets-digest-${n}" ''
+    set -u
+    lines=""
+    missing=0
+    add() {
+      local h
+      if h=$(${pkgs.coreutils}/bin/sha256sum 2>/dev/null < "$2"); then
+        lines+="$1 $2 ''${h%% *}"$'\n'
+      else
+        lines+="$1 $2 missing"$'\n'
+        missing=1
+      fi
+    }
+    ${lib.concatStrings (
+      lib.mapAttrsToList (guest: s: ''
+        add ${lib.escapeShellArg "${secretsGuestDir}/${guest}"} ${lib.escapeShellArg (secretHostPath s)}
+      '') appSecrets
+    )}
+    printf '%s' "$lines" | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.coreutils}/bin/cut -d' ' -f1
+    exit "$missing"
+  '';
+  # Written as the container starts, from the paths its mounts are about to resolve. A
+  # missing file is recorded as one; the start fails on the mount by itself.
+  secretsRecord = pkgs.writeShellScript "app-secrets-record-${n}" ''
+    set -u
+    ${pkgs.coreutils}/bin/install -d -m 0700 ${secretsRecordDir}
+    ${secretsDigest} > ${secretsRecordDir}/${n}.tmp || true
+    ${pkgs.coreutils}/bin/mv ${secretsRecordDir}/${n}.tmp ${secretsRecordDir}/${n}
+  '';
 
   # The app's own JuiceFS volume, mounted on this node for as long as the container
   # runs here (modules/storage-juicefs.nix). A preview slot's files are in the
@@ -410,7 +466,16 @@ let
   # GUA on the WAN segment so the bulk of egress skips the NAT hook. There is no
   # static-IPv4 variant any more — the tunnel routes to a socket path, so no
   # address has to be stable or recorded anywhere.
-  wanIf = net.appWanPort n;
+  #
+  # The WAN side is an ipvlan slave of br-wan in L2 mode (`--network-ipvlan` below),
+  # iv-br-wan in here. It has br-wan's MAC, which is the WAN NIC's, so the provider's
+  # gateway sees the container as the server itself. A bridged veth with a MAC of its
+  # own, which this was, got no answer from OVH's gateway: fe80::1 answers neighbour
+  # solicitations from the server's MAC only, so every container's IPv6 egress
+  # stalled until it fell back to IPv4. The ipvlan driver hands inbound frames to the
+  # slave that holds the destination address, so each container still receives only
+  # its own traffic.
+  wanIf = net.appWanIf;
   # The br-app veth of an app in a peerAccess flow (design 1.12, D23). nspawn names
   # its own veth vb-<name> and shortens a long name unpredictably (`probe-longer-name`
   # became `vb-probe-lo_Dxt` [RAN]), and the host firewall must name the port a
@@ -422,42 +487,9 @@ let
   # modules/overlay-network.nix's 52-veth-peer, and ExecStartPost below, bridge it.
   peerIf = net.appPeerPort n;
 
-  # The link-local address the host's bridge guard expects is the only one on the WAN
-  # veth. networkd adds it and stops the kernel making its own (LinkLocalAddressing =
-  # "no" below), but the veth was up in here before networkd saw it, and the kernel's
-  # address from nspawn's random MAC was already there and stayed [RAN,
-  # checks.container-isolation `wan-mac-pinned`]. Its packets would only be dropped at
-  # the host (modules/overlay-network.nix); this removes it once networkd has
-  # configured the link, so the container never sources anything from it.
-  wanLinkLocal = net.appWanLinkLocal node n;
-  wanLinkLocalOnly =
-    { pkgs, ... }:
-    {
-      systemd.services.wan-link-local = {
-        description = "Keep only the fixed link-local address on ${wanIf}";
-        wantedBy = [ "multi-user.target" ];
-        after = [ "systemd-networkd.service" ];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-        };
-        path = [
-          pkgs.iproute2
-          pkgs.gnugrep
-          pkgs.gawk
-          pkgs.coreutils
-        ];
-        script = ''
-          for _ in $(seq 120); do
-            ip -6 -o addr show dev ${wanIf} scope link | grep -qF ' ${wanLinkLocal}/' && break
-            sleep 0.5
-          done
-          for a in $(ip -6 -o addr show dev ${wanIf} scope link | awk '{print $4}'); do
-            [ "$a" = "${wanLinkLocal}/64" ] || ip -6 addr del "$a" dev ${wanIf}
-          done
-        '';
-      };
-    };
+  wanLinkLocal = net.appWanLinkLocal n;
+  # The provider's gateway MAC, when the topology says it (nodes.<n>.publicGw6Mac).
+  gwMac = node.publicGw6Mac or null;
 
   innerNetworking = {
     networking = {
@@ -465,13 +497,12 @@ let
       useDHCP = false;
       useHostResolvConf = false;
 
-      # The host's inet tables govern br-app, but nothing filters what reaches the
-      # container on its WAN interface: that one is bridged onto the public
-      # segment, and the host's bridge table (modules/overlay-network.nix) only
-      # polices what the container SENDS there (its own GUA, no IPv4, not the
-      # host). So the container must filter its inbound for itself. Nothing
-      # inbound is wanted — cloudflared dials out — and in socket mode the app
-      # binds no port at all, so this is defence in depth over a bare surface.
+      # The host's inet tables govern br-app, but nothing on the host filters what
+      # reaches the container on its WAN interface: the ipvlan driver delivers a
+      # frame for the container's GUA straight to its slave, before the host's IP
+      # stack sees it. So the container must filter its inbound for itself. Nothing
+      # inbound is wanted — cloudflared dials out — and in socket mode the app binds
+      # no port at all, so this is defence in depth over a bare surface.
       firewall = {
         enable = true;
         interfaces.${wanIf} = {
@@ -491,16 +522,14 @@ let
           UseRoutes = true;
         };
       };
-      # WAN side: static GUA, and the OVH gateway reached on-link because it sits
-      # outside the /64 (the networkd equivalent of the explicit link-scope /128
-      # route Debian's ifupdown needs).
+      # WAN side: static GUA, and the provider's gateway reached on-link because it
+      # sits outside the node's prefix (OVH's is fe80::1).
       "20-${wanIf}" = {
         matchConfig.Name = wanIf;
-        # The link-local address is static too, the one the host's bridge guard expects
-        # (lib/net.nix appWanLinkLocal), and the kernel makes none of its own. An EUI-64
-        # address from the MAC below does not work: the kernel had already made one
-        # from nspawn's random MAC when networkd set this one, and kept it [RAN,
-        # checks.container-isolation, `wan-mac-pinned`].
+        # The link-local address is static too (lib/net.nix appWanLinkLocal), and the
+        # kernel makes none of its own: one made from the slave's MAC would be the
+        # host's own link-local address, which the host holds back from every
+        # container anyway (wan-reserve in modules/overlay-network.nix).
         address = [
           "${net.gua6 node n}/${toString node.publicPrefix6}"
           "${wanLinkLocal}/64"
@@ -511,15 +540,22 @@ let
             GatewayOnLink = true;
           }
         ];
+        # The gateway's MAC, pinned: a permanent neighbour entry, which no neighbour
+        # advert changes. Every container on the node shares this link, and a
+        # container's root can send any advert it likes; the ipvlan driver delivers
+        # multicast between slaves whatever its flags say. Without the pin, one
+        # unsolicited advert for the gateway sends another container's egress to
+        # whatever MAC it named. Only when the topology gives the MAC: otherwise
+        # the container resolves the gateway as any host does.
+        neighbors = lib.optional (gwMac != null) {
+          Address = node.publicGw6;
+          LinkLayerAddress = lib.toLower gwMac;
+        };
         networkConfig = {
           DHCP = "no";
           IPv6AcceptRA = false;
           LinkLocalAddressing = "no";
         };
-        # Fixed, and the only source MAC the host's bridge guard lets through from this
-        # veth (lib/net.nix appWanMac). Not the host's to set: nspawn creates the veth
-        # with a MAC of its own, and the container end is in here.
-        linkConfig.MACAddress = net.appWanMac node n;
       };
     };
     services.resolved.enable = true;
@@ -564,6 +600,14 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
         + " credential."
         + " Generate ${node.hostName}'s secrets and commit them.";
     }
+    {
+      # The container's fixed link-local address (lib/net.nix appWanLinkLocal) is on
+      # the same link as the gateway's.
+      assertion = lib.toLower node.publicGw6 != wanLinkLocal;
+      message =
+        "clusterApps.${n}: its WAN link-local address ${wanLinkLocal} is the node's IPv6"
+        + " gateway (${node.publicGw6}). Rename the app.";
+    }
   ];
 
   # (a) dormant container on every node
@@ -575,11 +619,6 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     # Private IPv4 side (DHCP from this node's br-app, masqueraded): nspawn's own
     # veth, vb-<name>, or for an app in a peerAccess flow, vp-<iid> (peerIf above).
     hostBridge = if peerPort then null else "br-app";
-    # Public IPv6 side: a second veth bridged onto the WAN segment, where the
-    # container takes a derived GUA so egress skips the NAT hook. Host and
-    # container ends share this name, hence vw-<iid> rather than vw-<app> —
-    # IFNAMSIZ is 16.
-    extraVeths.${wanIf}.hostBridge = "br-wan";
     additionalCapabilities = app.additionalCapabilities;
     inherit bindMounts;
     # As the guest sees it: its own profile, /nix/var/nix/profiles/per-container/<name>
@@ -588,6 +627,12 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     path = lib.mkIf isPreview (lib.mkForce "/nix/var/nix/profiles/system");
     extraFlags = [
       "--resolv-conf=off"
+      # Public IPv6 side: an ipvlan slave of br-wan, iv-br-wan in the container
+      # (innerNetworking above says why not a bridged veth). nspawn makes it in L2
+      # mode and sends no flags, so it keeps the port's `private` flag, which
+      # wan-reserve sets (modules/overlay-network.nix): no unicast between two
+      # containers on this link.
+      "--network-ipvlan=br-wan"
     ]
     # host end vp-<iid>, container end eth0. Not `extraVeths`, which names both ends
     # the same.
@@ -598,7 +643,6 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
         imports = [
           app.module
           innerNetworking
-          wanLinkLocalOnly
           guestLogging
           # No filesystem tools: the guest mounts nothing (lib/filesystems.nix).
           (import ./filesystems.nix { inherit lib; }).container
@@ -635,7 +679,8 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
   #   nomad job restart app-<name>
   # which is the clean stop/start through the owner of the lifecycle. So does a
   # change to the app's JuiceFS mount unit (a JuiceFS update), which a switch leaves
-  # running as it was (below).
+  # running as it was (below). The one bind-mount change that restarts the app by
+  # itself is a change to its secrets, a value or a mount (cluster-app-secrets@ below).
   # ...and a guest that fails to converge must not fail the NODE. Upstream's
   # ExecReload propagates the guest switch-to-configuration's exit status, so
   # one app whose guest unit fails to start fails the host's
@@ -682,19 +727,29 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     # checks.security-policy holds every one of them to it. The file systems it
     # requires (RequiresMountsFor) are not services and not covered there: a switch
     # leaves them mounted unless their device or type changes.
-    after = optionals usesJfs [ jfsUnit ];
+    # After the host has held its own addresses back from the ipvlan port
+    # (modules/overlay-network.nix, wan-reserve): a container that came first could
+    # take the host's public address on its slave, and with it the host's inbound
+    # traffic. Wants, not Requires: a restart of wan-reserve (a deploy that changes
+    # it) must not restart every app. ExecStartPre below refuses to start without it.
+    wants = [ "wan-reserve.service" ];
+    after = [ "wan-reserve.service" ] ++ optionals usesJfs [ jfsUnit ];
     bindsTo = optionals usesJfs [ jfsUnit ];
     serviceConfig = {
       ExecStartPre = [
         "${pkgs.coreutils}/bin/rm -f ${degradedMarker}"
         "${deployMetric} 0"
+        # No container on br-wan's ipvlan port before the host's addresses are held:
+        # wan-reserve finished, not merely wan-rsv made. Wants above starts it, but
+        # does not stop this unit from starting when it failed half-way.
+        "${config.systemd.package}/bin/systemctl is-active --quiet wan-reserve.service"
       ]
       ++ optional (
         bindSources != [ ]
       ) "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArgs bindSources}";
       # nixos-containers bridges only the veths it declares. networkd's 52-veth-peer
-      # bridges this one as soon as nspawn creates it; this is the backstop, as
-      # nixos-containers' own postStart is for vw-<iid>, should networkd have missed it.
+      # bridges this one as soon as nspawn creates it; this is the backstop, should
+      # networkd have missed it.
       ExecStartPost = optional peerPort "${pkgs.iproute2}/bin/ip link set dev ${peerIf} master br-app up";
       ExecReload = lib.mkForce reloadScript;
       TimeoutStopSec = app.stopTimeoutSeconds;
@@ -724,6 +779,28 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     };
   };
 
+  # The record of the secrets the container started with (secretsDigest above). A unit
+  # of its own rather than an ExecStartPre: any change to container@'s unit file other
+  # than its reload triggers makes a switch skip the unit altogether, reload included,
+  # because it is restartIfChanged = false. Wanted by the container (a link, not a line in
+  # its unit) and ordered before it, so every start writes it first, after the app's
+  # state is acquired, which can take hours; part of it, so every stop or restart of the
+  # container stops or writes it again. Never restarted by a switch: written then, it
+  # would describe the new secrets and not what is mounted.
+  systemd.services."cluster-app-secrets@${n}" = {
+    description = "Record the secrets container@${n} mounts";
+    wantedBy = [ "container@${n}.service" ];
+    before = [ "container@${n}.service" ];
+    after = optional stateful "cluster-state-hold@${n}.service";
+    partOf = [ "container@${n}.service" ];
+    restartIfChanged = false;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = secretsRecord;
+    };
+  };
+
   # (b) rendered Nomad job for the bootstrap oneshot to register.
   # Not for a slot: the agent starts and stops it, on the node the Worker gave it.
   system.build.nomadJobs = optionalAttrs (!isPreview) {
@@ -731,4 +808,8 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
   };
   # The same job as a value, for whatever asks where an app may run without building.
   system.build.nomadJobSpecs = optionalAttrs (!isPreview) { ${n} = job; };
+
+  # For the node's follower (modules/app-container.nix), which compares it with the record.
+  # Not a NixOS option: modules/app-container.nix takes it from this fragment by name.
+  appSecretsDigests.${n} = secretsDigest;
 }

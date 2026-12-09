@@ -54,6 +54,32 @@ let
   # (a guard that fails at boot stops every later deploy, the one that would fix it
   # included), and the boot report the canary's publication reads. A change to one first
   # runs at the next reboot, so it is in the stack.
+  #
+  # The secrets gate's unit file is its code and not its data: the check it runs, the
+  # identity it names, the units it holds. Which secrets it requires it reads from /etc
+  # (modules/secrets.nix), so a secret added, removed or rotated is not a new stack.
+  # That is sound because nothing about a node's secret list first runs at a boot:
+  #   - A switch runs the whole activation script of the new closure, agenix's part
+  #     included, and that decrypts every secret the closure lists, on this node, from
+  #     the ciphertexts in the closure, with `age.ageBin`, the identity file at
+  #     `age.identityPaths` and this node's TPM.
+  #   - A boot runs the same activation script of the same closure: under systemd stage 1
+  #     initrd-nixos-activation chroots into the new root and runs its prepare-root, so
+  #     the script, the ciphertexts, the `age` and the identity file are the same files
+  #     the switch used. What is new at a boot is the world around them (the initrd's
+  #     /dev and TPM, the mounts, the agenix code, the `age` and its plugin, which
+  #     identity), and each of those is in the stack.
+  #   - The gate runs the same command as cluster-secrets-watch, which a switch's
+  #     timer runs within the minute, over the same list.
+  # So a list that decrypted and passed at the switch decrypts and passes at the boot,
+  # and one that did not has already failed the watch (SecretsMissing) on that node,
+  # before any reboot. Nor could the canary's reboot vouch for another node's list: each
+  # node's secrets are rekeyed to its own TPM.
+  #
+  # The units it holds stay in its unit file (Before=), and so in the stack: which units
+  # wait for the gate at boot is its logic. They change with the roles a node has, and
+  # once with a site's first app, which brings nomad-bootstrap (modules/nomad-register.nix);
+  # a later app adds none.
   bootUnits = [
     "cluster-boot-report"
     "cluster-secrets"
@@ -119,7 +145,8 @@ let
         mounts = builtins.hashString "sha256" config.environment.etc.fstab.text;
 
         # IN. The unit files of bootUnits above, which a switch leaves alone. Each names
-        # its script by store path, so a change to the script is a new unit file.
+        # its script by store path, so a change to the script is a new unit file. None
+        # names the node's secrets (bootUnits above says why).
         bootUnits = builtins.hashString "sha256" (
           lib.concatMapStringsSep "\n" (
             n: "${n} ${builtins.unsafeDiscardStringContext (toString config.systemd.units."${n}.service".unit)}"
@@ -133,6 +160,10 @@ let
         # the initrd's world, not the running system's a switch decrypts in. agenix's own
         # script is the `agenix` key of `stack` below.
         ageBin = toString config.age.ageBin;
+        # IN. The identity files it decrypts with, the TPM-held one
+        # (cluster.secrets.identityPath): a boot that looks for it elsewhere decrypts
+        # nothing. Named here, not left to the gate's message that mentions it.
+        ageIdentityPaths = lib.concatStringsSep " " config.age.identityPaths;
       }
     );
 
@@ -157,7 +188,7 @@ let
       # IN. agenix's activation script, which decrypts every secret from the initrd at
       # boot (`ageBin` above). By the library's lock, the same on every node and every Nix:
       # the script's own text lists each secret, and in the stack would make every secret
-      # added or rotated a new stack.
+      # added or rotated a new stack, which nothing at a boot needs (bootUnits above).
       inherit agenix;
       nodes = lib.mapAttrs (_: of) systems;
     };

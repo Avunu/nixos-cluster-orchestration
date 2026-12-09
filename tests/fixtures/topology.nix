@@ -160,14 +160,17 @@
       publicIp4 = "192.0.2.11";
       publicGw4 = "192.0.2.254";
 
-      # The gateway sits outside the /64 on purpose: the module's on-link route
-      # is under test.
+      # The gateway is OVH's: fe80::1, outside the prefix, so the module's on-link
+      # route is under test, and at a MAC the containers pin. The test's stand-in
+      # (tests/lib/cluster-harness.nix) answers only the nodes' wanMac, as OVH's does.
       public6Prefix = "2001:db8:0:1";
       publicIp6 = "2001:db8:0:1::1";
       publicPrefix6 = 64;
-      publicGw6 = "2001:db8:0:ff::1";
+      publicGw6 = "fe80::1";
+      publicGw6Mac = "fe:ed:de:ad:be:ef";
 
       wanInterface = "eno1np0";
+      wanMac = "02:00:00:00:01:01";
       vrackInterface = "enp3s0f1np1";
 
       controlIp = "10.10.0.11";
@@ -196,8 +199,10 @@
       public6Prefix = "2001:db8:0:2";
       publicIp6 = "2001:db8:0:2::1";
       publicPrefix6 = 64;
-      publicGw6 = "2001:db8:0:ff::1";
+      publicGw6 = "fe80::1";
+      publicGw6Mac = "fe:ed:de:ad:be:ef";
       wanInterface = "eno1np0";
+      wanMac = "02:00:00:00:01:02";
       vrackInterface = "enp3s0f1np1";
       controlIp = "10.10.0.12";
       storageIp = "10.30.0.12";
@@ -222,8 +227,10 @@
       public6Prefix = "2001:db8:0:3";
       publicIp6 = "2001:db8:0:3::1";
       publicPrefix6 = 64;
-      publicGw6 = "2001:db8:0:ff::1";
+      publicGw6 = "fe80::1";
+      publicGw6Mac = "fe:ed:de:ad:be:ef";
       wanInterface = "eno1np0";
+      wanMac = "02:00:00:00:01:03";
       vrackInterface = "enp3s0f1np1";
       controlIp = "10.10.0.13";
       storageIp = "10.30.0.13";

@@ -218,9 +218,9 @@ rec {
   # ── Convenience: the /24 gateway + CIDR for a node's container bridge. ──────
   appBridgeCidr = node: "${node.appBridgeIp}/24";
 
-  # ── Container IPv6 (GUA from the node's /64) ────────────────────────────────
-  # Containers are bridged onto the WAN segment and addressed statically from the
-  # node's /64: OVH sends no RAs there, so SLAAC is not an option. The interface
+  # ── Container IPv6 (GUA from the node's prefix) ─────────────────────────────
+  # Each container takes an address on the WAN segment, statically, from the node's
+  # routed prefix: OVH sends no RAs there, so SLAAC is not an option. The interface
   # identifier is DERIVED from the app name rather than assigned by hand — the
   # address is never referenced by anything (the tunnel route is a socket path),
   # so it only has to be unique on the segment, and deriving it keeps the "no IP
@@ -234,37 +234,21 @@ rec {
   # ── Container identity on the host's bridges (design 1.12, Appendix E) ─────
   # A container holds CAP_NET_ADMIN in its own namespace, so it can change its IP
   # and MAC at will, but not which host-side veth its frames arrive on. The host's
-  # firewall therefore names containers by that veth: the "bridge port".
+  # firewall therefore names containers on br-app by that veth: the "bridge port".
   #
-  # WAN side: vw-<iid>, on br-wan. Host and container ends share the name, hence
-  # the 4-hex identifier rather than the app name (IFNAMSIZ is 16).
-  appWanPort = name: "vw-${gua6Iid name}";
-  # The container's MAC on that veth, fixed: a locally administered unicast address
-  # from the node's index and the app's identifier (02:76:77 is "vw"), set by the
-  # container's own networkd (lib/mk-app-container.nix). The bridge guard drops every
-  # frame from vw-<iid> with another source MAC (modules/overlay-network.nix), so a
-  # container that sends as the gateway's MAC can't make br-wan learn that MAC on its
-  # port, which would have handed it the host's own traffic to the gateway. Its
-  # link-local address is fixed too (below), so neighbour adverts can be held to its
-  # own two addresses. Unique per node because the identifiers are
-  # (guaAssertions); the index keeps one app's MAC distinct between nodes.
-  appWanMac =
-    node: name:
-    let
-      iid = gua6Iid name;
-      idx = lib.fixedWidthString 2 "0" (lib.toLower (lib.toHexString node.index));
-    in
-    "02:76:77:${idx}:${lib.substring 0 2 iid}:${lib.substring 2 2 iid}";
-  # Its link-local address: the EUI-64 form of that MAC (the universal/local bit
-  # flipped, ff:fe in the middle), set statically by the container, which makes none
-  # of its own (lib/mk-app-container.nix says why).
-  appWanLinkLocal =
-    node: name:
-    let
-      iid = gua6Iid name;
-      idx = lib.fixedWidthString 2 "0" (lib.toLower (lib.toHexString node.index));
-    in
-    "fe80::76:77ff:fe${idx}:${iid}";
+  # WAN side: not a bridge port at all. Each container has an ipvlan slave of br-wan
+  # (L2 mode), which nspawn creates and names iv-br-wan inside the container, so the
+  # name is the same in every container. Every slave has br-wan's MAC, which is the WAN
+  # NIC's: a provider that answers only the server's own MAC (OVH's gateway does) then
+  # answers the containers too, where a bridged veth with a MAC of its own got no
+  # neighbour advert from the gateway and no IPv6 at all (lib/mk-app-container.nix).
+  appWanIf = "iv-br-wan";
+  # Its link-local address: fixed per app, and the same identifier as its GUA, so
+  # fe80::a3f1 beside 2001:db8:0:1::a3f1. The kernel would otherwise make one from
+  # the slave's MAC, which is br-wan's, and so the host's own link-local address.
+  # Unique on the node because the identifiers are (guaAssertions), and never ::0 or
+  # ::1 for the same reason.
+  appWanLinkLocal = name: "fe80::${gua6Iid name}";
   # br-app, for an app in no peerAccess relation: nspawn's own veth, vb-<name>.
   # nspawn shortens a name that doesn't fit, unpredictably (`probe-longer-name`
   # became `vb-probe-lo_Dxt` [RAN, design 1.12]), so this is the identity only up to

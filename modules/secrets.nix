@@ -383,25 +383,52 @@ let
     if lib.hasPrefix root s then lib.removePrefix root s else s;
 
   textDir = "/var/lib/prometheus-node-exporter-text";
+
+  # The paths this node is meant to hold, one per line: the data the check reads, kept
+  # out of the check itself and read from /etc. The gate runs once per boot, so its unit
+  # file is in the boot stack (lib/boot-stack.nix), and when that file named every secret
+  # each secret added or removed was a new boot stack, which held every other node until
+  # the canary had rebooted. /etc is written by every switch and is not in the boot stack.
+  #
+  # Activation decrypts the new closure's secrets before it writes /etc (agenix's
+  # install is ordered before `users`, and /etc after it), so the list in /etc never
+  # names a secret activation has not got to yet. A secret the new closure drops is gone
+  # from /run/secrets a moment before it is gone from the list; a watch tick in that
+  # moment fails once, as a tick of the old unit, which named the list itself, could
+  # until the switch reloaded it.
+  expected = pkgs.writeText "cluster-secrets-expected" (
+    lib.concatMapStrings (f: "${f.path}\n") cfg.lowered
+  );
+  expectedAt = "/etc/cluster-secrets/expected";
+
+  # The check, given the list to require as $1. The gate and the watch run the same
+  # command, so the watch, within a minute of every switch, has run the gate's code
+  # against the gate's list before any boot does.
   check = pkgs.writeShellScript "cluster-secrets-check" ''
     set -u
+    list=''${1:?usage: cluster-secrets-check <list of paths>}
+    # Fail closed: a list that is not there requires nothing, and would pass.
+    if [ ! -r "$list" ]; then
+      echo "cluster-secrets: $list, the list of this node's secrets, is missing" >&2
+      exit 1
+    fi
+    expected=0
     missing=0
     while IFS= read -r p; do
       [ -n "$p" ] || continue
+      expected=$((expected + 1))
       if [ ! -e "$p" ]; then
         echo "cluster-secrets: $p is missing: it did not decrypt at activation" >&2
         missing=$((missing + 1))
       fi
-    done < ${
-      pkgs.writeText "cluster-secrets-paths" (lib.concatMapStrings (f: "${f.path}\n") cfg.lowered)
-    }
+    done < "$list"
     # Write-then-rename, so a scrape never reads half a file.
     ${pkgs.coreutils}/bin/mkdir -p ${textDir}
-    printf 'cluster_secrets_missing %s\ncluster_secrets_expected %s\n' "$missing" ${toString (lib.length cfg.lowered)} \
+    printf 'cluster_secrets_missing %s\ncluster_secrets_expected %s\n' "$missing" "$expected" \
       > ${textDir}/cluster_secrets.prom.tmp
     ${pkgs.coreutils}/bin/mv ${textDir}/cluster_secrets.prom.tmp ${textDir}/cluster_secrets.prom
     if [ "$missing" -gt 0 ]; then
-      echo "cluster-secrets: $missing of ${toString (lib.length cfg.lowered)} secrets are missing." \
+      echo "cluster-secrets: $missing of $expected secrets are missing." \
         "The node's age identity is ${cfg.identityPath}, on its TPM: \`journalctl -b | grep 'age: error'\` has why." >&2
       exit 1
     fi
@@ -617,6 +644,7 @@ in
       );
     };
 
+    environment.etc."cluster-secrets/expected".source = expected;
     system.checks = lib.mkIf (cfg.requireProvisioned && unprovisioned != [ ]) [ unprovisionedGate ];
 
     systemd.services.cluster-secrets = {
@@ -629,7 +657,10 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = check;
+        # The list by its place in /etc, not its store path, so that the unit file, and
+        # with it the boot stack, is the same whatever secrets the node holds. At a boot
+        # activation has written /etc from the booted closure before this runs.
+        ExecStart = "${check} ${expectedAt}";
       };
     };
 
@@ -637,7 +668,8 @@ in
       description = "Check that every secret this node was given is still there";
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = check;
+        # The gate's command, word for word: a switch runs it within the minute.
+        ExecStart = "${check} ${expectedAt}";
       };
     };
     systemd.timers.cluster-secrets-watch = {
