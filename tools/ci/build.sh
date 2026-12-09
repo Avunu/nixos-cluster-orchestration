@@ -18,6 +18,13 @@
 set -euo pipefail
 
 flake=${CI_FLAKE:-.}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# VM tests at once on this host, whichever runner, run or pull request they came from.
+slots=${CI_VM_SLOTS:-3}
+if ! [[ "$slots" =~ ^[0-9]+$ ]]; then
+  echo "build.sh: CI_VM_SLOTS is '$slots', not a number" >&2
+  exit 2
+fi
 if [ "$#" -eq 0 ]; then
   echo "build.sh: no attribute given" >&2
   exit 2
@@ -45,5 +52,17 @@ for attr in "$@"; do
     continue
   fi
   # --max-jobs bounds the VMs this runner starts at once; a boot test wants 5 GB.
-  nix build --no-link --print-build-logs --max-jobs "${CI_MAX_JOBS:-1}" "$drv^*"
+  build=(nix build --no-link --print-build-logs --max-jobs "${CI_MAX_JOBS:-1}" "$drv^*")
+  # A VM test also takes one of the host's CI_VM_SLOTS (tools/ci/vm-slot.py): every runner
+  # on a host boots its VMs through the same nix-daemon, and max-parallel bounds one run,
+  # not the host. 0 turns the bound off.
+  case ${drv##*/} in
+    *-vm-test-run-*.drv)
+      if [ "$slots" != 0 ]; then
+        build=(nix shell --inputs-from "$flake" nixpkgs#python3 --command
+          python3 "$here/vm-slot.py" "$slots" "${CI_VM_SLOT_NAME:-nixos-cluster-ci-vm}" -- "${build[@]}")
+      fi
+      ;;
+  esac
+  "${build[@]}"
 done
