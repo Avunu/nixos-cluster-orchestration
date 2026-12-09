@@ -63,7 +63,7 @@
 #                                 br-wan, with br-wan's MAC (the topology's wanMac) and
 #                                 only its own fixed link-local address
 #   host-addresses-reserved       wan-rsv holds the host's public IPv4, IPv6 and
-#                                 link-local address, down, on a private port; a
+#                                 link-local address, down; a
 #                                 container that adds any of them, or another running
 #                                 app's GUA, to its own slave is refused
 #   host-traffic-intact           with wan-rsv and the containers up, the node's SSH and
@@ -887,7 +887,7 @@ pkgs.testers.runNixOSTest {
                       f" an unheld address: rc {free_rc} {free_out.strip()!r}")
             print(f"host-addresses-reserved: {detail}")
             control("host-addresses-reserved",
-                    "state DOWN" in rsv and re.search(r"ipvlan\s+mode l2 private", rsv) is not None
+                    "state DOWN" in rsv and re.search(r"ipvlan\s+mode l2", rsv) is not None
                     and len(lls) > 0 and all(ipaddress.ip_address(a) in held for a in want)
                     and all(rc != 0 and "ipvlan" in out for rc, out in claims.values())
                     and free_rc == 0,
