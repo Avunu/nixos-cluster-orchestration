@@ -18,10 +18,9 @@
 #   3  the container stopped cleanly, or its start was cancelled, but not because Nomad
 #      asked: an operator's `systemctl stop`, another node's acquire asking this one to
 #      release it (modules/app-state.nix), the fence, or the guest powering off
-# Before it exits it says what systemd knows of the unit, and where the rest is: on its
-# stdout, or in the host's journal as cluster-app-run@<app> where its stdout is
-# /dev/null, which is how Nomad runs it (the task's log collection is off,
-# lib/mk-app-container.nix).
+# Before it exits it says what systemd knows of the unit, and where the rest is: in the
+# host's journal as cluster-app-run@<app>, since Nomad keeps no log of the task (its log
+# collection is off, lib/mk-app-container.nix), and on its stdout.
 
 if [ $# -ne 1 ] || [[ ! $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
   echo "usage: cluster-app-run <app>" >&2
@@ -29,19 +28,15 @@ if [ $# -ne 1 ] || [[ ! $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
 fi
 unit="container@$1.service"
 
-# Where what it says goes. Not a pipe into systemd-cat for the whole run: Nomad's
-# SIGTERM is for the runner, and a logger beside it that went first would take the
-# report of the stop with it.
-to_journal=""
-if [ /proc/self/fd/1 -ef /dev/null ]; then
-  to_journal="cluster-app-run@$1"
-fi
+# Where what it says goes: the host's journal, and its stdout. Under Nomad its stdout is
+# a pipe the executor drains into nothing (the task's log collection is off), so the
+# journal is where it is read; run by hand, stdout is. Not a pipe into systemd-cat for
+# the whole run: Nomad's SIGTERM is for the runner, and a logger beside it that went
+# first would take the report of the stop with it.
+journal_id="cluster-app-run@$1"
 say() {
-  if [ -n "$to_journal" ]; then
-    printf '%s\n' "$*" | systemd-cat -t "$to_journal" || true
-  else
-    printf '%s\n' "$*"
-  fi
+  printf '%s\n' "$*"
+  printf '%s\n' "$*" | systemd-cat -t "$journal_id" || true
 }
 # The invocation of the unit this runner last saw running, if any.
 seen=""

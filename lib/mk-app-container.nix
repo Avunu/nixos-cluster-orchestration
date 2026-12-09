@@ -363,8 +363,8 @@ let
                 # nothing to show. The app's own output is its container's journal,
                 # which is shipped to Loki (modules/logging.nix) and read with
                 # `avc app logs`. The runner writes the little it says to the host's
-                # journal instead (modules/app-runner.sh), where Nomad sends its stdout
-                # to /dev/null.
+                # journal as well (modules/app-runner.sh), since Nomad now drains its
+                # stdout into nothing.
                 LogConfig.Disabled = true;
                 KillSignal = "SIGTERM";
                 KillTimeout = seconds app.nomad.killTimeoutSeconds;
