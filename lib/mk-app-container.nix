@@ -79,6 +79,9 @@ let
           RestartSec = 5;
           LogExtraFields = [ "APP_SERVICE=tunnel" ];
         };
+        # As an app's own connector (tunnelModule): the edge over the container's GUA
+        # unless the app says otherwise. cloudflared reads this as --edge-ip-version.
+        environment.TUNNEL_EDGE_IP_VERSION = app.tunnel.edgeIPVersion;
       };
     };
 
@@ -173,6 +176,10 @@ let
         credentialsFile = "${secretsGuestDir}/${credsGuestName}";
         ingress = tun.ingress;
         default = tun.default;
+        # "6" by default: the connector dials Cloudflare's edge from the container's
+        # own GUA, which needs no NAT on the host. cloudflared's own default is IPv4,
+        # which goes through the host's masquerade instead (see the option).
+        edgeIPVersion = tun.edgeIPVersion;
       };
     };
     # cloudflared runs under DynamicUser, so reaching the app's socket needs the

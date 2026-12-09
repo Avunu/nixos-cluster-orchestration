@@ -57,6 +57,11 @@ let
             };
             backup.enable = false;
           }
+          # The one part of the app's tunnel a slot keeps: the address family its
+          # connector dials the edge on, which is the node's to decide, not the branch's.
+          // lib.optionalAttrs ((e.tunnel or { }) ? edgeIPVersion) {
+            tunnel.edgeIPVersion = e.tunnel.edgeIPVersion;
+          }
         )
       ) (e.preview.slots or 0)
     );

@@ -213,6 +213,22 @@ let
           page cache, so a probe that passes means the app is up.
         '';
       };
+      edgeIPVersion = mkOption {
+        type = types.enum [
+          "4"
+          "6"
+          "auto"
+        ];
+        default = "6";
+        description = ''
+          The address family the connector dials Cloudflare's edge on
+          (cloudflared's `--edge-ip-version`). "6" sends the tunnel's traffic
+          from the container's own GUA, through no NAT. "4" sends it through
+          the node's IPv4 masquerade, and "auto" takes whichever family the
+          edge's DNS answers first, falling back to the other. Set "4" or
+          "auto" where a site's nodes have no working IPv6.
+        '';
+      };
       socketGroups = mkOption {
         type = types.listOf types.str;
         default = [ ];

@@ -78,6 +78,8 @@ Cloudflare edge ──TLS──┐
 
 The route is a socket path rather than an address, so it is correct on every node under any scheduling decision. WAN input is SSH, mosh (UDP 60000-61000) and ICMP only.
 
+The connector dials Cloudflare's edge over IPv6, from the container's own address, so a tunnel's traffic goes through no NAT on the node. That is `tunnel.edgeIPVersion = "6"`, the default; cloudflared's own default is IPv4, which would send it through the node's masquerade. Set `"4"`, or `"auto"` (whichever family the edge's DNS answers first, falling back to the other), on a site whose nodes have no working IPv6.
+
 The tunnel belongs to the app, not the container. Cloudflare requires every connector on a tunnel to serve identical routes, and steers each request to the closest connector with no route awareness, so two different apps on one tunnel would silently serve each other's traffic. Each hostname therefore needs its own `CNAME` to `<tunnel-id>.cfargotunnel.com`.
 
 ### Container networking

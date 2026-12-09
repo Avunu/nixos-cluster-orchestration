@@ -171,6 +171,26 @@ let
       # app's socket at all.
       name = "connector gets the app's group";
       ok = inner.systemd.services.${unit}.serviceConfig.SupplementaryGroups == [ "probe" ];
+    {
+      # From the container's own GUA, through no NAT: tunnel.edgeIPVersion's default,
+      # which the nixpkgs module passes to cloudflared as TUNNEL_EDGE_IP_VERSION.
+      name = "connector dials the edge over IPv6 by default";
+      ok =
+        c.clusterApps.probe.tunnel.edgeIPVersion == "6"
+        && inner.services.cloudflared.tunnels.${c.clusterApps.probe.tunnel.id}.edgeIPVersion == "6"
+        && inner.systemd.services.${unit}.environment.TUNNEL_EDGE_IP_VERSION == "6";
+    }
+    {
+      name = "an app may send its tunnel over IPv4 instead";
+      ok =
+        let
+          v4 =
+            (sys.extendModules {
+              modules = [ { clusterApps.probe.tunnel.edgeIPVersion = "4"; } ];
+            }).config;
+        in
+        v4.containers.probe.config.systemd.services.${unit}.environment.TUNNEL_EDGE_IP_VERSION == "4";
+    }
     }
 
     # ── no static addressing survives ───────────────────────────────────────
