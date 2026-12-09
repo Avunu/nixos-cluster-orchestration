@@ -41,6 +41,57 @@ let
       admins = import ./fixtures/admins.nix;
     }).nixosConfigurations.node1;
 
+  # The fixture with one app added and nothing provisioned for it: an app with files on
+  # JuiceFS, whose volume key (`probe-jfs`, generated) and S3 pair (`probe-jfs-s3`, which
+  # the fixture's topology.cloud issues) are in no file. What the merge gate of a site
+  # saw when three apps were merged without their secrets.
+  unprovisionedApp =
+    (mkCluster {
+      self = {
+        inputs = { };
+        outPath = ./fixtures;
+      };
+      directory = toString ./fixtures; # see tests/fixtures/default.nix
+      topology = fixtureTopology;
+      meta.name = "fixture-unprovisioned";
+      masterIdentities = import ./fixtures/master-identities.nix;
+      admins = import ./fixtures/admins.nix;
+      appsDir = ./fixtures/apps;
+      hostsDir = ./fixtures/hosts;
+      extraModules = [
+        {
+          clusterApps.probe = {
+            resources = {
+              cpu = 100;
+              memoryMB = 256;
+            };
+            juicefsPaths."/srv/data" = "data";
+            module = { };
+          };
+        }
+      ];
+    }).nixosConfigurations.node1;
+  # tests/fixtures/agenix without its rekeyed files: two sources, generated and never
+  # rekeyed for node1, which has a recipient.
+  unrekeyed = real.extendModules {
+    modules = [
+      {
+        cluster.secrets.directory = lib.mkForce (
+          builtins.path {
+            name = "agenix-fixture-unrekeyed";
+            path = agenixFixture.directory;
+            filter = p: _: !lib.hasInfix "/secrets/rekeyed" p;
+          }
+        );
+      }
+    ];
+  };
+  gateOf =
+    cfg: lib.filter (d: lib.hasPrefix "cluster-secrets-unprovisioned-" d.name) cfg.system.checks;
+  # The gate as it runs: built, it fails, and its log is what the merge gate prints.
+  gateFailure = pkgs.testers.testBuildFailure (lib.head (gateOf unprovisionedApp.config));
+  lineFor = cfg: infix: lib.findFirst (lib.hasInfix infix) null cfg.cluster.secrets.unprovisioned;
+
   gens = c.cluster.secrets.generators;
   file =
     cfg: gen: name:
@@ -200,6 +251,79 @@ let
         );
     }
 
+    # ── not built short of a secret ─────────────────────────────────────────
+    {
+      # And so no closure changes: the gate is no derivation at all when it passes.
+      name = "a site's node whose every secret is in the repository has nothing to refuse, and no gate in its build";
+      ok =
+        c.cluster.secrets.requireProvisioned
+        && c.cluster.secrets.unprovisioned == [ ]
+        && gateOf c == [ ]
+        && lib.all (
+          n: fixtureCluster.nixosConfigurations.${n}.config.cluster.secrets.unprovisioned == [ ]
+        ) (lib.attrNames fixtureTopology.nodes);
+    }
+    {
+      name = "a node given a secret with no source in the repository is not built, and the gate names each file and what makes it";
+      ok =
+        let
+          u = unprovisionedApp.config.cluster.secrets;
+          key = lineFor unprovisionedApp.config "secrets/shared/probe-jfs/pg-password.age";
+          s3 = lineFor unprovisionedApp.config "secrets/shared/probe-jfs-s3/secret-key.age";
+        in
+        lib.length u.unprovisioned == 5
+        && lib.length (gateOf unprovisionedApp.config) == 1
+        && key != null
+        && lib.hasInfix "/run/secrets/shared/probe-jfs/pg-password" key
+        && lib.hasSuffix "`avc secrets provision`" key
+        && s3 != null
+        && lib.hasSuffix "`avc cloud apply` (topology.cloud issues it)" s3
+        # The node still evaluates, as `avc secrets provision` needs it to.
+        && evaluates unprovisionedApp.config.system.build.toplevel.drvPath;
+    }
+    {
+      # ci-reader, github-app, cloudflare/provision-token and the like: in the
+      # repository for the operator, on no node, so no node waits for them.
+      name = "an operator's secret, an install-time one and a public file are not asked of a node";
+      ok =
+        let
+          extended =
+            (node1.extendModules {
+              modules = [
+                {
+                  cluster.secrets.generators.probe-operator.files.token.deploy = false;
+                  cluster.secrets.generators.probe-install.files.key.neededFor = "partitioning";
+                  cluster.secrets.generators.probe-public.files.value.secret = false;
+                }
+              ];
+            }).config;
+        in
+        extended.cluster.secrets.unprovisioned == [ ] && gateOf extended == [ ];
+    }
+    {
+      name = "a node with a recipient and a source nobody rekeyed for it does not evaluate, and the assertion names every file and the rekeyed one agenix-rekey looks for";
+      ok =
+        let
+          messages = failed unrekeyed.config;
+          canaryLine = lineFor unrekeyed.config "secrets/shared/canary/value.age is not rekeyed";
+          # The name the gate gives, which must be the committed one.
+          named = lib.head (builtins.match ".*\\(no (secrets/rekeyed/node1/[^ ]+)\\).*" canaryLine);
+        in
+        canaryLine != null
+        && lib.hasSuffix "`avc secrets rekey`" canaryLine
+        && builtins.pathExists (agenixFixture.directory + "/${named}")
+        && lineFor unrekeyed.config "wg-ctrl/private.age is not rekeyed" != null
+        # One message, with the sources this site never generated in it too.
+        && lib.any (
+          m:
+          lib.hasInfix canaryLine m
+          && lib.hasInfix "secrets/shared/nomad-acl/token.age is not in the repository" m
+        ) messages
+        && !(evaluates unrekeyed.config.system.build.toplevel.drvPath)
+        # And the fixture as committed, rekeyed, asserts nothing of the kind.
+        && !(lib.any (lib.hasInfix "is not rekeyed") (failed real.config));
+    }
+
     # ── fail closed ─────────────────────────────────────────────────────────
     {
       name = "Nomad does not start on a boot whose secrets did not all decrypt, nor what retries until it answers";
@@ -314,21 +438,30 @@ pkgs.runCommand "secrets-checks"
     # encryption key must be one Fernet accepts, or the site encrypts nothing.
     nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.cryptography ])) ];
     frappeGenerator = gens.demo-erp.finalScript;
+    inherit gateFailure;
   }
   (
-  if bad == [ ] then
-    ''
-      mkdir gen
-      env -i out="$PWD/gen" HOME=/var/empty "$frappeGenerator"
-      python3 -c 'import sys; from cryptography.fernet import Fernet; Fernet(open(sys.argv[1], "rb").read())' gen/encryption-key \
-        || { echo "FAILED: the frappe kind's encryption key is not a Fernet key" >&2; exit 1; }
-      echo "${toString (builtins.length checks)} secrets checks passed, and the frappe kind's generated key is a Fernet key"
-      touch $out
-    ''
-  else
-    ''
-      echo "FAILED:" >&2
-      ${lib.concatMapStringsSep "\n" (x: ''echo "  - ${x.name}" >&2'') bad}
-      exit 1
-    ''
-)
+    if bad == [ ] then
+      ''
+        mkdir gen
+        env -i out="$PWD/gen" HOME=/var/empty "$frappeGenerator"
+        python3 -c 'import sys; from cryptography.fernet import Fernet; Fernet(open(sys.argv[1], "rb").read())' gen/encryption-key \
+          || { echo "FAILED: the frappe kind's encryption key is not a Fernet key" >&2; exit 1; }
+        # The gate's build fails, and says why in its log, which is what CI shows.
+        log="$gateFailure/testBuildFailure.log"
+        for want in \
+          'node1 would start without 5 secret(s) it reads' \
+          'secrets/shared/probe-jfs/rsa.pem.age is not in the repository' \
+          'secrets/shared/probe-jfs-s3/access-key.age is not in the repository (probe-jfs-s3/access-key, for /run/secrets/shared/probe-jfs-s3/access-key): `avc cloud apply`'; do
+          grep -qF "$want" "$log" || { echo "FAILED: the gate's log does not say: $want" >&2; cat "$log" >&2; exit 1; }
+        done
+        echo "${toString (builtins.length checks)} secrets checks passed, the frappe kind's generated key is a Fernet key, and the gate's build fails naming each file"
+        touch $out
+      ''
+    else
+      ''
+        echo "FAILED:" >&2
+        ${lib.concatMapStringsSep "\n" (x: ''echo "  - ${x.name}" >&2'') bad}
+        exit 1
+      ''
+  )

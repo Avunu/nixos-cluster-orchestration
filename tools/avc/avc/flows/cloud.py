@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 DIR = "cloud"
 STATE = "terraform.tfstate"
 PLAN = "plan.bin"
+LOCK = ".terraform.lock.hcl"
 # Everything OpenTofu leaves beside the state is rebuilt from the flake: only the state
 # is the site's.
 GITIGNORE = "*\n!.gitignore\n!terraform.tfstate\n"
@@ -125,6 +126,21 @@ def tofu(d: Path, env: dict[str, str], *args: str, capture: bool = False) -> str
     return p.stdout or ""
 
 
+def init(d: Path, env: dict[str, str]) -> None:
+    """`tofu init`, with the providers Nix put beside it and no others.
+
+    avc's tofu is `opentofu.withPlugins`: its wrapper names a directory in the store as
+    the only place init may find a provider, so nothing is ever downloaded and the
+    versions are the ones the library's nixpkgs built. A dependency lock beside the
+    configuration can only disagree with that. It is never committed (GITIGNORE), so it
+    is whatever an earlier run left: once nixpkgs moves, its version is "no longer
+    available" and init fails, and a provider rebuilt at the same version fails its
+    checksum. `init -upgrade` mends the first and not the second, so the lock is removed
+    and init writes it again from what the store holds."""
+    (d / LOCK).unlink(missing_ok=True)
+    tofu(d, env, "init", "-input=false", capture=True)
+
+
 def changes(plan: dict[str, Any]) -> dict[str, list[str]]:
     """Resource addresses by what the plan does to them, from `tofu show -json`."""
     out: dict[str, list[str]] = {"create": [], "update": [], "delete": [], "replace": [], "import": []}
@@ -154,7 +170,7 @@ def make_plan(ctx: Ctx, cloud: dict[str, Any]) -> tuple[Path, dict[str, str], di
     d = workdir(ctx, cloud)
     for host in cloud["writeback"]["unmanagedHosts"]:
         ui.warn(f"{host} is in no zone of topology.cloud.cloudflare.zones: its DNS record is not made here")
-    tofu(d, env, "init", "-input=false", capture=True)
+    init(d, env)
     tofu(d, env, "plan", "-input=false", f"-out={PLAN}")
     ch = changes(json.loads(tofu(d, env, "show", "-json", PLAN, capture=True)))
     return d, env, ch
@@ -255,5 +271,5 @@ def passthrough(ctx: Ctx, args: str) -> None:
     cloud = load(ctx)
     env = environment(ctx, cloud)
     d = workdir(ctx, cloud)
-    tofu(d, env, "init", "-input=false", capture=True)
+    init(d, env)
     tofu(d, env, *shlex.split(args))

@@ -63,6 +63,10 @@ let
         # In the store rather than installed: the file is a handle to a key in one
         # TPM, and both nodes are to have the same one.
         cluster.secrets.identityPath = "${fixture.tpmIdentity}";
+        # Two of node1's secrets are generated and the rest are not, on purpose (above),
+        # so the build gate that refuses a node short of a secret is off here (mkCluster
+        # sets it on every site).
+        cluster.secrets.requireProvisioned = lib.mkForce false;
       }
     ];
   };

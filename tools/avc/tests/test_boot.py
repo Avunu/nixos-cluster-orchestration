@@ -4,6 +4,7 @@ tests/deploy-safety.nix runs the same scripts on a real profile and tick."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 import shlex
 import subprocess
@@ -184,12 +185,39 @@ def test_preflight_forces_both_drvpaths(ctx, monkeypatch):
     (cmd,) = seen
     assert cmd[:4] == ["nix", "eval", "--json", ".#nixosConfigurations.node1.config"]
     assert "system.build.toplevel.drvPath" in cmd[-1] and "system.build.diskoScript.drvPath" in cmd[-1]
-    # And reads nothing else but the identity hash: an option the node's configuration does
+    # And reads nothing else but the identity hash and what the build gate would refuse,
+    # both options the library declares on every node: one the node's configuration does
     # not define would fail the whole evaluation.
     assert cmd[-1] == (
         "c: { toplevel = c.system.build.toplevel.drvPath; disko = c.system.build.diskoScript.drvPath; "
-        "identity = c.cluster.boot.identity.hash; }"
+        "identity = c.cluster.boot.identity.hash; "
+        "unprovisioned = if c.cluster.secrets.requireProvisioned then c.cluster.secrets.unprovisioned else [ ]; }"
     )
+
+
+UNPROVISIONED_LINE = (
+    "secrets/shared/demo-jfs/pg-password.age is not in the repository "
+    "(demo-jfs/pg-password, for /run/secrets/shared/demo-jfs/pg-password): `avc secrets provision`"
+)
+
+
+@pytest.mark.parametrize("opted_out", [False, True])
+def test_preflight_refuses_a_node_short_of_a_secret(ctx, monkeypatch, opted_out):
+    # The toplevel's drvPath evaluates without the secret (the gate is a build failure, so a
+    # site evaluates before its secrets exist); the install would fail at the build, after
+    # the node's identity was made. The preflight refuses first, naming the file.
+    if opted_out:
+        monkeypatch.setitem(ctx.index.nodes["node1"], "boot", {"enabled": False})
+    monkeypatch.setattr(repo, "changes", lambda root: [])
+    facts = {"toplevel": "t", "disko": "d", "identity": "i", "unprovisioned": [UNPROVISIONED_LINE]}
+    monkeypatch.setattr(boot_flow.proc, "out", lambda *a, **k: json.dumps(facts))
+    monkeypatch.setattr(boot_flow, "_fingerprint", lambda pub: "fp")
+    with pytest.raises(AvcError, match="would not build: 1 secret") as e:
+        if opted_out:
+            boot_flow.plain_preflight(ctx, "node1")
+        else:
+            run(ctx, "boot", "preflight", node="node1")
+    assert UNPROVISIONED_LINE in str(e.value)
 
 
 def test_preflight_refuses_an_opted_out_node(ctx, monkeypatch):

@@ -26,9 +26,18 @@
 # at install). Neither is rekeyed, so neither is in any closure.
 #
 # A declared file whose source is not in the repository yet is not lowered: the node
-# evaluates and builds without it, as a new site must before its secrets exist. What
-# reads it finds nothing at its path. lib/mk-app-container.nix refuses that for an
-# app's secrets.
+# evaluates without it, as a new site must before its secrets exist (`avc secrets
+# provision` and `avc boot preflight` evaluate it). What reads it would find nothing at
+# its path, so a node does not BUILD without it: with `requireProvisioned` (mkCluster
+# sets it) such a file is a build gate in `system.checks` that names each one and the
+# command that makes it. A file that is generated and not rekeyed for a node that has a
+# recipient already stops the evaluation (agenix-rekey's assertion, at the first such
+# file); an assertion of ours comes before it and names every file the node is short
+# of. The site's merge gate builds every node's system, so a change that needs a secret
+# nobody generated or rekeyed fails there, before any node has it, and a node that is
+# handed one anyway keeps the generation it runs. Both read only which files exist in
+# the repository, so CI needs no key. lib/mk-app-container.nix refuses an app's own
+# mounted secrets at evaluation already.
 #
 # A node with no recipient in the repository yet (not installed) gets agenix-rekey's
 # placeholders, which decrypt nowhere, and its warning.
@@ -315,6 +324,53 @@ let
   ageName = f: lib.removePrefix "${layout.runtimeDir}/" f.path;
 
   recipientFile = layout.recipient dir cfg.machine;
+  hasRecipient = builtins.pathExists recipientFile;
+
+  # Where agenix-rekey looks for a file rekeyed to this node (its modules/agenix-rekey.nix,
+  # `rekeyedLocalSecret`; avc's `rekeyed_name` is the same): a hash of the recipient and
+  # of the source, then agenix's name for it. Read only for a file whose source exists.
+  rekeyedStoredAs =
+    f:
+    let
+      pubkeyHash = builtins.hashString "sha256" (lib.removeSuffix "\n" (builtins.readFile recipientFile));
+      ident = builtins.substring 0 32 (
+        builtins.hashString "sha256" (pubkeyHash + builtins.hashFile "sha256" f.source)
+      );
+    in
+    "${layout.rekeyedStoredAs cfg.machine}/${ident}-${ageName f}.age";
+  # A node with no recipient is given placeholders and needs nothing rekeyed.
+  isRekeyed = f: !hasRecipient || builtins.pathExists (dir + "/${rekeyedStoredAs f}");
+
+  # What `avc` command puts a missing source in the repository.
+  makes =
+    f:
+    if lib.elem f.generator cfg.cloudIssued then
+      "`avc cloud apply` (topology.cloud issues it)"
+    else
+      "`avc secrets provision`";
+  unrekeyed = lib.filter (f: !isRekeyed f) cfg.lowered;
+  unprovisioned =
+    map (
+      f: "${f.storedAs} is not in the repository (${f.generator}/${f.name}, for ${f.path}): ${makes f}"
+    ) (lib.filter (f: !f.exists) cfg.deployed)
+    ++ map (
+      f: "${f.storedAs} is not rekeyed for ${cfg.machine} (no ${rekeyedStoredAs f}): `avc secrets rekey`"
+    ) unrekeyed;
+  report = ''
+    cluster-secrets: ${cfg.machine} would start without ${toString (lib.length unprovisioned)} secret(s) it reads, so its system is not built:
+    ${lib.concatMapStrings (l: "  - ${l}\n") unprovisioned}
+    Each was looked for in the repository, by its path in it; nothing was decrypted. The
+    command named writes it, commits it and opens the pull request; once that merges,
+    this passes. `avc secrets check` says the same from the operator's machine.
+  '';
+
+  # The build gate for a source that is not in the repository: a derivation that fails,
+  # naming each file. Not an assertion, because a site evaluates before its secrets
+  # exist; and only there when something is missing, so a node that has every secret
+  # builds the very system it did before.
+  unprovisionedGate = pkgs.runCommand "cluster-secrets-unprovisioned-${cfg.machine}" {
+    report = pkgs.writeText "cluster-secrets-unprovisioned-${cfg.machine}" report;
+  } ''cat "$report" >&2; exit 1'';
 
   # A file of the site's repository by its path in it, so that the runner reads the
   # working tree's copy; anything else (a recipient, a path outside) as it is.
@@ -418,6 +474,33 @@ in
       '';
     };
 
+    requireProvisioned = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Whether a node's system fails to build while a secret it is given (secret,
+        deployed, read by services) has no source in the repository (a build gate), or
+        has one and no rekeyed file for a node that has a recipient (an assertion). Each
+        names every such file and the `avc` command that makes it. mkCluster sets it on
+        every site's node. Off, a file with no source is left out of the node, which only
+        the library's tests of a partial site want, and one that is not rekeyed still
+        stops the evaluation, at agenix-rekey's own assertion.
+      '';
+    };
+    cloudIssued = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      internal = true;
+      description = "Generators whose files `avc cloud apply` writes (lib/cloud.nix, `writeback`), which `requireProvisioned` names it for. mkCluster sets it.";
+    };
+    unprovisioned = mkOption {
+      type = types.listOf types.str;
+      readOnly = true;
+      internal = true;
+      description = "What `requireProvisioned` refuses, one line per file.";
+      default = unprovisioned;
+    };
+
     gate = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -510,6 +593,15 @@ in
         message = "cluster.secrets: a public file may not be named *.age: that is where its generator's secret of the same stem is kept (lib/secrets-layout.nix).";
       }
       {
+        # A node with a recipient and a file not rekeyed for it does not evaluate:
+        # agenix-rekey's own assertion stops at the first such file, when the
+        # activation script is built. This one comes first, because the toplevel checks
+        # assertions before it builds anything, and names every file the node is short
+        # of, sources included, with the command for each.
+        assertion = !(cfg.requireProvisioned && unrekeyed != [ ]);
+        message = report;
+      }
+      {
         assertion = lib.all (f: !lib.elem f.name layout.reserved) allFiles;
         message = "cluster.secrets: no file may be named ${lib.concatStringsSep " or " layout.reserved}: the generator runner keeps its own record there (lib/secrets-layout.nix).";
       }
@@ -553,6 +645,7 @@ in
     };
 
     environment.etc."cluster-secrets/expected".source = expected;
+    system.checks = lib.mkIf (cfg.requireProvisioned && unprovisioned != [ ]) [ unprovisionedGate ];
 
     systemd.services.cluster-secrets = {
       description = "Require every secret this node was given";
