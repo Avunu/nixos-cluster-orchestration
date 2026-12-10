@@ -626,9 +626,10 @@ in
         );
         inherit (cfg) masterIdentities extraEncryptionPubkeys;
         # On the operator's machine, for `agenix rekey`: the master identities are
-        # YubiKeys, and a node's recipient is its TPM's.
+        # YubiKeys (age-plugin-yubikey 0.6.0, lib/age.nix), and a node's recipient is its
+        # TPM's.
         agePlugins = [
-          pkgs.age-plugin-yubikey
+          (import ../lib/age.nix { inherit pkgs; }).age-plugin-yubikey
           pkgs.age-plugin-tpm
         ];
       };

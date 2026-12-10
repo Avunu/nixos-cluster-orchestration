@@ -239,6 +239,8 @@
             inherit system;
             config.allowUnfree = true;
           };
+          # Which age and plugins encrypt the site's secrets (lib/age.nix).
+          ages = import ./lib/age.nix { inherit pkgs; };
 
           # The cluster VM tests' harness over the fixture topology (tests/lib/cluster-harness.nix).
           fixtureHarness = import ./tests/lib/cluster-harness.nix {
@@ -253,6 +255,24 @@
                 inherit pkgs lib;
                 site = fixtureCluster;
                 harness = fixtureHarness;
+              }
+              // args
+            );
+
+          # A fresh rekey decrypted by the fixture node's age plugin, and one to post-quantum
+          # recipients (tests/age-compat.nix).
+          ageCompat =
+            args:
+            import ./tests/age-compat.nix (
+              {
+                inherit
+                  pkgs
+                  lib
+                  mkCluster
+                  fixtureTopology
+                  ;
+                harness = fixtureHarness;
+                avc = self'.packages.avc;
               }
               // args
             );
@@ -448,6 +468,9 @@
           # `nix run .#agenix -- rekey | edit | view`: agenix-rekey's command, which reads
           # the flake it is run in (its `agenix-rekey` output, from mkCluster).
           packages.agenix = inputs.agenix-rekey.packages.${system}.default;
+          # 0.6.0, ahead of the nixpkgs pin: what makes a hybrid (`age1tagpq1`) identity on
+          # a YubiKey (lib/age.nix). `nix run .#age-plugin-yubikey -- --generate`.
+          packages.age-plugin-yubikey = ages.age-plugin-yubikey;
           packages.default = self'.packages.avc;
 
           # Its tests (policy gate, ship ordering, registry) run in the build.
@@ -457,7 +480,7 @@
             packages = [
               # Secrets: rekey, edit, view (modules/secrets.nix).
               self'.packages.agenix
-              pkgs.age-plugin-yubikey
+              ages.age-plugin-yubikey
               pkgs.age-plugin-tpm
               pkgs.nomad
               pkgs.juicefs
@@ -799,6 +822,12 @@
             }
           );
 
+          # What `agenix rekey` and avc write at this lock, decrypted on the fixture node's
+          # software TPM by that node's own `ageBin`, and what is committed too: an age or
+          # plugin bump that changes the stanza between them fails here, not on a node. And
+          # `agenix rekey` to the two post-quantum recipients (tests/age-compat.nix).
+          checks.age-compat = detach (_: ageCompat { });
+
           # Boots the fixture node1 (its real machine module, fixture secrets, a
           # stand-in internet) twice and requires the whole cold-start chain to
           # converge: network, etcd, JuiceFS on S3, Nomad + ACLs + every app's job,
@@ -1028,6 +1057,18 @@
           # (tests/lib/control.py). Not in `checks`, so they add nothing to `nix flake
           # check`. tests/run-mutants.sh runs them all; a workstream runs its own.
           legacyPackages.mutants = {
+            # The fresh files' stanza renamed to one age-plugin-tpm does not know, as age
+            # 1.4's `p256tagv2` is to age-plugin-tpm 1.0.1.
+            age-unreadable-stanza = detach (
+              _:
+              ageCompat {
+                mutant = "rekeyed-now-decrypts";
+                rewrite = {
+                  from = "p256tag";
+                  to = "p256tagv2";
+                };
+              }
+            );
             # Nothing holds the import back for a slow human.
             boot-no-gate = detach (
               _:

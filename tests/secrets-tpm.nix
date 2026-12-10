@@ -36,6 +36,9 @@
   # The operations tool (lib/avc.nix): its runner rekeys too.
   avc,
   mutant ? "",
+  # Another recipient for node1 than its TPM's, for tests/age-compat.nix: what
+  # `rekeyed` then makes is for that key, and nothing here can boot from it.
+  hostPubkey ? null,
 }:
 let
   fixture = import ./fixtures/agenix;
@@ -68,7 +71,8 @@ let
         # sets it on every site).
         cluster.secrets.requireProvisioned = lib.mkForce false;
       }
-    ];
+    ]
+    ++ lib.optional (hostPubkey != null) { age.rekey.hostPubkey = lib.mkForce hostPubkey; };
   };
   machine = site.nixosConfigurations.node1;
   cfg = machine.config;
@@ -341,4 +345,27 @@ pkgs.testers.runNixOSTest {
 }
 // {
   inherit rekeyed avcRekeyed;
+  # What tests/age-compat.nix decrypts the two with: node1 as it is built.
+  node = {
+    inherit (cfg.age) ageBin;
+    inherit committed;
+    # The same names, as agenix-rekey computes them, without asking for the files: for
+    # a recipient nothing was rekeyed to yet.
+    names = lib.sort lib.lessThan (
+      map (
+        s:
+        let
+          pubkeyHash = builtins.hashString "sha256" cfg.age.rekey.hostPubkey;
+          identHash = builtins.substring 0 32 (
+            builtins.hashString "sha256" (pubkeyHash + builtins.hashFile "sha256" s.rekeyFile)
+          );
+        in
+        "${identHash}-${s.name}.age"
+      ) (lib.attrValues cfg.age.secrets)
+    );
+    identity = cfg.cluster.secrets.identityPath;
+    recipient = cfg.age.rekey.hostPubkey;
+    wgPublic = harness.wg.node1.public;
+    inherit (fixture) tpmState canaryValue;
+  };
 }
