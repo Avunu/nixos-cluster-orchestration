@@ -176,6 +176,14 @@ in
         authorizedKeysSha256 = builtins.hashString "sha256" (
           lib.concatStringsSep "\n" (lib.sort lib.lessThan boot.ssh.authorizedKeys)
         );
+      }
+      # The initrd's hybrid host key, which no installed node had before
+      # modules/boot-security.nix grew it: the closure that first names it is a new
+      # contract, approved per node once the key is on it, and cluster-upgrade refuses it
+      # while it is not (lib/cluster-upgrade.nix). Left out while null, so that the nodes'
+      # contracts do not all change with the library.
+      // lib.optionalAttrs (boot.ssh.hybridHostKeyPath != null) {
+        inherit (boot.ssh) hybridHostKeyPath;
       };
 
   systemd.services.cluster-upgrade.description = "Pull + apply cluster config from ${d.flakeUrl}#${host}";

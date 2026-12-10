@@ -19,6 +19,33 @@ def fido2_initrd_ssh(key):
     )
 
 
+def classical_kex_refused(address, port):
+    """(refused, what the server offered, output) for a client that offers curve25519 and
+    nothing post-quantum: refused at the key exchange, before any key is tried."""
+    rc, out = peer.execute(
+        f"ssh -n -o KexAlgorithms=curve25519-sha256,curve25519-sha256@libssh.org -o IdentityAgent=none "
+        f"-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=5 "
+        f"-i /root/id -p {port} root@{address} true 2>&1",
+        timeout=30,
+    )
+    offer = re.search(r"no matching key exchange method found\. Their offer: (\S+)", out)
+    offered = [k for k in offer.group(1).split(",") if not k.startswith(("ext-info-", "kex-strict-"))] if offer else None
+    return rc != 0 and offer is not None, offered, out
+
+
+def pinned_hybrid_ssh(known_key):
+    """(rc, output) of a command in the initrd over a connection that pins `known_key` (the
+    hybrid one) alone, and asks for that host key algorithm alone, as `avc boot unlock` does."""
+    peer.succeed(f"echo {shlex.quote(f'[{WAN_ADDRESS}]:{SSH_PORT} {known_key}')} > /root/initrd-hybrid.known_hosts")
+    return peer.execute(
+        "ssh -n -o UserKnownHostsFile=/root/initrd-hybrid.known_hosts -o GlobalKnownHostsFile=/dev/null "
+        "-o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-mldsa44-ed25519 -o IdentityAgent=none "
+        f"-o BatchMode=yes -o ConnectTimeout=5 -i /root/id -p {SSH_PORT} root@{WAN_ADDRESS} "
+        "'test -e /etc/initrd-release && echo pinned-in-the-initrd' 2>&1",
+        timeout=60,
+    )
+
+
 def report_initrd_ssh_logins():
     """The operator's logins to the initrd are counted, and told apart from a login after
     it. The report reads both from this boot's journal and keeps those from before stage 2's
@@ -33,6 +60,14 @@ def report_initrd_ssh_logins():
     )
     target.wait_until_succeeds(f"test $({SSHD_ACCEPTED}) -gt {before}", timeout=30)
     after = int(target.succeed(SSHD_ACCEPTED).strip())
+    # Stage 2's sshd takes the same key exchange (modules/boot-security-core.nix's default
+    # here; modules/cluster-common.nix's on a node). Refused, so no Accepted line either.
+    refused, offered, refused_out = classical_kex_refused(STAGE2_ADDRESS, 22)
+    control(
+        "stage2-ssh-refuses-classical-kex",
+        refused and offered == KEX_ALGORITHMS,
+        f"offered {offered}: {refused_out.strip()[-400:]}",
+    )
     again = int(rerun_report().get("cluster_boot_initrd_ssh_logins", "-1"))
     event = delivered_boot_event(this_boot())
     control(
@@ -107,6 +142,30 @@ def refused_console(bound, firmware):
     )
     rc, scanned = peer.execute(f"ssh-keyscan -p {SSH_PORT} -t ed25519 {WAN_ADDRESS} 2>/dev/null")
     initrd_key = scanned.split()[-2:] if rc == 0 else []
+    rc, scanned = peer.execute(f"ssh-keyscan -p {SSH_PORT} -t mldsa44-ed25519 {WAN_ADDRESS} 2>/dev/null")
+    hybrid_key = scanned.split()[-2:] if rc == 0 else []
+    # The initrd offers post-quantum key exchange and nothing else (lib/ssh.nix): a client
+    # with curve25519 alone is refused at the handshake, and the offer it is shown is the list.
+    refused, offered, out = classical_kex_refused(WAN_ADDRESS, SSH_PORT)
+    control(
+        "initrd-ssh-refuses-classical-kex",
+        refused and offered == KEX_ALGORITHMS,
+        f"offered {offered}, want {KEX_ALGORITHMS}: {out.strip()[-400:]}",
+    )
+    # And the hybrid host key is what an operator pins: a client that knows that key alone,
+    # and asks for that algorithm alone, gets in; one that knows only the ed25519 key, and
+    # asks for the hybrid algorithm, is refused, so a server offering ed25519 does not pass.
+    rc_pinned, out_pinned = pinned_hybrid_ssh(" ".join(hybrid_key)) if hybrid_key else (-1, "no hybrid key scanned")
+    rc_wrong, out_wrong = pinned_hybrid_ssh(" ".join(initrd_key)) if initrd_key else (-1, "no ed25519 key scanned")
+    control(
+        "initrd-ssh-pinned-by-its-hybrid-host-key",
+        hybrid_key[:1] == ["ssh-mldsa44-ed25519"]
+        and rc_pinned == 0
+        and "pinned-in-the-initrd" in out_pinned
+        and rc_wrong != 0
+        and "pinned-in-the-initrd" not in out_wrong,
+        f"hybrid {hybrid_key[:1]}: rc={rc_pinned} {out_pinned.strip()[-300:]}; ed25519 pinned: rc={rc_wrong} {out_wrong.strip()[-300:]}",
+    )
 
     booted = type_until_stage2(target, serial())
     control("refused-console", booted, "typing on the serial console did not reach stage 2")
@@ -142,6 +201,13 @@ def refused_console(bound, firmware):
         "disko-hook-placed-host-key",
         mode == "400" and initrd_key[:2] == placed,
         f"{mode}, initrd {initrd_key}, placed {placed}",
+    )
+    mode = target.succeed(f"stat -c %a {HYBRID_KEY_PATH}").strip()
+    placed = target.succeed(f"ssh-keygen -y -f {HYBRID_KEY_PATH}").split()[:2]
+    control(
+        "disko-hook-placed-hybrid-host-key",
+        mode == "400" and hybrid_key[:2] == placed,
+        f"{mode}, initrd {hybrid_key[:1]}, placed {placed[:1]}",
     )
     power_off()
 

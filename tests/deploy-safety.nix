@@ -137,6 +137,10 @@ pkgs.testers.runNixOSTest {
         newcontract.configuration.cluster.deploy.bootContract.identityHash = lib.mkForce "another-one";
         # An admin removed: the initrd's authorized keys change.
         newkeys.configuration.cluster.deploy.bootContract.authorizedKeysSha256 = "another-key-set";
+        # The initrd gains a host key (the hybrid one, modules/pull-deploy.nix) that is not
+        # on this node until the test puts it there.
+        newhostkey.configuration.cluster.deploy.bootContract.hybridHostKeyPath =
+          "/var/lib/deploy-safety-host-key";
         otherwise.configuration = unit { script = "true"; };
       };
     };
@@ -444,6 +448,37 @@ pkgs.testers.runNixOSTest {
                 and names_identity == 1
                 and rotation_before == 0,
                 f"{rc=} {names_identity=} {rotation_before=} after={logged(rotation)}",
+            )
+
+        with subtest("contract-host-key-not-placed"):
+            # A closure whose initrd is built with a host key the node does not hold (the
+            # hybrid one, on a node installed before the library had it) fails its
+            # bootloader install at every attempt, approved or not. So it is refused
+            # before anything is activated, approval or not, and the refusal names the key.
+            hostkey = candidate("newhostkey")
+            machine.succeed(f"echo {basename(hostkey)} >> /run/cluster-upgrade.approve")
+            missing = "/var/lib/deploy-safety-host-key, which is not on this node"
+            rc = tick(hostkey)
+            m = metrics()
+            approved_but_missing = rc == 0 and current() == base and logged(missing) == 1
+            approved_but_missing = approved_but_missing and m.get("cluster_deploy_contract_blocked") == "1"
+            # Placed, and no longer approved: the contract's own refusal, and not this one.
+            machine.succeed(
+                "rm -f /run/cluster-upgrade.approve",
+                "echo placed > /var/lib/deploy-safety-host-key",
+            )
+            rc2 = tick(hostkey)
+            # Two more ticks than the subtests after this one were written for: their own
+            # would meet systemd's start limit.
+            machine.succeed("rm -f /var/lib/deploy-safety-host-key", "systemctl reset-failed cluster-upgrade.service")
+            control(
+                "contract-host-key-not-placed",
+                approved_but_missing
+                and rc2 == 0
+                and current() == base
+                and logged(missing) == 1
+                and logged("contract fields that differ: hybridHostKeyPath") == 1,
+                f"{rc=} {rc2=} {m=} missing={logged(missing)} current={current()}",
             )
 
         with subtest("contract-approval-is-per-closure"):

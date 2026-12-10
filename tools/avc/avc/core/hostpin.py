@@ -37,7 +37,11 @@ from avc.errors import AvcError
 PIN_ENV = "AVC_INSTALL_PIN"
 
 # Most wanted first: what is shown to the operator, and pinned, when a host has several.
-KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
+# The hybrid ML-DSA-44 + Ed25519 key first: a forger needs to break both (OpenSSH 10.6;
+# a node's initrd has one, lib/ssh.nix). A rescue system that has none is pinned by its
+# ed25519 key, as before.
+HYBRID_KEY_TYPE = "ssh-mldsa44-ed25519"
+KEY_TYPES = (HYBRID_KEY_TYPE, "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa")
 
 HostKey = tuple[str, str]  # (key type, base64)
 

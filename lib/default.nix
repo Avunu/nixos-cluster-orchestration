@@ -10,6 +10,7 @@ net
   backupTarget = import ./backup-target.nix { inherit lib; };
   mkAppContainer = import ./mk-app-container.nix { inherit lib; };
   nomad = import ./nomad.nix;
+  ssh = import ./ssh.nix;
   nomadPki = import ./nomad-pki.nix { inherit lib; };
   githubRepos = import ./github-repos.nix { inherit lib; };
   wordpress = import ./wordpress.nix { inherit lib; };

@@ -207,6 +207,9 @@ in
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false;
       PermitRootLogin = "prohibit-password"; # key-based root (deploys land as root)
+      # Post-quantum hybrid key exchange only (lib/ssh.nix). The initrd's sshd reads
+      # the same setting.
+      KexAlgorithms = clusterLib.ssh.kexAlgorithms;
     };
   };
 

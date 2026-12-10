@@ -34,6 +34,10 @@ let
   fleetKeysAck = topology.insecureFleetKeysOnPlaintextDisk or null;
 
   gens = config.cluster.secrets.generators;
+  ssh = import ../lib/ssh.nix;
+  # The initrd's hybrid host key (initrd-ssh-pq below), once the repository has it.
+  hybridPub = gens.initrd-ssh-pq.files."ssh_host_mldsa44_ed25519_key.pub";
+  hybridHostKeyPath = "/var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key";
   security = topology.security or { };
   nicModules = node.initrdNicModules or [ ];
 
@@ -187,6 +191,22 @@ in
           ];
           script = ''ssh-keygen -q -t ed25519 -N "" -C initrd-host -f "$out/ssh_host_ed25519_key"'';
         };
+        # The initrd's post-quantum host key (ssh-mldsa44-ed25519), which `avc boot unlock`
+        # pins in place of the ed25519 one. A generator of its own, not a file more of
+        # initrd-ssh: a generator with a file missing is made again whole, and a new
+        # ed25519 key would no longer be the one on the node. Optional: a node is built
+        # with it once it is in the repository. One installed before it is given it by
+        # hand before the generation that names it can install (README, "Post-quantum
+        # SSH"); the boot contract and cluster-upgrade make sure of that.
+        initrd-ssh-pq = {
+          files."ssh_host_mldsa44_ed25519_key".neededFor = "partitioning";
+          files."ssh_host_mldsa44_ed25519_key.pub".secret = false;
+          runtimeInputs = [
+            pkgs.openssh
+            pkgs.coreutils
+          ];
+          script = ''ssh-keygen -q -t mldsa44-ed25519 -N "" -C initrd-host -f "$out/ssh_host_mldsa44_ed25519_key"'';
+        };
         emergency-access = {
           files.password.deploy = false;
           files.hash.secret = false;
@@ -212,6 +232,7 @@ in
         ssh = {
           port = security.initrdSshPort or 2222;
           authorizedKeys = clusterSite.admins;
+          hybridHostKeyPath = lib.mkIf hybridPub.exists hybridHostKeyPath;
         };
         network = {
           wan = {
@@ -225,6 +246,9 @@ in
           recoveryKeyFile = gens.luks.files.passphrase.path;
           identitySecretFile = gens.volume-identity.files.secret.path;
           hostKeyFile = gens.initrd-ssh.files."ssh_host_ed25519_key".path;
+          hybridHostKeyFile =
+            lib.mkIf hybridPub.exists
+              gens.initrd-ssh-pq.files."ssh_host_mldsa44_ed25519_key".path;
         };
       };
 
@@ -337,6 +361,19 @@ in
           "boot.initrd.systemd.emergencyAccess must be a crypt(3) hash: anything else is a shell with no password, or none at all."
         )
         (refuseUnless config.boot.initrd.network.flushBeforeStage2 "boot.initrd.network.flushBeforeStage2 must be true: initrd addresses must not leak into stage 2.")
+        # Read from the sshd_config the initrd will hold, which takes the setting from
+        # stage 2's (nixpkgs' initrd-ssh.nix): a site loosening services.openssh's key
+        # exchange would loosen the initrd's with it.
+        (refuseUnless
+          (lib.hasInfix "\nKexAlgorithms ${lib.concatStringsSep "," ssh.kexAlgorithms}\n" (
+            "\n" + config.boot.initrd.systemd.contents."/etc/ssh/sshd_config".text or ""
+          ))
+          "the initrd's sshd must offer post-quantum key exchange only (KexAlgorithms ${lib.concatStringsSep "," ssh.kexAlgorithms}): it takes services.openssh.settings.KexAlgorithms, and a session recorded under X25519 alone is read by whoever breaks it later."
+        )
+        (refuseUnless
+          (lib.elem hybridHostKeyPath config.boot.initrd.network.ssh.hostKeys == hybridPub.exists)
+          "boot.initrd.network.ssh.hostKeys must hold the initrd's ssh-mldsa44-ed25519 host key exactly when the repository has it (initrd-ssh-pq): `avc boot unlock` pins that key and no other."
+        )
 
         # ── generated values ──────────────────────────────────────────────────
         (refuseUnless

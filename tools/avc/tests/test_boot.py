@@ -262,6 +262,49 @@ def test_unlock_pins_the_repositorys_host_key(ctx, monkeypatch):
     assert argv[-3:] == ["root@192.0.2.1", "systemd-tty-ask-password-agent", "--query"]
 
 
+HYBRID_PUB = "ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkFixtureHybridHostKeyNotARealOne initrd-host"
+
+
+def test_unlock_pins_the_hybrid_host_key_alone_when_the_repository_has_it(ctx, monkeypatch):
+    # With the ed25519 key beside it, whoever can forge Ed25519 would only have to offer that.
+    monkeypatch.setitem(ctx.index.nodes["node1"]["boot"], "hybridHostKeyPub", HYBRID_PUB)
+    calls = []
+
+    def fake_run(argv):
+        known = argv[argv.index("-o") + 1].removeprefix("UserKnownHostsFile=")
+        calls.append((argv, open(known).read()))
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(boot_flow.subprocess, "run", fake_run)
+    run(ctx, "boot", "unlock", node="node1")
+    run(ctx, "boot", "unlock", node="node1", ed25519=True)
+    (argv, known), (argv_ed, known_ed) = calls
+    assert known == f"[192.0.2.1]:2222 {' '.join(HYBRID_PUB.split()[:2])}\n"
+    assert "HostKeyAlgorithms=ssh-mldsa44-ed25519" in argv
+    assert argv[-3:] == ["root@192.0.2.1", "systemd-tty-ask-password-agent", "--query"]
+    # --ed25519: the old key, for an initrd built before the hybrid one, and no algorithm pinned.
+    pub = ctx.index.nodes["node1"]["boot"]["hostKeyPub"]
+    assert known_ed == f"[192.0.2.1]:2222 {' '.join(pub.split()[:2])}\n"
+    assert not any(a.startswith("HostKeyAlgorithms=") for a in argv_ed)
+
+
+def test_unlock_refused_by_an_older_initrd_names_the_way_back(ctx, monkeypatch):
+    monkeypatch.setitem(ctx.index.nodes["node1"]["boot"], "hybridHostKeyPub", HYBRID_PUB)
+    monkeypatch.setattr(boot_flow.subprocess, "run", lambda argv: subprocess.CompletedProcess(argv, 255))
+    with pytest.raises(AvcError, match="avc boot unlock node1 --ed25519"):
+        run(ctx, "boot", "unlock", node="node1")
+
+
+def test_the_hybrid_host_key_is_shown_first_with_its_own_file():
+    hybrid = ("ssh-mldsa44-ed25519", "AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkA")
+    ed = ("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAA")
+    text = f"h {ed[0]} {ed[1]}\nh {hybrid[0]} {hybrid[1]}\n"
+    assert boot_flow.hostpin.parse_keys(text, hosted=True) == [hybrid, ed]
+    assert boot_flow._console_command(hybrid) == "ssh-keygen -lf /etc/ssh/ssh_host_mldsa44_ed25519_key.pub"
+    assert boot_flow._console_command(ed) == "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
+    assert boot_flow._console_command(("ecdsa-sha2-nistp256", "AAAA")) == "ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub"
+
+
 RESCUE_KEY = ("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAIFixtureRescueHostKeyNotARealOne".ljust(68, "0"))
 RESCUE_FP = boot_flow.hostpin.fingerprint(RESCUE_KEY)
 

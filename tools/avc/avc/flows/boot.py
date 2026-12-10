@@ -123,6 +123,7 @@ def preflight_facts(ctx: Ctx, node: str) -> dict[str, Any]:
     facts = json.loads(out)
     refuse_unprovisioned(node, facts)
     facts["hostKeyPub"] = boot.get("hostKeyPub")
+    facts["hybridHostKeyPub"] = boot.get("hybridHostKeyPub")
     facts["sshPort"] = boot.get("sshPort")
     return facts
 
@@ -162,6 +163,8 @@ def preflight(ctx: Ctx, node: str) -> None:
     ui.ok(f"{node} evaluates: every boot security assertion holds, and every secret it reads is in the repository")
     ui.say(f"volume identity hash: {facts['identity']}")
     ui.say(f"initrd host key: {_fingerprint(facts['hostKeyPub'])}")
+    if facts.get("hybridHostKeyPub"):
+        ui.say(f"initrd post-quantum host key: {_fingerprint(facts['hybridHostKeyPub'])}")
     ui.say("Record these with the node. Never regenerate volume-identity or luks after install.")
 
 
@@ -236,7 +239,12 @@ def install_port(extra: list[str]) -> int | None:
 
 
 def _console_command(key: hostpin.HostKey) -> str:
-    kind = key[0].removeprefix("ssh-").split("-")[0]  # ed25519, rsa, ecdsa
+    # The file sshd's defaults name each type by: ssh-mldsa44-ed25519 is
+    # ssh_host_mldsa44_ed25519_key; the classical ones by their first word.
+    if key[0] == hostpin.HYBRID_KEY_TYPE:
+        kind = key[0].removeprefix("ssh-").replace("-", "_")
+    else:
+        kind = key[0].removeprefix("ssh-").split("-")[0]  # ed25519, rsa, ecdsa
     return f"ssh-keygen -lf /etc/ssh/ssh_host_{kind}_key.pub"
 
 
@@ -688,11 +696,13 @@ def identity(ctx: Ctx, node: str) -> None:
 # ── unlock ──────────────────────────────────────────────────────────────────
 
 
-def unlock_argv(host: str, port: int, known_hosts: str) -> list[str]:
+def unlock_argv(host: str, port: int, known_hosts: str, key_type: str | None = None) -> list[str]:
     """Answers the initrd's password queries on a terminal, over the initrd's own sshd. Strict
     host key checking against the repository's public key: this protects against connecting
     to the wrong machine by accident, not against someone who has read the ESP, where the
-    key is too."""
+    key is too. With `key_type`, ssh asks for that host key algorithm alone, so that a host
+    offering only another (an ed25519 key, to a client that pinned the hybrid one) is
+    refused at the handshake."""
     return [
         "ssh",
         "-tt",
@@ -702,6 +712,7 @@ def unlock_argv(host: str, port: int, known_hosts: str) -> list[str]:
         f"UserKnownHostsFile={known_hosts}",
         "-o",
         "StrictHostKeyChecking=yes",
+        *(["-o", f"HostKeyAlgorithms={key_type}"] if key_type else []),
         f"root@{host}",
         "systemd-tty-ask-password-agent",
         "--query",
@@ -713,21 +724,51 @@ def known_hosts_line(host: str, port: int, pub: str) -> str:
     return f"[{host}]:{port} {keytype} {key}\n"
 
 
-@action("boot", "unlock", "Type the recovery key over the initrd's SSH (a node whose TPM refused)", Arg("node", "Node", choices=_all_nodes))
-def unlock(ctx: Ctx, node: str) -> None:
-    boot = _boot_info(ctx, node)
+def unlock_pin(boot: dict[str, Any], node: str, ed25519: bool = False) -> tuple[str, str | None]:
+    """The one initrd host key `avc boot unlock` pins, and the host key algorithm it asks for.
+    The hybrid key when the repository has it, alone: with the ed25519 key pinned beside it,
+    someone able to forge Ed25519 would only have to offer that. `ed25519`: the ed25519 key,
+    for an initrd built before its node was given the hybrid one (a generation still on the
+    ESP, or one booted from the menu)."""
+    hybrid = boot.get("hybridHostKeyPub")
+    if hybrid and not ed25519:
+        return hybrid, hostpin.HYBRID_KEY_TYPE
     pub = boot.get("hostKeyPub")
     if not pub:
         raise AvcError(f"{node} has no initrd host key in the repository: run `avc secrets provision`")
+    return pub, None
+
+
+@action(
+    "boot",
+    "unlock",
+    "Type the recovery key over the initrd's SSH (a node whose TPM refused)",
+    Arg("node", "Node", choices=_all_nodes),
+    Arg("ed25519", "Pin the initrd's ed25519 host key, not its post-quantum one: for an initrd older than that key", flag=True),
+)
+def unlock(ctx: Ctx, node: str, ed25519: bool = False) -> None:
+    boot = _boot_info(ctx, node)
+    pub, key_type = unlock_pin(boot, node, ed25519)
+    if ed25519 and boot.get("hybridHostKeyPub"):
+        ui.warn(
+            f"pinning {node}'s initrd by its ed25519 host key, not its post-quantum one: only for an initrd built before "
+            "the node had that key. One that has it and does not offer it is not your node's initrd."
+        )
     host = ctx.index.nodes[node]["deployHost"]
     port = int(boot["sshPort"])
     ui.say(f"the recovery key is `avc secrets reveal {node}:luks/passphrase`. A typo puts the prompts out of step, so it may ask again.")
     with tempfile.NamedTemporaryFile("w", prefix="avc-initrd-", suffix=".known_hosts") as f:
         f.write(known_hosts_line(host, port, pub))
         f.flush()
-        rc = subprocess.run(unlock_argv(host, port, f.name)).returncode
+        rc = subprocess.run(unlock_argv(host, port, f.name, key_type)).returncode
     if rc != 0:
-        raise AvcError(f"ssh to {node}'s initrd ended with status {rc}")
+        hint = (
+            f" If it said no matching host key type, that initrd predates its post-quantum host key: "
+            f"`avc boot unlock {node} --ed25519`"
+            if key_type
+            else ""
+        )
+        raise AvcError(f"ssh to {node}'s initrd ended with status {rc}.{hint}")
 
 
 # ── on the running node ─────────────────────────────────────────────────────
