@@ -18,6 +18,12 @@
 #                                node2's key rotated, node1 not yet switched: the mesh
 #                                between them is down; once node1 lists the new key it
 #                                comes back, with nothing done on node2
+#   wg-psk-change-one-sided-recovers
+#                                the pair's preshared key: one file on both ends, its
+#                                ciphertext's hash in the networkd unit; a new one on
+#                                node2 is applied by a restart and not by a reload,
+#                                the pair goes down both ways once the old session
+#                                ends, and comes back once node1 has it too
 #   mesh-down-jfs-recovers       the mesh cut between the nodes for 80s: a write on
 #                                node2 does not go through (its connection to the
 #                                primary is cut after about ten seconds: an I/O error,
@@ -115,7 +121,7 @@ let
             inherit clusterLib;
           };
           cluster.mesh = {
-            inherit (cfg1.cluster.mesh) privateKeyFile;
+            inherit (cfg1.cluster.mesh) privateKeyFile presharedKeyFiles;
             publicKeys = cfg1.cluster.mesh.publicKeys // {
               node2 = wg.rotated.public;
             };
@@ -147,6 +153,16 @@ let
     # source file, because hashing a build output here would be import-from-derivation.
     rotated = triggersWith ./lib/fixture-wg.nix;
   };
+
+  # The pair's preshared key: where each end reads it, and its ciphertext's hash in the
+  # networkd unit's triggers, as the private key's is.
+  pskGen = cfg2.cluster.secrets.generators.${net.meshPskGenerator "node1" "node2"}.files.psk;
+  pskTrigger =
+    assert pskGen.exists;
+    {
+      hash = builtins.hashFile "sha256" pskGen.source;
+      ours = cfg2.systemd.services.systemd-networkd.restartTriggers;
+    };
 
   # Every node's agent certificate, expired: issued by the fixture CA 2000 days in the
   # past, for one day. Same names as the real ones, so the only fault is the date.
@@ -305,6 +321,8 @@ pkgs.testers.runNixOSTest {
     NETDEV = "/etc/systemd/network/30-${net.meshIf}.netdev"
     ONE_SIDED_NETDEV = "${oneSidedNetdev}"
     TRIGGER = json.loads(r"""${builtins.toJSON trigger}""")
+    PSK_PATH = {"node1": "${cfg1.cluster.mesh.presharedKeyFiles.node2}", "node2": "${cfg2.cluster.mesh.presharedKeyFiles.node1}"}
+    PSK_TRIGGER = json.loads(r"""${builtins.toJSON pskTrigger}""")
     EXPIRED = "${expired}"
     PKI = "${pki}"
     TLS = {n: {"crt": p, "key": k} for n, p, k in [
@@ -753,6 +771,62 @@ pkgs.testers.runNixOSTest {
                       f" mesh back {back} after {took}s; node2 wrote to /mnt/jfs={wrote}; node2's networkd not touched={untouched}")
             print(f"one-sided-key-change-recovers: {detail}")
             control("one-sided-key-change-recovers", down and only_the_key and back and wrote and untouched, detail)
+
+        with subtest("wg-psk-change-one-sided-recovers: the pair's preshared key changed on node2 first, then on node1"):
+            def psk_of(n, peer):
+                for line in n.succeed(f"{WG} show {MESH_IF} preshared-keys").splitlines():
+                    pub, psk = line.split()
+                    if pub == PUB[peer]:
+                        return psk
+                return None
+            def set_psk(n, value):
+                p = PSK_PATH[n.name]
+                n.succeed(f"printf '%s\\n' '{value}' > {p}.new"
+                          f" && chown systemd-network {p}.new && chmod 0400 {p}.new && mv {p}.new {p}")
+            old = node1.succeed(f"cat {PSK_PATH['node1']}").strip()
+            same_both_ends = old == node2.succeed(f"cat {PSK_PATH['node2']}").strip()
+            shown_before = (psk_of(node1, "node2"), psk_of(node2, "node1"))
+            in_unit = PSK_TRIGGER["hash"] in PSK_TRIGGER["ours"]
+            new = node2.succeed(f"{WG} genpsk").strip()
+            set_psk(node2, new)
+            node2.succeed("networkctl reload")
+            time.sleep(3)
+            after_reload = psk_of(node2, "node1")
+            node2.succeed("systemctl restart systemd-networkd")
+            node2.wait_until_succeeds(f"{WG} show {MESH_IF} preshared-keys | grep -qF '{new}'", timeout=60)
+            # The session made with the old key lives until its next handshake (WireGuard
+            # rekeys within two minutes, and drops a session after three), then the pair
+            # is down both ways.
+            start = time.monotonic()
+            down = False
+            while time.monotonic() - start < 240:
+                if not mesh_pings(node2, node1) and not mesh_pings(node1, node2):
+                    down = True
+                    break
+                time.sleep(5)
+            went_down = round(time.monotonic() - start)
+            set_psk(node1, new)
+            node1.succeed("systemctl restart systemd-networkd")
+            start = time.monotonic()
+            back = False
+            while time.monotonic() - start < 90:
+                if mesh_pings(node2, node1) and mesh_pings(node1, node2):
+                    back = True
+                    break
+                time.sleep(2)
+            took = round(time.monotonic() - start)
+            # Put both back as they were.
+            for n in NODES:
+                set_psk(n, old)
+                n.succeed("systemctl restart systemd-networkd")
+            mesh_up(node1, node2)
+            detail = (f"same file both ends={same_both_ends}; shown {shown_before}; unit carries its ciphertext hash={in_unit};"
+                      f" after reload {after_reload}; down {down} after {went_down}s; back {back} after {took}s")
+            print(f"wg-psk-change-one-sided-recovers: {detail}")
+            control("wg-psk-change-one-sided-recovers",
+                    same_both_ends and shown_before == (old, old) and in_unit and after_reload == old
+                    and down and back,
+                    detail)
 
         with subtest("mesh-down-jfs-recovers: a write hangs while the mesh is down, and the mount comes back"):
             assert jfs_write(node2, "ci-before-cut", 30)

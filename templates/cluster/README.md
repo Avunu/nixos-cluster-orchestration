@@ -59,7 +59,7 @@ Off the cluster and away from your laptop: the second YubiKey (and the offline a
 
 ## Secrets policy
 
-`secrets/policy.toml` tells `avc secrets rotate` which secrets it may regenerate. The ones bound to disks or data (`luks`, `volume-identity`, `juicefs-rsa`, `restic`) are refused whatever it says (`avc secrets replace` is the one way to a new `juicefs-rsa` or `restic`, after a node left your control: the library's README, Recovery); the ones whose rotation needs both sides of something at once (`nomad-ca`, `nomad-jwt`, `wg-ctrl`, `juicefs-pg`, `juicefs-patroni`) are manual. Never regenerate `luks` or `volume-identity` for an installed node: `avc secrets rotate` and `avc secrets provision` both refuse to. `avc secrets check` says whether a deploy would give every node its secrets, and `avc deploy ship` asks it first.
+`secrets/policy.toml` tells `avc secrets rotate` which secrets it may regenerate. The ones bound to disks or data (`luks`, `volume-identity`, `juicefs-rsa`, `restic`) are refused whatever it says (`avc secrets replace` is the one way to a new `juicefs-rsa` or `restic`, after a node left your control: the library's README, Recovery); the ones whose rotation needs both sides of something at once (`nomad-ca`, `nomad-jwt`, `wg-ctrl`, the mesh links' `wg-ctrl-psk-*`, `juicefs-pg`, `juicefs-patroni`) are manual. Never regenerate `luks` or `volume-identity` for an installed node: `avc secrets rotate` and `avc secrets provision` both refuse to. `avc secrets check` says whether a deploy would give every node its secrets, and `avc deploy ship` asks it first.
 
 ## Nodes that already run an earlier library
 

@@ -114,6 +114,9 @@ let
     vde2 = wg.node2;
   };
 
+  # Throwaway, like the keys above: `wg genpsk`, once.
+  pairPsk = "uUDdnInokODE/0ZLsE4ON2HD5IxMQvCqXyVtv7ZQTsc=";
+
   textDir = "/var/lib/prometheus-node-exporter-text";
 
   # The real rules, as the metrics node loads them.
@@ -190,9 +193,19 @@ let
       cluster.mesh = {
         privateKeyFile = "/etc/ci-wg/private";
         publicKeys = lib.mapAttrs (n: _: keyOf.${n}.public) topology.nodes;
+        # Each site here is one pair, so one link and one key: as on a fleet node,
+        # the mesh's packets carry a preshared key's handshake.
+        presharedKeyFiles = lib.mapAttrs (_: _: "/etc/ci-wg/psk") (
+          lib.filterAttrs (n: _: n != name) topology.nodes
+        );
       };
       environment.etc."ci-wg/private" = {
         text = keyOf.${name}.private;
+        mode = "0400";
+        user = "systemd-network";
+      };
+      environment.etc."ci-wg/psk" = {
+        text = pairPsk;
         mode = "0400";
         user = "systemd-network";
       };
@@ -269,6 +282,7 @@ let
       topology,
       nodeName ? "jumbo1",
       keys ? lib.mapAttrs (n: _: keyOf.${n}.public or wg.node3.public) topology.nodes,
+      psks ? lib.mapAttrs (_: _: "/dev/null") topology.nodes,
     }:
     lib.nixosSystem {
       inherit (pkgs.stdenv.hostPlatform) system;
@@ -282,6 +296,7 @@ let
           cluster.mesh = {
             privateKeyFile = "/dev/null";
             publicKeys = keys;
+            presharedKeyFiles = psks;
           };
           boot.loader.grub.enable = false;
           fileSystems."/" = {
@@ -381,6 +396,23 @@ let
           ok =
             failed sys == [ ] && sys.config.systemd.network.netdevs."30-${net.meshIf}".wireguardPeers == [ ];
           detail = failed sys;
+        };
+      "a peer with no preshared key" = refusedFor {
+        topology = jumboTopology;
+        psks = { };
+      } "no preshared key for the ${net.meshIf} link to jumbo2";
+      "every peer's preshared key is on its link" =
+        let
+          sys = meshEval { topology = jumboTopology; };
+        in
+        {
+          ok =
+            failed sys == [ ]
+            &&
+              map (
+                p: p.PresharedKeyFile or null
+              ) sys.config.systemd.network.netdevs."30-${net.meshIf}".wireguardPeers == [ "/dev/null" ];
+          detail = sys.config.systemd.network.netdevs."30-${net.meshIf}".wireguardPeers;
         };
       "a node index outside 1 to 254" = refusedFor {
         topology = lib.recursiveUpdate jumboTopology { nodes.jumbo2.index = 255; };
