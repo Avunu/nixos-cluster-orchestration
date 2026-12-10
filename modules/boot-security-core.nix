@@ -47,6 +47,7 @@ let
   inherit (lib) mkOption types;
 
   cfg = config.cluster.boot;
+  ssh = import ../lib/ssh.nix;
 
   # Values modules/boot-security.nix leaves undefined until they exist. Reading one
   # that is undefined throws a missing-option error, which would bury the refusal
@@ -136,6 +137,9 @@ let
     }
     place ${lib.escapeShellArg cfg.install.identitySecretFile} ${lib.escapeShellArg cfg.identity.path} 0400
     place ${lib.escapeShellArg cfg.install.hostKeyFile} ${lib.escapeShellArg cfg.ssh.hostKeyPath} 0400
+    ${lib.optionalString (cfg.ssh.hybridHostKeyPath != null) ''
+      place ${lib.escapeShellArg cfg.install.hybridHostKeyFile} ${lib.escapeShellArg cfg.ssh.hybridHostKeyPath} 0400
+    ''}
     if [ ! -e "${installRoot}${cfg.pkiBundle}/keys" ]; then
       printf 'keydir: %s/keys\nguid: %s/GUID\n' "${installRoot}${cfg.pkiBundle}" "${installRoot}${cfg.pkiBundle}" > /tmp/sbctl.conf
       ${pkgs.sbctl}/bin/sbctl --disable-landlock --config /tmp/sbctl.conf create-keys \
@@ -923,6 +927,32 @@ in
         default = "/var/lib/initrd-ssh/ssh_host_ed25519_key";
         description = "Read by the bootloader installer at every new generation, so it must exist on the root.";
       };
+      hybridHostKeyPath = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key";
+        description = ''
+          The initrd's ssh-mldsa44-ed25519 host key, beside the ed25519 one, and what
+          `avc boot unlock` pins once the repository has it. Like hostKeyPath, read by the
+          bootloader installer at every new generation, so it must be on the root before a
+          generation that names it is installed: the disko hook places it at install, and
+          on a node installed before it the operator does (README, "Post-quantum SSH").
+          Null: the initrd has the ed25519 key only.
+        '';
+      };
+      hybridHostKeyPub = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "ssh-mldsa44-ed25519 AAAA… initrd-host";
+        description = ''
+          The public half of the key at hybridHostKeyPath, as the repository holds it: the
+          boot contract carries its hash (modules/pull-deploy.nix), and the pull deploy refuses a
+          closure whose contract changes while the key on the root is not its pair
+          (lib/cluster-upgrade.nix). Without it a new key that never reached the node would
+          deploy, the initrd would keep the old one, and `avc boot unlock` would pin the
+          new one. Null: only that the file exists is checked.
+        '';
+      };
       authorizedKeys = mkOption {
         type = types.nonEmptyListOf types.str;
         description = "Operators' SSH public keys.";
@@ -971,6 +1001,11 @@ in
         type = types.str;
         description = "Where the disko hook reads the initrd SSH host key from.";
       };
+      hybridHostKeyFile = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "Where the disko hook reads the initrd's ssh-mldsa44-ed25519 host key from, when ssh.hybridHostKeyPath is set.";
+      };
     };
 
     sealPackage = mkOption {
@@ -997,6 +1032,10 @@ in
     # in modules/boot-security.nix. Those are the fleet's posture, and word it for a
     # person running a site. tests/security-policy.nix holds both sets.
     assertions = [
+      {
+        assertion = cfg.ssh.hybridHostKeyPath == null || cfg.install.hybridHostKeyFile != null;
+        message = "cluster.boot: ssh.hybridHostKeyPath is set and install.hybridHostKeyFile is not: an install would leave the root without the key every new generation's initrd is built with.";
+      }
       {
         assertion = lib.all (d: lib.elem tpmOption d.crypttabExtraOpts) (
           lib.attrValues config.boot.initrd.luks.devices
@@ -1382,12 +1421,20 @@ in
         ssh = {
           enable = true;
           inherit (cfg.ssh) port authorizedKeys;
-          hostKeys = [ cfg.ssh.hostKeyPath ];
+          hostKeys = lib.optional (cfg.ssh.hybridHostKeyPath != null) cfg.ssh.hybridHostKeyPath ++ [
+            cfg.ssh.hostKeyPath
+          ];
         };
       };
     };
 
     disko.devices.zpool.rpool.datasets.root.postMountHook = diskoHook;
+
+    # The initrd's sshd takes its key exchange from stage 2's settings (nixpkgs'
+    # initrd-ssh.nix), so this is where it is set for the initrd: post-quantum hybrid only
+    # (lib/ssh.nix). A default, so that modules/cluster-common.nix's identical setting
+    # is the one on a node, and not a second copy of the list.
+    services.openssh.settings.KexAlgorithms = lib.mkDefault ssh.kexAlgorithms;
 
     # ── swap ────────────────────────────────────────────────────────────────
     # A random-key swap device gets its mapping from a oneshot service nixpkgs generates,

@@ -259,6 +259,83 @@ def test_provision_does_not_make_an_apps_volume_key_git_once_held(fleet, generat
     assert generated == []
 
 
+def _initrd_pq(fleet, monkeypatch, committed_for: tuple[str, ...]):
+    """initrd-ssh-pq, per machine and missing on node1 and node2, node1 installed; its file
+    once in git (then lost) for the machines in `committed_for`."""
+    import subprocess
+
+    def gen_for(m):
+        stored = f"secrets/per-machine/{m}/initrd-ssh-pq/ssh_host_mldsa44_ed25519_key.age"
+        return GeneratorInfo(
+            "initrd-ssh-pq", False, (SecretFile("ssh_host_mldsa44_ed25519_key", True, True, "partitioning", stored),), (), ()
+        )
+
+    gens = {m: [*secretstore.generators(fleet.root, m), *([gen_for(m)] if m != "node3" else [])] for m in ("node1", "node2", "node3")}
+    monkeypatch.setattr(secretstore, "generators", lambda root, machine: gens[machine])
+    missing = Summary(["initrd-ssh-pq/ssh_host_mldsa44_ed25519_key"], [], [])
+    statuses = {"node1": missing, "node2": missing, "node3": Summary([], [], [])}
+    monkeypatch.setattr(secretstore, "status", lambda root, m: statuses[m])
+    git = lambda *a: subprocess.run(["git", *a], cwd=fleet.root, check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start")
+    for m in committed_for:
+        stored = fleet.root / f"secrets/per-machine/{m}/initrd-ssh-pq/ssh_host_mldsa44_ed25519_key.age"
+        stored.parent.mkdir(parents=True)
+        stored.write_text("ciphertext")
+        git("add", str(stored))
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"{m}'s key")
+        git("rm", "-q", str(stored))
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "lost")
+
+
+def test_provision_makes_the_initrds_post_quantum_key_for_an_installed_node_the_first_time(fleet, generated, monkeypatch):
+    # The library gained initrd-ssh-pq after node1 was installed: no node holds one yet, so it
+    # is made for node1 as for node2, and placed by hand before the closure that names it.
+    _initrd_pq(fleet, monkeypatch, committed_for=())
+    said = []
+    monkeypatch.setattr(secrets.ui, "say", lambda m: said.append(m))
+    shipped = []
+    monkeypatch.setattr(secrets.ship, "ship", lambda *a, **k: shipped.append(k) or False)
+    with ui.scripted([True]):
+        actions.find("secrets", "provision").run(fleet, {})
+    assert generated == [([("node1", "initrd-ssh-pq"), ("node2", "initrd-ssh-pq")], False)]
+    # The installed node's command, with its name, and none for the one not installed yet,
+    # which its install gives the key.
+    place = "secrets reveal node1:initrd-ssh-pq/ssh_host_mldsa44_ed25519_key | ssh root@node1 install -D -m 0400"
+    assert any(m.startswith("node1: ") and place in m for m in said), said
+    assert not any("node2" in m for m in said), said
+    # Merged before the key is placed, every installed node would refuse each closure: the
+    # pull request is opened and left off auto-merge until then.
+    assert len(shipped) == 1 and "node1" in shipped[0]["hold"] and "node2" not in shipped[0]["hold"], shipped
+
+
+def test_provision_puts_a_change_that_needs_nothing_placed_on_auto_merge(fleet, generated, monkeypatch):
+    # Only node2, not installed, needs the key: its install places it, so nothing waits.
+    _initrd_pq(fleet, monkeypatch, committed_for=("node1",))
+    shipped = []
+    monkeypatch.setattr(secrets.ship, "ship", lambda *a, **k: shipped.append(k) or True)
+    with ui.scripted([True]), pytest.raises(AvcError, match="not provisioned on node1"):
+        actions.find("secrets", "provision").run(fleet, {})
+    assert len(shipped) == 1 and shipped[0]["hold"] is None, shipped
+
+
+def test_provision_does_not_remake_the_initrds_post_quantum_key_git_once_held_for_that_node(fleet, generated, monkeypatch):
+    # Held, lost from the tree: node1's initrd serves the old one, so a new one is not made
+    # for it. node2's was never committed (another machine's history does not count), so
+    # node2's is made.
+    _initrd_pq(fleet, monkeypatch, committed_for=("node1",))
+    with ui.scripted([True]), pytest.raises(AvcError, match="not provisioned on node1"):
+        actions.find("secrets", "provision").run(fleet, {})
+    assert generated == [([("node2", "initrd-ssh-pq")], False)]
+
+
+def test_the_initrds_post_quantum_key_is_not_rotated_from_here(fleet, generated, monkeypatch):
+    _initrd_pq(fleet, monkeypatch, committed_for=())
+    with pytest.raises(AvcError, match="refusing to regenerate initrd-ssh-pq"):
+        actions.find("secrets", "rotate").run(fleet, {"generator": "initrd-ssh-pq"})
+    assert generated == []
+
+
 def test_provision_makes_what_reads_a_missing_generator_too(fleet, generated, monkeypatch):
     # nomad-tls is issued by nomad-ca: a new CA with the old certificates is a cluster that
     # refuses itself. And luks reading a missing generator on an installed node is held.

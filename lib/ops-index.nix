@@ -71,15 +71,21 @@ in
       # What `avc boot` needs to reach the initrd (modules/boot-security.nix). The host key
       # is public, and is how `avc boot unlock` knows it is talking to this node's initrd.
       # It is readable on the ESP too, so it stops accidents, not someone who read the disk.
+      # The hybrid (ssh-mldsa44-ed25519) one, once the repository has it, is the one
+      # `avc boot unlock` pins, alone: with the ed25519 key pinned beside it, whoever can
+      # forge Ed25519 would only have to offer that one.
       boot =
         let
           gens = cfg.cluster.secrets.generators;
-          pub = if gens ? initrd-ssh then gens.initrd-ssh.files."ssh_host_ed25519_key.pub" else null;
+          value =
+            gen: file:
+            if gens ? ${gen} && gens.${gen}.files.${file}.exists then gens.${gen}.files.${file}.value else null;
         in
         {
           enabled = cfg.cluster.boot.enable;
           sshPort = cfg.cluster.boot.ssh.port;
-          hostKeyPub = if pub != null && pub.exists then pub.value else null;
+          hostKeyPub = value "initrd-ssh" "ssh_host_ed25519_key.pub";
+          hybridHostKeyPub = value "initrd-ssh-pq" "ssh_host_mldsa44_ed25519_key.pub";
         };
       # What `avc audit` prints for the watchdog Worker's secrets (modules/audit-ship.nix):
       # whether this node ships at all, and whether it ships Nomad's ACL changes too.

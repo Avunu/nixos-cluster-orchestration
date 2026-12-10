@@ -281,9 +281,10 @@ def await_merge(ctx: Ctx, found: pr.PullRequest, branch: str) -> pr.PullRequest 
         return None
 
 
-def _propose(ctx: Ctx, branch: str, title: str) -> pr.PullRequest | None:
+def _propose(ctx: Ctx, branch: str, title: str, hold: str | None = None) -> pr.PullRequest | None:
     """Push `branch`, open its pull request, ask for auto-merge, wait. The pull
-    request once it has merged, and None if it has not."""
+    request once it has merged, and None if it has not. With `hold`, why it must not
+    merge yet: the pull request is opened, not put on auto-merge, and not waited for."""
     root = ctx.root
     if repo.remote_head(root, branch) != repo.head(root):
         ahead = repo.ahead_behind(root)[0]
@@ -300,6 +301,10 @@ def _propose(ctx: Ctx, branch: str, title: str) -> pr.PullRequest | None:
         if found is None or found.state == "CLOSED":
             found = pr.open_(root, branch, title)
             ui.ok(f"opened {found.url}")
+        if hold is not None and not found.merged:
+            ui.warn(f"{found.url} is open and NOT on auto-merge: {hold}")
+            ui.warn("Once that is done, `avc deploy ship` asks for the merge and deploys it.")
+            return None
         if not found.merged and not found.auto and not pr.request_merge(root, found.number):
             ui.warn(f'could not ask for auto-merge (is "Allow auto-merge" on?): merge {found.url} yourself once its checks pass')
     except pr.Unavailable as e:
@@ -311,7 +316,7 @@ def _propose(ctx: Ctx, branch: str, title: str) -> pr.PullRequest | None:
     return found if found.merged else await_merge(ctx, found, branch)
 
 
-def _land(ctx: Ctx, message: str, paths: list[str] | None) -> bool | None:
+def _land(ctx: Ctx, message: str, paths: list[str] | None, hold: str | None = None) -> bool | None:
     """Everything up to the merge. True: the deploy branch has the change (now,
     or from an earlier run). False: it does not yet. None: there was nothing to
     land."""
@@ -345,7 +350,7 @@ def _land(ctx: Ctx, message: str, paths: list[str] | None) -> bool | None:
         ui.info(f"moved the unpushed commit(s) from {repo.DEPLOY_BRANCH} to {branch}")
 
     if repo.is_pr_branch(branch):
-        merged = _propose(ctx, branch, repo.git(root, "log", "-1", "--format=%s"))
+        merged = _propose(ctx, branch, repo.git(root, "log", "-1", "--format=%s"), hold)
         if merged is None:
             return False
         repo.fetch(root)
@@ -363,15 +368,20 @@ def ship(
     message: str,
     post: list[PostAction] | None = None,
     paths: list[str] | None = None,
+    hold: str | None = None,
 ) -> bool:
     """Commit what a flow changed, get it merged by pull request, deploy it,
     then run `post`. Returns True once everything, post-actions included, is
     done. Run again (`avc deploy ship`), it picks up wherever the last run
-    stopped: a pull request still open, or one that merged since."""
+    stopped: a pull request still open, or one that merged since.
+
+    `hold`: what has to happen before this change may merge, which avc cannot do
+    itself (a key placed on the nodes by hand). The pull request is opened and left
+    off auto-merge, and `avc deploy ship` takes it from there."""
     post = post or []
     ui.header("Ship")
     try:
-        landed = _land(ctx, message, paths)
+        landed = _land(ctx, message, paths, hold)
     except AvcError:
         # Whatever stopped it, a post-action is not lost: it waits in .avc/pending.json.
         defer(ctx, post)

@@ -8,10 +8,12 @@ cluster-backup / cluster-restore commands (modules/backup-core.nix).
 
 from __future__ import annotations
 
+import functools
 import os
 import shlex
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from avc.core import deploy_state, proc
@@ -19,6 +21,62 @@ from avc.errors import AvcError
 
 HOLD = "/run/cluster-upgrade.hold"
 HOLD_DIR = "/run/cluster-upgrade.hold.d"
+
+
+# The nodes' main sshd has a hybrid ML-DSA-44 + Ed25519 host key (made by NixOS, lib/ssh.nix).
+HYBRID_KEY_TYPE = "ssh-mldsa44-ed25519"
+BASE_OPTS = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")
+
+
+def _known_hybrid(lines: str) -> bool:
+    """Whether `ssh-keygen -F` output holds a hybrid host key that is not revoked."""
+    for line in lines.splitlines():
+        words = line.split()
+        if not words or words[0].startswith("#") or words[0] == "@revoked":
+            continue
+        if words[0].startswith("@"):  # @cert-authority: a CA, not this host's own key
+            continue
+        if len(words) >= 2 and words[1] == HYBRID_KEY_TYPE:
+            return True
+    return False
+
+
+@functools.cache
+def hybrid_pin(target: str) -> tuple[str, ...]:
+    """`-o HostKeyAlgorithms=ssh-mldsa44-ed25519` once the operator's known_hosts holds a
+    hybrid key for `target` (`user@host`, or an ssh_config alias), and nothing before. With
+    ed25519 still on offer, someone able to forge Ed25519 would only have to offer that one;
+    with the hybrid key known and asked for alone, a host that does not present it is refused.
+    OpenSSH learns the key from the node after an authenticated connection (UpdateHostKeys,
+    on by default), so this takes effect from the connection after the first. Where the
+    known_hosts are, and under what name and port, is ssh's own resolved configuration
+    (`ssh -G`), so an alias or a HostKeyAlias is read as ssh reads it."""
+    try:
+        p = subprocess.run(["ssh", "-G", target], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    if p.returncode != 0:
+        return ()
+    cfg: dict[str, str] = {}
+    for line in p.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        cfg.setdefault(key.lower(), value)
+    host = cfg.get("hostkeyalias") or cfg.get("hostname", "")
+    port = cfg.get("port", "22")
+    if not host:
+        return ()
+    name = host if port == "22" else f"[{host}]:{port}"
+    for f in cfg.get("userknownhostsfile", "").split():
+        path = Path(os.path.expanduser(f))
+        if not path.is_file():
+            continue
+        try:
+            found = subprocess.run(["ssh-keygen", "-F", name, "-f", str(path)], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if found.returncode == 0 and _known_hybrid(found.stdout):
+            return ("-o", f"HostKeyAlgorithms={HYBRID_KEY_TYPE}")
+    return ()
 
 
 class NothingAfter(AvcError):
@@ -46,9 +104,14 @@ class Node:
         # ssh_config alias.
         self.host = os.environ.get("AVC_NODE_SSH") or info["deployHost"]
 
+    @property
+    def ssh_opts(self) -> list[str]:
+        """Every ssh to this node's main sshd: no prompts, and its hybrid host key alone once
+        the operator's known_hosts has it (hybrid_pin)."""
+        return [*BASE_OPTS, *hybrid_pin(f"root@{self.host}")]
+
     def _argv(self, command: str, tty: bool = False) -> list[str]:
-        opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-        return ["ssh", *opts, "-t" if tty else "-n", f"root@{self.host}", command]
+        return ["ssh", *self.ssh_opts, "-t" if tty else "-n", f"root@{self.host}", command]
 
     def run(
         self, command: str, check: bool = True, timeout: float | None = 60
@@ -60,8 +123,7 @@ class Node:
     ) -> subprocess.CompletedProcess[str]:
         """Run with `data` on the remote command's stdin, never on its command line, so that a
         secret is not in any argv on either side or in a shell's history."""
-        opts = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
-        return proc.run(["ssh", *opts, f"root@{self.host}", command], check=check, input=data, timeout=timeout)
+        return proc.run(["ssh", *self.ssh_opts, f"root@{self.host}", command], check=check, input=data, timeout=timeout)
 
     def out(self, command: str, timeout: float | None = 60) -> str:
         return self.run(command, timeout=timeout).stdout.strip()

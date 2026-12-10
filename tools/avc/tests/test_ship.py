@@ -329,6 +329,25 @@ def test_declining_the_pull_request_pushes_nothing_and_defers(site, ran, monkeyp
     assert repo.is_pr_branch(repo.branch(ctx.root))
 
 
+def test_a_held_change_opens_its_pull_request_off_auto_merge_and_a_later_run_merges_it(site, ran, deployed, capsys):
+    # A key that has to be on the nodes before the change naming it merges: the pull request
+    # is opened, not put on auto-merge, not waited for. `avc deploy ship` then merges it.
+    ctx, forge = site
+    before = forge.main()
+    edit(ctx)
+    with ui.scripted(answers(deploy=None)):
+        assert not ship.ship(ctx, "msg", post=POST, hold="first put the key on node1")
+    (opened,) = forge.prs.values()
+    assert opened["state"] == "OPEN" and not opened["auto"] and forge.main() == before
+    assert deployed == [] and ran == [] and ship.pending(ctx) == POST
+    assert "NOT on auto-merge: first put the key on node1" in " ".join(capsys.readouterr().err.split())
+
+    with ui.scripted([True]):  # deploy now?
+        assert ship.ship(ctx, "chore: update cluster configuration", post=ship.pending(ctx))
+    assert opened["state"] == "MERGED" and on_main_at_the_remote(ctx, forge)
+    assert deployed == [forge.main()] and ran == ["restart app-blog on node1"]
+
+
 def test_a_red_gate_merges_nothing_and_a_later_run_picks_it_up(site, ran, deployed):
     ctx, forge = site
     forge.gate = "red"

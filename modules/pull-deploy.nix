@@ -176,6 +176,26 @@ in
         authorizedKeysSha256 = builtins.hashString "sha256" (
           lib.concatStringsSep "\n" (lib.sort lib.lessThan boot.ssh.authorizedKeys)
         );
+      }
+      # The initrd's hybrid host key, which no installed node had before
+      # modules/boot-security.nix grew it: the closure that first names it is a new
+      # contract, approved per node once the key is on it, and cluster-upgrade refuses it
+      # while it is not (lib/cluster-upgrade.nix). Left out while null, so that the nodes'
+      # contracts do not all change with the library.
+      // lib.optionalAttrs (boot.ssh.hybridHostKeyPath != null) {
+        inherit (boot.ssh) hybridHostKeyPath;
+      }
+      # And a hash of its public half (type and key, no comment: keys do not go in a
+      # closure's text), so that a new key is a new contract too, and cluster-upgrade
+      # refuses it while the key on the root is not its pair: a rotated key that never
+      # reached the node would otherwise deploy, the initrd keep the old one, and
+      # `avc boot unlock` pin the new one.
+      // lib.optionalAttrs (boot.ssh.hybridHostKeyPath != null && boot.ssh.hybridHostKeyPub != null) {
+        hybridHostKeySha256 = builtins.hashString "sha256" (
+          lib.concatStringsSep " " (
+            lib.take 2 (lib.filter (w: w != "") (lib.splitString " " (lib.trim boot.ssh.hybridHostKeyPub)))
+          )
+        );
       };
 
   systemd.services.cluster-upgrade.description = "Pull + apply cluster config from ${d.flakeUrl}#${host}";

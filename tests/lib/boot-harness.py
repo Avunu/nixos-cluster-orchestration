@@ -131,6 +131,8 @@ def seed_secrets(identity=True, recovery=True):
     installer.succeed(
         f"mkdir -p $(dirname {HOST_KEY_FILE})",
         f"[ -e {HOST_KEY_FILE} ] || ssh-keygen -q -t ed25519 -N '' -C initrd-host -f {HOST_KEY_FILE}",
+        f"mkdir -p $(dirname {HYBRID_KEY_FILE})",
+        f"[ -e {HYBRID_KEY_FILE} ] || ssh-keygen -q -t mldsa44-ed25519 -N '' -C initrd-host -f {HYBRID_KEY_FILE}",
     )
     if identity:
         installer.succeed(

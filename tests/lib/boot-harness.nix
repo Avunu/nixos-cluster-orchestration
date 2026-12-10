@@ -69,6 +69,9 @@ let
   passwordFile = partitioningSecret "luks" "passphrase";
   identitySecretFile = partitioningSecret "volume-identity" "secret";
   hostKeyFile = partitioningSecret "initrd-ssh" "ssh_host_ed25519_key";
+  # The initrd's hybrid post-quantum host key, as modules/boot-security.nix gives it.
+  hybridHostKeyFile = partitioningSecret "initrd-ssh-pq" "ssh_host_mldsa44_ed25519_key";
+  hybridHostKeyPath = "/var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key";
 
   # The WAN NIC, on the one VLAN of the test network. eth0 is QEMU's user network.
   wan = {
@@ -102,6 +105,7 @@ in
     passwordFile
     identitySecretFile
     hostKeyFile
+    hybridHostKeyFile
     identityHash
     ;
 
@@ -261,6 +265,7 @@ in
             ssh = {
               port = sshPort;
               authorizedKeys = [ sshKeys.snakeOilEd25519PublicKey ];
+              inherit hybridHostKeyPath;
             };
             network = {
               inherit wan;
@@ -271,7 +276,7 @@ in
             };
             install = {
               recoveryKeyFile = passwordFile;
-              inherit identitySecretFile hostKeyFile;
+              inherit identitySecretFile hostKeyFile hybridHostKeyFile;
             };
             sealPackage = lib.mkIf (sealEdit != null) (
               lib.mkForce (
@@ -356,6 +361,10 @@ in
           IDENTITY_HASH = "${identityHash}"
           HOST_KEY_FILE = "${hostKeyFile}"
           HOST_KEY_PATH = "${nodes.target.cluster.boot.ssh.hostKeyPath}"
+          HYBRID_KEY_FILE = "${hybridHostKeyFile}"
+          HYBRID_KEY_PATH = "${nodes.target.cluster.boot.ssh.hybridHostKeyPath}"
+          # What the nodes' sshd accept (lib/ssh.nix), and so the initrd's here.
+          KEX_ALGORITHMS = ${builtins.toJSON (import ../../lib/ssh.nix).kexAlgorithms}
           PKI_BUNDLE = "${nodes.target.cluster.boot.pkiBundle}"
           SSH_KEY = "${sshKeys.snakeOilEd25519PrivateKey}"
           SSH_PORT = ${toString sshPort}

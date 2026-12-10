@@ -114,6 +114,7 @@ let
     "luks"
     "volume-identity"
     "initrd-ssh"
+    "initrd-ssh-pq"
     "emergency-access"
   ];
 
@@ -1444,6 +1445,17 @@ let
                 identityHash = c.cluster.secrets.generators.volume-identity.files.hash.value;
                 identityPath = "/var/lib/volume-identity/secret";
                 hostKeyPath = "/var/lib/initrd-ssh/ssh_host_ed25519_key";
+                hybridHostKeyPath = "/var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key";
+                # A hash of its public half, type and key: a new key is a new contract, and
+                # cluster-upgrade refuses it while the key on the root is not its pair.
+                hybridHostKeySha256 = builtins.hashString "sha256" (
+                  lib.concatStringsSep " " (
+                    lib.take 2 (
+                      lib.splitString " "
+                        c.cluster.secrets.generators.initrd-ssh-pq.files."ssh_host_mldsa44_ed25519_key.pub".value
+                    )
+                  )
+                );
                 espMounts = [
                   "/boot"
                   "/boot-fallback"
@@ -1726,7 +1738,26 @@ let
               i.network.ssh.enable
               && i.network.ssh.port == 2222
               && i.network.ssh.authorizedKeys == import ./fixtures/admins.nix
-              && i.network.ssh.hostKeys == [ c.cluster.boot.ssh.hostKeyPath ]
+              &&
+                i.network.ssh.hostKeys == [
+                  "/var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key"
+                  c.cluster.boot.ssh.hostKeyPath
+                ]
+              # Post-quantum key exchange only, stage 2's and so the initrd's (lib/ssh.nix),
+              # and on an opted-out node's stage 2 as well (modules/cluster-common.nix).
+              &&
+                c.services.openssh.settings.KexAlgorithms == [
+                  "mlkem768x25519-sha256"
+                  "sntrup761x25519-sha512"
+                  "sntrup761x25519-sha512@openssh.com"
+                ]
+              &&
+                lib.hasInfix
+                  "\nKexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com\n"
+                  i.systemd.contents."/etc/ssh/sshd_config".text
+              &&
+                fixtureCluster.nixosConfigurations.node1.config.services.openssh.settings.KexAlgorithms
+                == c.services.openssh.settings.KexAlgorithms
               && i.systemd.network.networks."30-wan".address == [ "${t.publicIp4}/32" ]
               # The WAN NIC only: an unlock needs no network, so nothing here names the vRack's.
               && !lib.any (lib.hasInfix t.vrackInterface) (
@@ -1765,6 +1796,7 @@ let
               in
               lib.hasInfix "place ${c.cluster.boot.install.identitySecretFile} ${c.cluster.boot.identity.path} 0400" hook
               && lib.hasInfix "place ${c.cluster.boot.install.hostKeyFile} ${c.cluster.boot.ssh.hostKeyPath} 0400" hook
+              && lib.hasInfix "place ${c.cluster.boot.install.hybridHostKeyFile} ${c.cluster.boot.ssh.hybridHostKeyPath} 0400" hook
               && lib.hasInfix "refusing to install" hook;
             detail = [ ];
           }
@@ -1977,6 +2009,8 @@ let
                     topology = secureTopology;
                   }).nodes;
                 pub = baseline.config.cluster.secrets.generators.initrd-ssh.files."ssh_host_ed25519_key.pub".value;
+                hybrid =
+                  baseline.config.cluster.secrets.generators.initrd-ssh-pq.files."ssh_host_mldsa44_ed25519_key.pub".value;
                 optedOut =
                   (mkOpsIndex {
                     site = fixtureCluster;
@@ -1987,9 +2021,12 @@ let
               && secure.node1.boot.sshPort == 2222
               && secure.node1.boot.hostKeyPub == pub
               && lib.hasPrefix "ssh-ed25519 " pub
+              && secure.node1.boot.hybridHostKeyPub == hybrid
+              && lib.hasPrefix "ssh-mldsa44-ed25519 " hybrid
               && !secure.node2.boot.enabled
               && !optedOut.enabled
-              && optedOut.hostKeyPub == null;
+              && optedOut.hostKeyPub == null
+              && optedOut.hybridHostKeyPub == null;
             detail = [ ];
           }
           # Pull deploys never reboot, so the generation a node booted is old long before it
@@ -2178,6 +2215,18 @@ let
           (refuses "a host file keeping initrd addresses into stage 2" (secureWith [
             { boot.initrd.network.flushBeforeStage2 = lib.mkForce false; }
           ]) "boot.initrd.network.flushBeforeStage2 must be true")
+          # The initrd's sshd takes stage 2's key exchange: loosening one loosens both.
+          (refuses "a host file giving sshd a classical key exchange" (secureWith [
+            {
+              services.openssh.settings.KexAlgorithms = lib.mkForce [
+                "mlkem768x25519-sha256"
+                "curve25519-sha256"
+              ];
+            }
+          ]) "the initrd's sshd must offer post-quantum key exchange only")
+          (refuses "a host file dropping the initrd's hybrid host key" (secureWith [
+            { boot.initrd.network.ssh.hostKeys = lib.mkForce [ "/var/lib/initrd-ssh/ssh_host_ed25519_key" ]; }
+          ]) "boot.initrd.network.ssh.hostKeys must hold the initrd's ssh-mldsa44-ed25519 host key")
           (refuses "a host file forcing emergencyAccess = true" (secureWith [
             { boot.initrd.systemd.emergencyAccess = lib.mkForce true; }
           ]) "boot.initrd.systemd.emergencyAccess must be a crypt(3) hash")
@@ -2322,7 +2371,11 @@ let
               && b.install.hostKeyFile == gens.initrd-ssh.files."ssh_host_ed25519_key".path
               &&
                 b.install.hostKeyFile
-                == "/run/partitioning-secrets/per-machine/node1/initrd-ssh/ssh_host_ed25519_key";
+                == "/run/partitioning-secrets/per-machine/node1/initrd-ssh/ssh_host_ed25519_key"
+              && b.ssh.hybridHostKeyPath == "/var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key"
+              &&
+                b.install.hybridHostKeyFile
+                == "/run/partitioning-secrets/per-machine/node1/initrd-ssh-pq/ssh_host_mldsa44_ed25519_key";
             detail = [ ];
           }
           {
@@ -2341,6 +2394,7 @@ let
             name = "partitioning secrets on the secure fixture are exactly the allowlist";
             ok =
               partitioningSecrets baseline == [
+                "initrd-ssh-pq/ssh_host_mldsa44_ed25519_key"
                 "initrd-ssh/ssh_host_ed25519_key"
                 "luks/passphrase"
                 "volume-identity/secret"

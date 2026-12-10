@@ -160,6 +160,9 @@ let
           initrd-ssh = generator false "initrd-ssh" {
             ssh_host_ed25519_key = partitioning harness.hostKeyFile;
           };
+          initrd-ssh-pq = generator false "initrd-ssh-pq" {
+            ssh_host_mldsa44_ed25519_key = partitioning harness.hybridHostKeyFile;
+          };
           canary = generator true "canary" { value = { }; };
         };
       };

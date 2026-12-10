@@ -23,12 +23,16 @@ def make_site():
         f"install -m 0400 {MASTER_IDENTITY} /root/master-identity.txt",
         f"install -m 0600 {SSH_KEY} /root/id",
         "ssh-keygen -q -t ed25519 -N '' -C initrd-host -f /root/initrd-host-key",
+        "ssh-keygen -q -t mldsa44-ed25519 -N '' -C initrd-host -f /root/initrd-hybrid-key",
     )
     encrypt_to_master("secrets/per-machine/target/luks/passphrase.age", PASSPHRASE)
     encrypt_to_master("secrets/per-machine/target/volume-identity/secret.age", IDENTITY_SECRET)
     encrypt_to_master("secrets/per-machine/target/initrd-ssh/ssh_host_ed25519_key.age", source="/root/initrd-host-key")
+    encrypt_to_master(
+        "secrets/per-machine/target/initrd-ssh-pq/ssh_host_mldsa44_ed25519_key.age", source="/root/initrd-hybrid-key"
+    )
     encrypt_to_master("secrets/shared/canary/value.age", CANARY)
-    peer.succeed("rm /root/initrd-host-key")
+    peer.succeed("rm /root/initrd-host-key /root/initrd-hybrid-key")
 
 
 def plaintext_on_the_operator():

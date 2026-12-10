@@ -48,6 +48,21 @@ BOUND_TO_DISKS = {
     "volume-identity": "compared with the secret on the root at every boot: a new one halts the node",
 }
 
+# How the initrd's post-quantum host key reaches a node installed before the library had
+# it (or after it is made anew): it is read from the root by the bootloader install of every
+# new generation, as the ed25519 one is, so it has to be there before one is built with it.
+PLACE_HYBRID = (
+    "`avc -y secrets reveal <node>:initrd-ssh-pq/ssh_host_mldsa44_ed25519_key | ssh root@<node> "
+    "install -D -m 0400 /dev/stdin /var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key`"
+)
+
+def place_command(generator: str, node: str) -> str:
+    """The command that puts `generator`'s key on `node` (FIRST_MADE_ON_INSTALLED)."""
+    if generator != "initrd-ssh-pq":
+        raise AvcError(f"no command places {generator} on a node")
+    return PLACE_HYBRID.strip("`").replace("<node>", node)
+
+
 # Held on an installed node as well as in the repository, and a new value reaches only the
 # repository. The disko hook placed the initrd's host key on the root once, at install, and
 # each new generation's initrd is built from that file; `avc boot unlock` checks the host key
@@ -61,6 +76,16 @@ HELD_ON_THE_NODE = {
         "`avc secrets set <node>:initrd-ssh/ssh_host_ed25519_key` (and `.pub`), which asks you to confirm, then "
         "`avc -y secrets reveal <node>:initrd-ssh/ssh_host_ed25519_key | ssh root@<node> install -m 0400 /dev/stdin "
         "/var/lib/initrd-ssh/ssh_host_ed25519_key`, then deploy. Generations already on the ESP keep the old key"
+    ),
+    "initrd-ssh-pq": (
+        "the initrd's post-quantum SSH host key, placed on each node at install, or by hand on one installed before "
+        "the library had it: a new one changes only the repository's copy, `avc boot unlock` then refuses the node's "
+        "initrd, and the pull deploy refuses every closure until the new key is on the node (a hash of its public half is in "
+        "the boot contract, and cluster-upgrade compares the key on the root with it). By hand: a new pair from "
+        "`ssh-keygen -t mldsa44-ed25519`, each half stored with "
+        "`avc secrets set <node>:initrd-ssh-pq/ssh_host_mldsa44_ed25519_key` (and `.pub`), then "
+        f"{PLACE_HYBRID}, then deploy. Generations already on the ESP keep the old key: "
+        "`avc boot unlock <node> --ed25519` for those"
     ),
     "emergency-access": (
         "the initrd emergency shell's password, whose hash is in every signed initrd: generations already on the "
@@ -82,6 +107,16 @@ BOUND_TO_DATA = {
         "every app's restic repository password: a new one opens none of the existing repositories (rc 12). "
         "Per repository, `restic key add` / `restic key remove` instead; after a lost node, new repositories: "
         "`avc secrets replace restic`, by the README's Recovery, 'A node left your control'"
+    ),
+}
+
+# Held on the node, and new in the library after nodes were installed with it: made for an
+# installed node the first time, while git has never held it, and then placed by hand.
+FIRST_MADE_ON_INSTALLED = {
+    "initrd-ssh-pq": (
+        "Its pull request is opened and not put on auto-merge: before it merges, put it on each installed node "
+        "(the commands are printed below), then `avc deploy ship`. Merged first, the pull deploy refuses every "
+        "closure until the key is placed (README, Post-quantum SSH)"
     ),
 }
 
@@ -119,6 +154,23 @@ def never_stored(ctx: Ctx, name: str) -> bool:
         return repo.git(ctx.root, "log", "--all", "-1", "--format=%H", "--", *paths).strip() == ""
     except AvcError:
         return False
+
+
+def never_stored_on(ctx: Ctx, name: str, machine: str) -> bool:
+    """Whether no file of the per-machine generator `name` has ever been in the repository's
+    history for `machine` (lib/secrets-layout.nix): one that no node of that name has held."""
+    try:
+        return repo.git(ctx.root, "log", "--all", "-1", "--format=%H", "--", f"secrets/per-machine/{machine}/{name}").strip() == ""
+    except AvcError:
+        return False
+
+
+def _fresh(ctx: Ctx, name: str, machine: str) -> bool:
+    """A generator held on an installed node that is made for it anyway, being new: an app's
+    volume key no volume has, or one the library gained after the node was installed."""
+    if name.endswith(APP_VOLUME_KEY):
+        return never_stored(ctx, name)
+    return name in FIRST_MADE_ON_INSTALLED and never_stored_on(ctx, name, machine)
 
 
 @dataclass(frozen=True)
@@ -302,9 +354,12 @@ def provision(ctx: Ctx) -> None:
     for m in needing:
         needing[m] -= set(left)
     # Except an app's volume key that has never existed: a new app's, whose volume nothing
-    # has formatted yet. One that git has ever held is lost, not new, and stays held.
-    fresh = {g for names in needing.values() for g in names if g.endswith(APP_VOLUME_KEY) and never_stored(ctx, g)}
-    held = {m: sorted(g for g in needing[m] if not_on_installed(g) and g not in fresh) for m in statuses if m in ctx.installed}
+    # has formatted yet. And the initrd's post-quantum host key that has never existed: the
+    # library gained it after these nodes were installed, so no node holds one yet. One that
+    # git has ever held is lost, not new, and stays held.
+    fresh_on = {m: {g for g in needing[m] if _fresh(ctx, g, m)} for m in needing}
+    fresh = {g for names in fresh_on.values() for g in names}
+    held = {m: sorted(g for g in needing[m] if not_on_installed(g) and g not in fresh_on[m]) for m in statuses if m in ctx.installed}
     held = {m: g for m, g in held.items() if g}
     # A shared one is every node's: an installed node holding it keeps the others from
     # making a new one for the fleet.
@@ -322,7 +377,10 @@ def provision(ctx: Ctx) -> None:
     if left:
         ui.info(later)
     for g in sorted(fresh):
-        ui.info(f"{g}: a new app's volume key (never in git, so no volume has it yet): made like any other")
+        if g in FIRST_MADE_ON_INSTALLED:
+            ui.info(f"{g}: never in git, so no node holds one yet: made like any other. {FIRST_MADE_ON_INSTALLED[g]}")
+        else:
+            ui.info(f"{g}: a new app's volume key (never in git, so no volume has it yet): made like any other")
     for m, st in statuses.items():
         for v in st.missing:
             if v.split("/")[0] in left:
@@ -349,7 +407,17 @@ def provision(ctx: Ctx) -> None:
         _stored(ctx)
         names = sorted({g for _, g in targets})
         _say_restarts(ctx, names)
-        ship.ship(ctx, f"feat(secrets): provision {', '.join(names)}", paths=["secrets/"])
+        # A key the library gained after a node was installed has to be on that node before
+        # the change that names it merges: merged first, every node refuses each closure
+        # until it is placed (lib/cluster-upgrade.nix). So that pull request is left off
+        # auto-merge, and avc says what to place where.
+        to_place = sorted((m, g) for m, g in targets if g in FIRST_MADE_ON_INSTALLED and m in ctx.installed and g in fresh_on[m])
+        hold = None
+        if to_place:
+            for m, g in to_place:
+                ui.say(f"{m}: {place_command(g, m)}")
+            hold = f"first put {', '.join(sorted({g for _, g in to_place}))} on {', '.join(sorted({m for m, _ in to_place}))}, as printed above"
+        ship.ship(ctx, f"feat(secrets): provision {', '.join(names)}", paths=["secrets/"], hold=hold)
     if held:
         raise AvcError(f"not provisioned on {', '.join(held)}: see above")
 

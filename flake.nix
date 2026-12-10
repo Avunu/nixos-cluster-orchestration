@@ -2524,6 +2524,38 @@
                   };
               }
             );
+            # Only that the initrd's hybrid host key exists is checked, not that it is the
+            # repository's: a rotated key that never reached the node deploys.
+            deploy-safety-host-key-unmatched = detach (
+              _:
+              import ./tests/deploy-safety.nix {
+                inherit pkgs;
+                lib = nixpkgs.lib;
+                mutant = "contract-host-key-not-its-pair";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    cluster.deploy.package = lib.mkForce (
+                      import ./lib/cluster-upgrade.nix {
+                        inherit lib pkgs;
+                        inherit (config.cluster.deploy) targetCommand;
+                        edit =
+                          text:
+                          let
+                            check = ''if [ -z "$on_node" ] || [ "$on_node_sha" != "$hybrid_sha" ]; then'';
+                            edited =
+                              builtins.replaceStrings
+                                [ check ]
+                                [ ''if false && { [ -z "$on_node" ] || [ "$on_node_sha" != "$hybrid_sha" ]; }; then'' ]
+                                text;
+                          in
+                          assert edited != text;
+                          edited;
+                      }
+                    );
+                  };
+              }
+            );
           };
 
           # Every check and mutant above is detached, so `nix flake check` holds one at a time,

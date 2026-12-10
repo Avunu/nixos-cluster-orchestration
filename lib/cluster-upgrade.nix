@@ -22,6 +22,7 @@ pkgs.writeShellApplication {
     git
     gnugrep
     jq
+    openssh
     systemd
     util-linux
   ];
@@ -110,6 +111,38 @@ pkgs.writeShellApplication {
     # exits 0: a metric raises this, not UnitFailed as well.
     want=$(cat "$new/boot-contract" 2>/dev/null || echo MISSING)
     have=$(cat "$cur/boot-contract" 2>/dev/null || echo MISSING)
+    # A new contract whose initrd is built with a host key this node does not hold: the
+    # bootloader install would fail on it at every attempt, approved or not. The initrd's
+    # hybrid host key is the case (modules/pull-deploy.nix): placed at install on a new
+    # node, and by hand on one installed before the library had it.
+    if [ "$want" != "$have" ]; then
+      while IFS= read -r key; do
+        [ -n "$key" ] || continue
+        if [ ! -s "$key" ]; then
+          echo "cluster-upgrade: REFUSING $new: its initrd is built with the SSH host key $key, which is not on this node." \
+            "Place it first (README, Post-quantum SSH); nothing was activated"
+          metric "cluster_deploy_contract_blocked 1" "cluster_deploy_activation_failed 0"
+          exit 0
+        fi
+      done < <(jq -r '.hostKeyPath // empty, .hybridHostKeyPath // empty' <<<"$want" 2>/dev/null || true)
+      # And the hybrid key on the root has to be the one the repository holds: a new pair
+      # that never reached the node (a rotation, or `avc secrets provision` run again after
+      # its first pull request was dropped) would deploy, the initrd keep the old key, and
+      # `avc boot unlock` pin the new one. The contract names a hash of the public half
+      # (modules/pull-deploy.nix), so a new key is a new contract and is checked here.
+      hybrid_key=$(jq -r '.hybridHostKeyPath // empty' <<<"$want" 2>/dev/null || true)
+      hybrid_sha=$(jq -r '.hybridHostKeySha256 // empty' <<<"$want" 2>/dev/null || true)
+      if [ -n "$hybrid_key" ] && [ -n "$hybrid_sha" ]; then
+        on_node=$(ssh-keygen -y -f "$hybrid_key" 2>/dev/null | cut -d' ' -f1,2 || true)
+        on_node_sha=$(printf '%s' "$on_node" | sha256sum | cut -d' ' -f1)
+        if [ -z "$on_node" ] || [ "$on_node_sha" != "$hybrid_sha" ]; then
+          echo "cluster-upgrade: REFUSING $new: the SSH host key $hybrid_key on this node is not the one its initrd is to present (the repository's initrd-ssh-pq)." \
+            "Place the repository's key first (README, Post-quantum SSH); nothing was activated"
+          metric "cluster_deploy_contract_blocked 1" "cluster_deploy_activation_failed 0"
+          exit 0
+        fi
+      fi
+    fi
     if [ "$want" != "$have" ] && ! grep -qxF "$(basename "$new")" /run/cluster-upgrade.approve 2>/dev/null; then
       echo "cluster-upgrade: REFUSING $new: boot contract differs from the running system"
       diff <(echo "$have") <(echo "$want") || true
