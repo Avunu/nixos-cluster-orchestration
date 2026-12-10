@@ -706,6 +706,18 @@ class Store:
         f = self.root / SECRETS / "recipients" / f"{machine}.pub"
         return f.read_text().removesuffix("\n") if f.exists() else None
 
+    def recipient_at_head(self, machine: str) -> str | None:
+        """The recipient as git's HEAD has it, or None (no such file there, or no repository)."""
+        if not (self.root / ".git").exists():
+            return None
+        p = proc.run(["git", "show", f"HEAD:{SECRETS}/recipients/{machine}.pub"], cwd=self.root, check=False)
+        return p.stdout.removesuffix("\n") if p.returncode == 0 else None
+
+    def recipient_committed(self, machine: str) -> bool:
+        """Whether the recipient in the working tree is the one git's HEAD has: True outside a
+        git repository, where there is nothing to compare it with."""
+        return not (self.root / ".git").exists() or self.recipient_at_head(machine) == self.recipient(machine)
+
     def _stored_as(self, machine: str, key: str, default: str) -> Path:
         if machine not in self.export:
             raise AvcError(f"unknown machine {machine!r} (known: {', '.join(self.machines())})")

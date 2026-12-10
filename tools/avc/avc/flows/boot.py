@@ -589,7 +589,7 @@ def node_identity(installer: Installer, store: secretstore.Store, node: str, pq:
         there = r.stdout.strip()
         if r.returncode == 0 and post_quantum(there) and identity_works(installer, store, tools, there, cred=sealed_at):
             if there == committed:
-                ui.ok(f"{node}'s sealed identity at {sealed_at} opens on its TPM and is the repository's: nothing changes")
+                ui.ok(f"{node}'s sealed identity at {sealed_at} opens on its TPM and is the repository's: it is kept, not replaced")
                 return NodeIdentity(there, False)
             ui.warn(f"{node} already has a sealed identity at {sealed_at}, opened by its TPM, that the repository does not name: it is used")
             return NodeIdentity(there, True)
@@ -602,6 +602,18 @@ def node_identity(installer: Installer, store: secretstore.Store, node: str, pq:
         ui.warn(f"{node}'s identity in the repository does not work on this TPM (cleared, or another machine): a new one is made")
     recipient, sealed = make_sealed(installer, store, tools)
     return NodeIdentity(recipient, True, sealed=sealed)
+
+
+def unfinished(store: secretstore.Store, node: str) -> str | None:
+    """What an earlier `avc boot identity` that wrote the node's recipient to the working
+    tree did not get to, or None: the rekey (a rekeyed file the recipient names is missing,
+    or an old one is left), or the commit (the recipient is not the one git's HEAD has)."""
+    r = store.readiness(node)
+    if r.unrekeyed or r.orphaned:
+        return "rekeying what it reads to its recipient"
+    if not store.recipient_committed(node):
+        return "committing its recipient and opening the pull request"
+    return None
 
 
 def confirm_recipient(node: str, recipient: str, where: str) -> None:
@@ -756,8 +768,17 @@ def identity(ctx: Ctx, node: str, pq: bool = False) -> None:
     if not ident.new:
         if ident.handle is not None:
             ui.ok(f"{node}'s identity file is back at {path}: its secrets decrypt at the next activation (a deploy, or a reboot)")
-        return
-    store.set_node_identity(node, ident.handle, ident.recipient)
+            return
+        stopped = unfinished(store, node)
+        if stopped is None:
+            return
+        # The sealed identity is the working tree's, and an earlier run stopped after writing
+        # it there: finish what it left, rather than call it done.
+        ui.warn(f"an earlier `avc boot identity {node}` stopped before {stopped}: this run finishes it")
+        head = store.recipient_at_head(node)
+        converting = head is not None and not post_quantum(head)
+    else:
+        store.set_node_identity(node, ident.handle, ident.recipient)
     store.rekey()
     ui.ok(f"{node} has a new post-quantum identity ({ident.recipient}) at {sealed_at}, and what it reads is rekeyed to it")
     if converting:

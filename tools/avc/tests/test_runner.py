@@ -1172,6 +1172,77 @@ def test_identity_pq_moves_a_node_off_its_age_plugin_tpm_key(running, site, tmp_
     assert node.generated == 1 and site.snapshot() == before and len(node.written) == 1
 
 
+def committed(root: Path):
+    """`root` made a git repository, everything in it committed; returns a `git` to run there."""
+
+    def git(*a: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], cwd=root, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "before")
+    return git
+
+
+def test_identity_pq_finishes_a_conversion_whose_rekey_stopped(running, site, tmp_path, monkeypatch):
+    # The first run sealed the identity and wrote its recipient, then the rekey stopped (a
+    # YubiKey touch timed out). The next run keeps the identity, and rekeys and ships.
+    ctx, store, calls, node = running
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node1", handle, old)
+    store.fill_rekeyed()
+    node.hold(handle)
+    committed(site.root)
+    real = Store.rekey
+
+    def touch_timed_out(self):
+        raise AvcError("age-plugin-yubikey: timed out waiting for a touch")
+
+    monkeypatch.setattr(Store, "rekey", touch_timed_out)
+    with ui.scripted([True]), pytest.raises(AvcError, match="touch"):
+        actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    new = store.recipient("node1")
+    assert new.startswith("age1pq1") and not store.readiness("node1").ok and calls["shipped"] == []
+
+    monkeypatch.setattr(Store, "rekey", real)
+    actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert node.generated == 1 and len(node.written) == 1 and store.recipient("node1") == new
+    assert calls["agenix"] == 1 and store.readiness("node1").ok
+    conversion = "feat(secrets): node1's post-quantum age identity, sealed by its TPM, and what it reads rekeyed to it"
+    assert calls["shipped"] == [(conversion, ["secrets/"])]
+
+
+def test_identity_pq_ships_a_conversion_whose_commit_never_happened(running, site, tmp_path, monkeypatch):
+    # Rekeyed, and then the ship stopped before its commit: the recipient in the working tree
+    # is not HEAD's. The next run ships it, as the conversion it is; once committed, nothing.
+    ctx, store, calls, node = running
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node1", handle, old)
+    store.fill_rekeyed()
+    node.hold(handle)
+    git = committed(site.root)
+    shipped = []
+
+    def ship_stops(ctx, message, **k):
+        shipped.append(message)
+        if len(shipped) == 1:
+            raise AvcError("main is 1 commit(s) behind origin/main")
+        return True
+
+    monkeypatch.setattr(boot_flow.ship, "ship", ship_stops)
+    with ui.scripted([True]), pytest.raises(AvcError, match="behind"):
+        actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert store.readiness("node1").ok and not store.recipient_committed("node1")
+    conversion = "feat(secrets): node1's post-quantum age identity, sealed by its TPM, and what it reads rekeyed to it"
+    actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert shipped == [conversion, conversion] and node.generated == 1 and len(node.written) == 1
+
+    git("add", "-A")
+    git("commit", "-qm", "after")
+    actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert len(shipped) == 2
+
+
 def test_identity_pq_uses_a_sealed_identity_an_unfinished_conversion_left(running, site, tmp_path):
     # A conversion whose change was never merged left a sealed identity on the node. The
     # next one uses it rather than sealing another over it.
