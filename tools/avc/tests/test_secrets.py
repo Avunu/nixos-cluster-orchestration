@@ -130,9 +130,11 @@ def test_a_pairs_shared_generator_goes_through_a_node_of_the_pair(paired, genera
     assert secrets.parse_var(paired, f"{PAIR.name}/psk") == ("node2", f"{PAIR.name}/psk")
     assert secrets.parse_var(paired, "nomad-ca/ca.crt") == ("node1", "nomad-ca/ca.crt")
     assert f"{PAIR.name}/psk" in secrets._var_ids(paired)
-    with ui.scripted([True]):
+    # Manual even with no rule in the site's policy (avc/core/policy.py BUILTIN): by hand,
+    # `avc secrets set wg-ctrl-psk-<a>-<b>/psk`, which goes through node2 as above.
+    with ui.scripted([]), pytest.raises(AvcError, match="refusing to regenerate"):
         actions.find("secrets", "rotate").run(paired, {"generator": PAIR.name})
-    assert generated == [([("node2", PAIR.name)], True)]
+    assert generated == []
 
 
 def test_provision_generates_on_each_machine_that_needs_it(fleet, generated, monkeypatch):
