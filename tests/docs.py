@@ -222,7 +222,9 @@ in_table = {re.split(r"[/ ]", s)[0] for r in secret_rows for s in SPAN.findall(r
 check(
     "every generator the modules declare has a row in the README's secrets table",
     [f"no row for generator {g}" for g in sorted(gens - in_table)]
-    + [f"row `{g}` names no generator" for g in sorted(in_table - gens) if not g.startswith("<")]
+    # A row with a placeholder names a family the modules declare per app or per pair
+    # (`<app>-jfs`, `wg-ctrl-psk-<a>-<b>`), which no literal here can name.
+    + [f"row `{g}` names no generator" for g in sorted(in_table - gens) if "<" not in g]
     + ([] if len(gens) > 15 else [f"only {len(gens)} generators parsed: this test proves nothing"]),
 )
 

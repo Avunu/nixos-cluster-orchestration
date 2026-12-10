@@ -112,6 +112,31 @@ def test_per_machine_vars_are_named_by_machine(fleet):
         secrets.parse_var(fleet, "luks/passphrase")
 
 
+# A mesh link's preshared key: shared, and declared by the pair's two nodes alone.
+PAIR = GeneratorInfo("wg-ctrl-psk-node2-node3", True, (SecretFile("psk", True, True),), (), ())
+
+
+@pytest.fixture
+def paired(fleet, monkeypatch):
+    gens = {"node1": [SHARED, PER_MACHINE], "node2": [SHARED, PER_MACHINE, PAIR], "node3": [SHARED, PAIR]}
+    monkeypatch.setattr(secretstore, "generators", lambda root, machine: gens[machine])
+    return fleet
+
+
+def test_a_pairs_shared_generator_goes_through_a_node_of_the_pair(paired, generated):
+    # node1, the reference, does not declare it: through it, the runner would find no
+    # such generator.
+    assert secrets.rotation_targets(paired, PAIR.name) == ("node2",)
+    assert secrets.parse_var(paired, f"{PAIR.name}/psk") == ("node2", f"{PAIR.name}/psk")
+    assert secrets.parse_var(paired, "nomad-ca/ca.crt") == ("node1", "nomad-ca/ca.crt")
+    assert f"{PAIR.name}/psk" in secrets._var_ids(paired)
+    # Manual even with no rule in the site's policy (avc/core/policy.py BUILTIN): by hand,
+    # `avc secrets set wg-ctrl-psk-<a>-<b>/psk`, which goes through node2 as above.
+    with ui.scripted([]), pytest.raises(AvcError, match="refusing to regenerate"):
+        actions.find("secrets", "rotate").run(paired, {"generator": PAIR.name})
+    assert generated == []
+
+
 def test_provision_generates_on_each_machine_that_needs_it(fleet, generated, monkeypatch):
     statuses = {
         "node1": Summary([], [], []),

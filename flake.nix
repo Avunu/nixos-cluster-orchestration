@@ -1642,6 +1642,49 @@
                   };
               }
             );
+            # node1's links without their preshared keys, as before they had any: its peers
+            # as the module renders them, less PresharedKeyFile. Literally, because the
+            # core refuses a listed peer without one. node2's private key alone, stolen,
+            # then makes a handshake.
+            mesh-no-psk = detach (
+              _:
+              controlPlaneAttack {
+                mutant = "stolen-wg-key-without-psk-refused";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    systemd.network.netdevs."30-${clusterLib.net.meshIf}".wireguardPeers = lib.mkForce (
+                      lib.mapAttrsToList (n: pub: {
+                        PublicKey = lib.removeSuffix "\n" pub;
+                        AllowedIPs = [ "${clusterLib.net.meshIp fixtureTopology fixtureTopology.nodes.${n}}/32" ];
+                        Endpoint = "${
+                          fixtureTopology.nodes.${n}.controlIp
+                        }:${toString (clusterLib.net.meshPort fixtureTopology)}";
+                        PersistentKeepalive = 25;
+                      }) (lib.filterAttrs (n: pub: n != "node1" && pub != null) config.cluster.mesh.publicKeys)
+                    );
+                  };
+              }
+            );
+            # node1 holds a key for its link to node2 that node2 does not: a wrong preshared
+            # key at one end, and the stolen private key with the pair's real one gets no
+            # handshake.
+            mesh-psk-mismatch = detach (
+              _:
+              controlPlaneAttack {
+                mutant = "rogue-wg-key-gets-nothing-stolen-key-and-psk-work";
+                extraModule =
+                  { lib, ... }:
+                  {
+                    cluster.mesh.presharedKeyFiles.node2 = lib.mkForce "/etc/ci-wrong-psk";
+                    environment.etc."ci-wrong-psk" = {
+                      text = "ohqwXv1NI6Znd1aALuUvdaTo9JwSZkv3N2L7t1V35Yg=";
+                      mode = "0400";
+                      user = "systemd-network";
+                    };
+                  };
+              }
+            );
             # The trunk at 1500. The design's mutant only left the trunk's MTU unset, and
             # that changes nothing [RAN]: networkd raises a parent to fit a VLAN asking for
             # more. So the trunk is pinned at 1500, which a VLAN can't exceed.
@@ -2002,7 +2045,7 @@
               voterGrowth {
                 mutant = "mesh-peers-applied";
                 firstVoterModule =
-                  { lib, ... }:
+                  { config, lib, ... }:
                   {
                     systemd.network.netdevs."30-${clusterLib.net.meshIf}".wireguardPeers = lib.mkForce (
                       let
@@ -2014,6 +2057,7 @@
                           AllowedIPs = [ "${clusterLib.net.meshIp fixtureTopology n3}/32" ];
                           Endpoint = "${n3.controlIp}:${toString (clusterLib.net.meshPort fixtureTopology)}";
                           PersistentKeepalive = 25;
+                          PresharedKeyFile = config.cluster.mesh.presharedKeyFiles.node3;
                         }
                       ]
                     );

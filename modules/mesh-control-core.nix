@@ -11,6 +11,17 @@
 # tests that need none (checks.jumbo-mtu) supply literals. Peers are every other
 # node in the topology. Its own address is <mesh.subnet base>.<index>.
 #
+# Every link also has a preshared key, one per pair of nodes, mixed into WireGuard's
+# handshake. Without one the mesh's secrecy rests on X25519 alone, with every public
+# key in the repository, so a recording of the control VLAN (app state's ZFS streams,
+# the JuiceFS metadata database, etcd, the logs) is readable by whoever can one day
+# break X25519. With one, the recording alone is not enough (post-quantum plan, 3.5).
+# A peer without a preshared key is refused at evaluation, and a node that has one
+# refuses a peer that comes without it [checks.control-plane-attack,
+# `stolen-wg-key-without-psk-refused`]. A key file networkd cannot read makes it leave
+# that peer out, so the link is down rather than up without one (systemd's
+# netdev/wireguard.c; no test here removes the file).
+#
 # The ruleset (modules/overlay-network.nix) is the other half: the kernel answers
 # for a mesh address on any interface, so an attacker on the VLAN with a route to it
 # read every exporter while the firewall accepted mesh ports without naming the
@@ -62,6 +73,9 @@ let
   missingProvisioned = lib.attrNames (
     lib.filterAttrs (n: nd: (nd.provisioned or true) && !(known ? ${n})) others
   );
+  # Every peer that is listed has a preshared key: a link without one is the classical
+  # handshake alone, and nothing on the wire says so.
+  missingPsk = lib.attrNames (lib.filterAttrs (n: _: !(cfg.presharedKeyFiles ? ${n})) known);
   badIndex = lib.attrNames (
     lib.filterAttrs (
       _: nd: !(builtins.isInt (nd.index or null) && nd.index >= 1 && nd.index <= 254)
@@ -164,6 +178,25 @@ in
         at evaluation if it is not.
       '';
     };
+    presharedKeyFiles = mkOption {
+      type = types.attrsOf types.str;
+      default = { };
+      description = ''
+        The preshared key of this node's link to each peer, by the peer's name: a file
+        readable by systemd-network holding a `wg genpsk` key, the same one on both
+        ends. Every peer that is listed must have one (an assertion). A file networkd
+        cannot read makes it leave that peer out, so the link is down rather than up
+        without it.
+      '';
+    };
+    presharedKeyCiphertexts = mkOption {
+      type = types.listOf types.path;
+      default = [ ];
+      description = ''
+        The encrypted preshared keys in the repository. Their hashes restart
+        systemd-networkd when one changes, as `keyCiphertext` does for the private key.
+      '';
+    };
     keyCiphertext = mkOption {
       type = types.nullOr types.path;
       default = null;
@@ -209,6 +242,10 @@ in
           assertion = missingProvisioned == [ ];
           message = "mesh: no ${ifName} public key for ${lib.concatStringsSep ", " missingProvisioned}. Generate their secrets (the `wg-ctrl` generator) and commit them.";
         }
+        {
+          assertion = missingPsk == [ ];
+          message = "mesh: no preshared key for the ${ifName} link to ${lib.concatStringsSep ", " missingPsk} (cluster.mesh.presharedKeyFiles). Every link has one: without it the mesh's secrecy is X25519's alone.";
+        }
       ];
     }
 
@@ -225,12 +262,19 @@ in
           PrivateKeyFile = cfg.privateKeyFile;
           ListenPort = port;
         };
-        wireguardPeers = lib.mapAttrsToList (n: nd: {
-          PublicKey = lib.removeSuffix "\n" cfg.publicKeys.${n};
-          AllowedIPs = [ "${net.meshIp topology nd}/32" ];
-          Endpoint = "${nd.controlIp}:${toString port}";
-          PersistentKeepalive = 25;
-        }) (lib.getAttrs (lib.attrNames known) others);
+        wireguardPeers = lib.mapAttrsToList (
+          n: nd:
+          {
+            PublicKey = lib.removeSuffix "\n" cfg.publicKeys.${n};
+            AllowedIPs = [ "${net.meshIp topology nd}/32" ];
+            Endpoint = "${nd.controlIp}:${toString port}";
+            PersistentKeepalive = 25;
+          }
+          # Absent only where the assertion above refuses the system anyway.
+          // lib.optionalAttrs (cfg.presharedKeyFiles ? ${n}) {
+            PresharedKeyFile = cfg.presharedKeyFiles.${n};
+          }
+        ) (lib.getAttrs (lib.attrNames known) others);
       };
       systemd.network.networks."30-${ifName}" = {
         matchConfig.Name = ifName;
@@ -238,9 +282,12 @@ in
         linkConfig.RequiredForOnline = "no";
       };
 
-      systemd.services.systemd-networkd.restartTriggers = lib.optional (cfg.keyCiphertext != null) (
-        builtins.hashFile "sha256" cfg.keyCiphertext
-      );
+      # A preshared key is read with the netdev too, and a new one is likewise applied
+      # by a restart and not by a reload [checks.control-plane-failure,
+      # `wg-psk-change-one-sided-recovers`].
+      systemd.services.systemd-networkd.restartTriggers =
+        lib.optional (cfg.keyCiphertext != null) (builtins.hashFile "sha256" cfg.keyCiphertext)
+        ++ map (builtins.hashFile "sha256") cfg.presharedKeyCiphertexts;
 
       # Ordered before every mesh-bound service (lib/net.nix meshBoundUnit). Never fails:
       # a missing key leaves the interface absent and the node up [RAN], and those

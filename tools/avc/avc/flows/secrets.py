@@ -132,7 +132,9 @@ class Scoped:
 
 def _machine(ctx: Ctx) -> str:
     # Shared generators have one value for every node, so any machine that declares
-    # them reads and writes them; the index names a Nomad server, which declares all.
+    # them reads and writes them; the index names a Nomad server, which declares all
+    # but the mesh links' preshared keys, each declared by its pair's two nodes alone
+    # (`_scoped` then picks one of those).
     return ctx.index.reference
 
 
@@ -190,7 +192,9 @@ def parse_var(ctx: Ctx, var: str) -> tuple[str, str]:
     scoped = _scoped(ctx).get(var.partition("/")[0])
     if scoped is not None and not scoped.gen.share:
         raise AvcError(f"{var} is per machine: name it as <machine>:{var}")
-    return _machine(ctx), var
+    # Through the machine that holds it: a shared generator only some nodes declare (a
+    # mesh link's preshared key, `wg-ctrl-psk-<a>-<b>`) is not the reference node's.
+    return (scoped.machines[0] if scoped is not None else _machine(ctx)), var
 
 
 def _age_days(root: Path, s: Scoped) -> int | None:
