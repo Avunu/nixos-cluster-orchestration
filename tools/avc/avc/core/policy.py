@@ -49,6 +49,20 @@ class Verdict:
         return "[green]safe[/]"
 
 
+# Manual whatever a site's secrets/policy.toml says, so that a policy copied from the
+# template before these existed does not call them safe. A mesh link's preshared key
+# (modules/mesh-control.nix): the pair is down from the switch of the first of its two
+# nodes until the other has switched too.
+BUILTIN = (
+    Rule(
+        match="wg-ctrl-psk-*",
+        manual=True,
+        reason="The preshared key of the mesh link between two nodes: the pair is down from the first of them "
+        "to switch until the other has switched too. Rotate one pair at a time, then `avc deploy now`.",
+    ),
+)
+
+
 @dataclass(frozen=True)
 class Policy:
     rules: tuple[Rule, ...]
@@ -56,6 +70,9 @@ class Policy:
 
     def verdict(self, generator: str, index: Index) -> Verdict:
         hits = [r for r in self.rules if r.applies(generator, index)]
+        if not any(r.manual for r in hits):
+            # The site's own rule, if it marks it manual, speaks for itself.
+            hits += [r for r in BUILTIN if r.applies(generator, index)]
         never = tuple(sorted({f for r in hits for f in r.never}))
         manual = any(r.manual for r in hits)
         via = next((r.via for r in hits if r.via), None)

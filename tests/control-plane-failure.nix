@@ -155,13 +155,29 @@ let
   };
 
   # The pair's preshared key: where each end reads it, and its ciphertext's hash in the
-  # networkd unit's triggers, as the private key's is.
+  # networkd unit's triggers, as the private key's is. Every fixture placeholder has the
+  # same content, so the key's hash is also the private key's, and "the hash is in the
+  # list" would hold without it. So: node2's module hands the core this ciphertext, and
+  # another ciphertext in its place (a rotation) changes the list.
   pskGen = cfg2.cluster.secrets.generators.${net.meshPskGenerator "node1" "node2"}.files.psk;
+  pskTriggersWith =
+    cipher:
+    (machines.node2.extendModules {
+      modules = [
+        {
+          cluster.mesh.presharedKeyCiphertexts = lib.mkForce (
+            map (c: if c == pskGen.source then cipher else c) cfg2.cluster.mesh.presharedKeyCiphertexts
+          );
+        }
+      ];
+    }).config.systemd.services.systemd-networkd.restartTriggers;
   pskTrigger =
     assert pskGen.exists;
     {
-      hash = builtins.hashFile "sha256" pskGen.source;
+      handed = lib.elem pskGen.source cfg2.cluster.mesh.presharedKeyCiphertexts;
       ours = cfg2.systemd.services.systemd-networkd.restartTriggers;
+      # As for the private key: any other source file stands in for the new ciphertext.
+      rotated = pskTriggersWith ./lib/fixture-wg.nix;
     };
 
   # Every node's agent certificate, expired: issued by the fixture CA 2000 days in the
@@ -786,7 +802,7 @@ pkgs.testers.runNixOSTest {
             old = node1.succeed(f"cat {PSK_PATH['node1']}").strip()
             same_both_ends = old == node2.succeed(f"cat {PSK_PATH['node2']}").strip()
             shown_before = (psk_of(node1, "node2"), psk_of(node2, "node1"))
-            in_unit = PSK_TRIGGER["hash"] in PSK_TRIGGER["ours"]
+            in_unit = PSK_TRIGGER["handed"] and PSK_TRIGGER["ours"] != PSK_TRIGGER["rotated"]
             new = node2.succeed(f"{WG} genpsk").strip()
             set_psk(node2, new)
             node2.succeed("networkctl reload")

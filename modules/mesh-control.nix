@@ -10,7 +10,11 @@
 # peer whose file is missing is a peer whose secrets were never generated: skipped if
 # it is a placeholder, refused if it is installed (the core's assertion). Generating a
 # placeholder's secrets before it is installed lists it on every node from the start,
-# so its arrival changes nothing; if it was skipped, the next switch adds it.
+# so its arrival changes nothing. Skipping that is no longer possible: every node
+# declares the preshared key of its link to every node in the topology, placeholders
+# included, and a key not in the repository fails the build (cluster.secrets
+# requireProvisioned). So a node added to topology.nix needs `avc secrets provision`
+# in the same change, or no node builds.
 #
 # ── preshared keys ──────────────────────────────────────────────────────────
 # One `wg genpsk` key per pair of nodes, `wg-ctrl-psk-<a>-<b>` (the two names sorted,
