@@ -9,7 +9,8 @@
 # has a recipient, so nothing is rekeyed either. The VM tests replace the activation
 # step and write fixture values to the same paths (tests/lib/cluster-harness.nix).
 #
-# The public files beside them (wg-ctrl/public) are real values, and are kept.
+# The public files beside them (wg-ctrl/public, wordpress-dev-restore-key/recipient)
+# are real values, and are kept.
 #
 # Run it from the repository root after adding a secret to a fixture app:
 #   tests/fixtures/update-secrets.sh && git add tests/fixtures/secrets

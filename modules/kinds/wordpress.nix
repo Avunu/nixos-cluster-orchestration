@@ -166,9 +166,25 @@ let
         type = types.bool;
         default = true;
         description = ''
-          Upload each night's database dump, gzipped, to the cluster's dev-restore
-          bucket (lib/wordpress.nix), from the host that backs the site up: what a
-          developer's `wp restore` fetches. Kept 30 days.
+          Upload each night's database dump, gzipped and encrypted with age to the
+          fleet's post-quantum dev-restore recipient (`wordpress-dev-restore-key`), to
+          the cluster's dev-restore bucket (lib/wordpress.nix), from the host that
+          backs the site up: what a developer's `wp restore` fetches and decrypts with
+          the matching identity. Kept 30 days.
+        '';
+      };
+      devRestoreRecipients = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "age1pq1..." ];
+        description = ''
+          The developers who restore this site: each one's own post-quantum age
+          recipient (`age1pq1...`, the public half of their `age-keygen -pq`), which
+          each night's dump is encrypted to as well as to the fleet's
+          `wordpress-dev-restore-key`. A developer keeps their identity; taking one
+          off the list stops the next night's dump from being readable to them (the
+          ones already uploaded stay so until they age out, in 30 days), with no
+          rotation of the fleet's key. A classical `age1...` recipient is refused.
         '';
       };
     };
@@ -179,6 +195,30 @@ let
   mirrored = wp.mirroredApps apps;
 
   secretPath = g: f: config.cluster.secrets.generators.${g}.files.${f}.path;
+
+  # The site's own database, by name: the backup dumps every database in the container,
+  # and `show databases` lists them sorted, so the first is not the site's where there
+  # is another (MariaDB's `test`, which sorts before `wordpress`).
+  siteDbName = name: config.containers.${name}.config.services.wordpress-nix.database.name;
+
+  # The dev-restore dumps' recipient: the public half of the fleet's `age-keygen -pq`
+  # identity, committed beside its master-encrypted secret half. null before
+  # `avc secrets provision` has made it; the node is then not built (the gate below),
+  # and the host step would refuse to upload.
+  devRestoreKey = config.cluster.secrets.generators.${wp.devRestoreKeyGenerator}.files.recipient;
+  devRestoreRecipient = if devRestoreKey.exists then lib.trim devRestoreKey.value else null;
+  # One post-quantum age recipient, alone: age refuses to mix post-quantum and classical
+  # recipients, and a classical one would put the dumps back under X25519 alone.
+  isPqRecipient = r: builtins.match "age1pq1[02-9ac-hj-np-z]+" r != null;
+  # Each site's: the fleet's recipient and its developers' own, one per line (`age -R`).
+  devRestoreRecipientsFile =
+    name: w:
+    pkgs.writeText "wordpress-dev-restore-recipients-${name}" (
+      lib.concatMapStrings (r: "${r}\n") ([ devRestoreRecipient ] ++ w.devRestoreRecipients)
+    );
+  devRestoreUnprovisioned =
+    "${devRestoreKey.storedAs} is not in the repository (${wp.devRestoreKeyGenerator}/recipient, "
+    + "what each WordPress dev-restore dump is encrypted to): `avc secrets provision`";
 
   # An S3 key pair issued by the provider: prompted, on every node, in no container.
   s3Prompts = what: {
@@ -275,15 +315,34 @@ in
                 mirror:${lib.escapeShellArg "${wp.mediaMirrorBucket os}/${name}"}
               echo "$APP: media copied to the mirror"
             ''
-            + lib.optionalString (!isPreview && w.devRestore) ''
-              ${s3Remote "DEVRESTORE" "Other" os.endpoint os.region wp.devRestoreGenerator}
-              dest=devrestore:${lib.escapeShellArg "${wp.devRestoreBucket os}/wordpress/${name}"}
-              db=$(head -n 1 "$BACKUP_STAGING/databases")
-              ${pkgs.gzip}/bin/gzip -c "$BACKUP_STAGING/$db.sql" \
-                | ${rclone} rcat "$dest/$(date -u +%Y%m%dT%H%M%SZ).sql.gz"
-              ${rclone} delete --min-age 30d "$dest"
-              echo "$APP: dump uploaded for dev restores"
-            '';
+            # The dump is encrypted on the way out, in the pipe: no plaintext copy is
+            # written, and the bucket holds only age files to an `age1pq1` recipient
+            # (ML-KEM-768 + X25519), which neither the provider nor whoever holds the
+            # bucket's key alone can read, now or later. Named <YYYYMMDD-HHMMSS>.sql.gz.age
+            # (UTC), the dev-restore layout's stamp. `delete --min-age 30d` takes every
+            # object, so the plaintext .sql.gz of before is gone after 30 days as well.
+            + lib.optionalString (!isPreview && w.devRestore) (
+              if devRestoreRecipient == null then
+                ''
+                  echo ${lib.escapeShellArg "$APP: not uploading the dump: ${devRestoreUnprovisioned}"} >&2
+                  exit 1
+                ''
+              else
+                ''
+                  ${s3Remote "DEVRESTORE" "Other" os.endpoint os.region wp.devRestoreGenerator}
+                  dest=devrestore:${lib.escapeShellArg "${wp.devRestoreBucket os}/wordpress/${name}"}
+                  db=${lib.escapeShellArg (siteDbName name)}
+                  if ! grep -qxF "$db" "$BACKUP_STAGING/databases" || [ ! -s "$BACKUP_STAGING/$db.sql" ]; then
+                    echo "$APP: no dump of database $db in this backup; nothing uploaded" >&2
+                    exit 1
+                  fi
+                  ${pkgs.gzip}/bin/gzip -c "$BACKUP_STAGING/$db.sql" \
+                    | ${pkgs.age}/bin/age -R ${devRestoreRecipientsFile name w} \
+                    | ${rclone} rcat "$dest/$(date -u +%Y%m%d-%H%M%S).sql.gz.age"
+                  ${rclone} delete --min-age 30d "$dest"
+                  echo "$APP: dump uploaded for dev restores, encrypted"
+                ''
+            );
         in
         {
           options.wordpress = mkOption {
@@ -434,6 +493,17 @@ in
           );
           message = "clusterApps.${n}: wordpress.domain, extraDomains and stagingDomain name one hostname twice.";
         }) apps
+        # Only `age1pq1` recipients (isPqRecipient): the fleet's, and each developer's.
+        ++ lib.optional (wp.devRestoreApps apps != { } && devRestoreRecipient != null) {
+          assertion = isPqRecipient devRestoreRecipient;
+          message = "${devRestoreKey.storedAs} must be one post-quantum age recipient (age1pq1..., from `age-keygen -pq`): the WordPress dev-restore dumps are encrypted to it.";
+        }
+        ++ lib.mapAttrsToList (n: a: {
+          assertion = lib.all isPqRecipient a.wordpress.devRestoreRecipients;
+          message = "clusterApps.${n}: each of wordpress.devRestoreRecipients must be one post-quantum age recipient (age1pq1..., from `age-keygen -pq`), not ${
+            lib.concatStringsSep ", " (lib.filter (r: !isPqRecipient r) a.wordpress.devRestoreRecipients)
+          }: the site's dev-restore dumps are encrypted to them.";
+        }) (wp.devRestoreApps apps)
         # The fleet's buckets are <prefix>-<name>, and so is a JuiceFS volume's
         # (lib/juicefs.nix appBucket): a volume of that name would be the same bucket.
         ++ map (
@@ -458,6 +528,40 @@ in
       cluster.secrets.generators.wordpress-dev-restore = lib.mkIf (wp.devRestoreApps apps != { }) (
         s3Prompts "the WordPress dev-restore bucket (${wp.devRestoreBucket os})"
       );
+      # What the dumps in that bucket are encrypted to (lib/wordpress.nix), besides each
+      # site's devRestoreRecipients. The identity is on no node, and only an operator
+      # (a master identity) reads it:
+      #   avc -y secrets reveal wordpress-dev-restore-key/identity
+      # It is the fleet's way in to every dump; developers use their own identities.
+      # Rotating it leaves the dumps already uploaded to the old one, which then age out
+      # in 30 days.
+      cluster.secrets.generators.wordpress-dev-restore-key = lib.mkIf (wp.devRestoreApps apps != { }) {
+        share = true;
+        files.identity.deploy = false;
+        files.recipient.secret = false;
+        runtimeInputs = [ pkgs.age ];
+        script = ''
+          age-keygen -pq -o "$out/identity" 2>/dev/null
+          age-keygen -y "$out/identity" | tr -d '\n' > "$out/recipient"
+        '';
+      };
+      # Not built without the recipient, as a node is not without a secret it reads
+      # (modules/secrets.nix, requireProvisioned): a node whose dumps could not be
+      # encrypted would back the site up and upload nothing. A derivation, not an
+      # assertion, so the site still evaluates for `avc secrets provision`.
+      system.checks =
+        lib.mkIf
+          (
+            config.cluster.secrets.requireProvisioned
+            && wp.devRestoreApps apps != { }
+            && devRestoreRecipient == null
+          )
+          [
+            (pkgs.runCommand "wordpress-dev-restore-unprovisioned" { } ''
+              echo ${lib.escapeShellArg "wordpress: ${devRestoreUnprovisioned}"} >&2
+              exit 1
+            '')
+          ];
     }
   ];
 }
