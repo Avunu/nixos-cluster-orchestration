@@ -42,6 +42,46 @@ let
   slotWp = ec.containers.demo-site-pv1.config.services.wordpress-nix;
 
   post = app.backup.hostPostCommand;
+
+  # The dev-restore key's fail-closed paths. The fixture's keys (tests/lib), and node1
+  # with its site's directory swapped for one whose fleet recipient is missing, or
+  # classical (X25519 alone).
+  devKeys = import ./lib/fixture-dev-restore-key.nix;
+  classicalDir = ./lib/dev-restore-classical;
+  classicalRecipient = lib.trim (
+    builtins.readFile (classicalDir + "/secrets/shared/wordpress-dev-restore-key/recipient")
+  );
+  withDirectory =
+    dir:
+    (nodeSystem.extendModules {
+      modules = [ { cluster.secrets.directory = lib.mkForce dir; } ];
+    }).config;
+  unprovisioned = withDirectory (
+    builtins.path {
+      name = "fixture-without-dev-restore-recipient";
+      path = c.cluster.secrets.directory;
+      filter = p: _: !lib.hasSuffix "/wordpress-dev-restore-key/recipient" p;
+    }
+  );
+  devRestoreGate = lib.filter (
+    d: d.name == "wordpress-dev-restore-unprovisioned"
+  ) unprovisioned.system.checks;
+  devRestoreGateFailure = pkgs.testers.testBuildFailure (lib.head devRestoreGate);
+  unprovisionedPost = unprovisioned.clusterApps.demo-site.backup.hostPostCommand;
+  # The kind's own refusals, found by their words: the rest of a node pointed at a
+  # directory with nothing else in it is not evaluated.
+  pqRefusals =
+    cfg:
+    map (a: a.message) (
+      lib.filter (a: !a.assertion && lib.hasInfix "post-quantum age recipient" a.message) cfg.assertions
+    );
+  withDevRecipients =
+    rs:
+    (nodeSystem.extendModules {
+      modules = [ { clusterApps.demo-site.wordpress.devRestoreRecipients = rs; } ];
+    }).config;
+  withDeveloper = withDevRecipients [ devKeys.developer.recipient ];
+  developerPost = withDeveloper.clusterApps.demo-site.backup.hostPostCommand;
   probes = map (p: p.url) (lib.filter (p: p.app == "demo-site") c.cluster.alerting.appProbes);
 
   checks = [
@@ -190,7 +230,7 @@ let
         in
         post != null
         && lib.hasInfix "-age-${pkgs.age.version}/bin/age -R /nix/store/" post
-        && lib.hasInfix "-wordpress-dev-restore-recipient" post
+        && lib.hasInfix "-wordpress-dev-restore-recipients-demo-site" post
         && lib.hasInfix ''rcat "$dest/$(date -u +%Y%m%d-%H%M%S).sql.gz.age"'' post
         && !(lib.hasInfix ''.sql.gz"'' post)
         && !(lib.hasInfix "mktemp" post)
@@ -202,7 +242,58 @@ let
         && !(lib.any (a: !a.assertion && lib.hasInfix "post-quantum age recipient" a.message) c.assertions);
     }
     {
-      # The identity is the developers': on no node, in no closure; only the recipient
+      # No fallback to classical: age would refuse to mix them, and one classical
+      # recipient alone puts the dumps back under X25519.
+      name = "a classical age recipient is refused, the fleet's or a developer's";
+      ok =
+        lib.hasPrefix "age1" classicalRecipient
+        && !(lib.hasPrefix "age1pq1" classicalRecipient)
+        &&
+          pqRefusals (withDirectory classicalDir) == [
+            "secrets/shared/wordpress-dev-restore-key/recipient must be one post-quantum age recipient (age1pq1..., from `age-keygen -pq`): the WordPress dev-restore dumps are encrypted to it."
+          ]
+        && (
+          let
+            m = pqRefusals (withDevRecipients [
+              devKeys.developer.recipient
+              classicalRecipient
+            ]);
+          in
+          lib.length m == 1
+          && lib.hasPrefix "clusterApps.demo-site: each of wordpress.devRestoreRecipients" (lib.head m)
+          && lib.hasInfix classicalRecipient (lib.head m)
+          && !(lib.hasInfix devKeys.developer.recipient (lib.head m))
+        )
+        &&
+          pqRefusals (withDevRecipients [ "${devKeys.developer.recipient} ${devKeys.developer.recipient}" ])
+          != [ ]
+        && pqRefusals withDeveloper == [ ]
+        && pqRefusals c == [ ];
+    }
+    {
+      # Without the fleet's recipient the node is not built, and the host step, should
+      # it run anyway, fails before it reads the dump or reaches the bucket.
+      name = "without the dev-restore recipient: a build gate, and a host step that uploads nothing";
+      ok =
+        !(lib.any (d: d.name == "wordpress-dev-restore-unprovisioned") c.system.checks)
+        && lib.length devRestoreGate == 1
+        && lib.hasInfix "not uploading the dump" unprovisionedPost
+        && lib.hasInfix "exit 1" unprovisionedPost
+        && !(lib.hasInfix "/bin/age" unprovisionedPost)
+        && !(lib.hasInfix "rcat" unprovisionedPost)
+        && !(lib.hasInfix "BACKUP_STAGING" unprovisionedPost);
+    }
+    {
+      # Each developer's own recipient beside the fleet's, in one `age -R` file: taking
+      # one off the list is a change of configuration, not a rotation.
+      name = "a site's devRestoreRecipients are encrypted to as well as the fleet's";
+      ok =
+        developerPost != post
+        && lib.hasInfix "age -R /nix/store/" developerPost
+        && !(lib.hasInfix " -r " developerPost);
+    }
+    {
+      # The identity is the operators': on no node, in no closure; only the recipient
       # is read at evaluation.
       name = "the dev-restore key's identity is deployed nowhere; its recipient is public";
       ok =
@@ -328,6 +419,15 @@ pkgs.runCommand "wordpress-checks"
       pkgs.age
       pkgs.gzip
     ];
+    inherit devRestoreGateFailure;
+    # The host steps themselves, so that what they name is built; the recipients file
+    # each passes to `age -R` is read from it below.
+    fleetPost = post;
+    inherit developerPost;
+    fleetRecipient = lib.trim gens.${wordpressLib.devRestoreKeyGenerator}.files.recipient.value;
+    developerRecipient = devKeys.developer.recipient;
+    developerIdentity = devKeys.developer.identity;
+    fleetIdentity = devKeys.identity;
   }
   (
     if failed == [ ] then
@@ -343,6 +443,33 @@ pkgs.runCommand "wordpress-checks"
         ! grep -a -q '^-> X25519 ' dump.sql.gz.age
         age -d -i gen/identity dump.sql.gz.age | gzip -cd | grep -q "'Fixture'"
         echo "the dev-restore key generator makes a post-quantum pair that round-trips a dump"
+
+        # The gate, built: it fails, naming the missing file and the command that makes it.
+        test "$(cat $devRestoreGateFailure/testBuildFailure.exit)" = 1
+        grep -qF 'secrets/shared/wordpress-dev-restore-key/recipient is not in the repository' $devRestoreGateFailure/testBuildFailure.log
+        grep -qF '`avc secrets provision`' $devRestoreGateFailure/testBuildFailure.log
+        echo "a node without the dev-restore recipient is not built"
+
+        # The recipients the host step encrypts to: the fleet's alone, or the fleet's and
+        # the developer's; a dump to the latter opens with either identity.
+        recipientsOf() { grep -o -- '-R /nix/store/[a-z0-9]*-wordpress-dev-restore-recipients-demo-site' | cut -d' ' -f2; }
+        fleetRecipients=$(echo "$fleetPost" | recipientsOf)
+        developerRecipients=$(echo "$developerPost" | recipientsOf)
+        test "$(cat $fleetRecipients)" = "$fleetRecipient"
+        test "$(sed -n 1p $developerRecipients)" = "$fleetRecipient"
+        test "$(sed -n 2p $developerRecipients)" = "$developerRecipient"
+        test "$(wc -l < $developerRecipients)" = 2
+        echo "$fleetIdentity" > fleet.key
+        echo "$developerIdentity" > developer.key
+        echo "INSERT INTO wp_options VALUES ('blogname', 'Both');" | gzip -c | age -R $developerRecipients > both.sql.gz.age
+        test "$(grep -a -c '^-> mlkem768x25519 ' both.sql.gz.age)" = 2
+        ! grep -a -q '^-> X25519 ' both.sql.gz.age
+        age -d -i fleet.key both.sql.gz.age | gzip -cd | grep -q "'Both'"
+        age -d -i developer.key both.sql.gz.age | gzip -cd | grep -q "'Both'"
+        echo "INSERT INTO wp_options VALUES ('blogname', 'Fleet');" | gzip -c | age -R $fleetRecipients > fleet.sql.gz.age
+        age -d -i fleet.key fleet.sql.gz.age | gzip -cd | grep -q "'Fleet'"
+        ! age -d -i developer.key fleet.sql.gz.age 2>/dev/null
+        echo "a developer's own recipient opens the site's dumps, and only those encrypted to it"
         touch $out
       ''
     else

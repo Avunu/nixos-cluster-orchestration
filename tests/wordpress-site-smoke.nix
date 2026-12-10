@@ -37,8 +37,11 @@ let
   devRestoreBucket = wordpressLib.devRestoreBucket topology.objectStorage;
   # The identity matching the fixture's committed recipient
   # (tests/fixtures/secrets/shared/wordpress-dev-restore-key/recipient).
-  devRestoreIdentity = pkgs.writeText "fixture-dev-restore-identity" (
-    (import ./lib/fixture-dev-restore-key.nix).identity + "\n"
+  devKeys = import ./lib/fixture-dev-restore-key.nix;
+  devRestoreIdentity = pkgs.writeText "fixture-dev-restore-identity" (devKeys.identity + "\n");
+  # A developer's own, which the site lists in devRestoreRecipients.
+  developerIdentity = pkgs.writeText "fixture-dev-restore-developer" (
+    devKeys.developer.identity + "\n"
   );
   machine = site.nixosConfigurations.node1;
 
@@ -98,6 +101,7 @@ let
     };
     # On: the nightly dump goes to the stand-in S3, encrypted (the subtest below).
     devRestore = true;
+    devRestoreRecipients = [ devKeys.developer.recipient ];
   };
 
   siteApps =
@@ -263,18 +267,22 @@ pkgs.testers.runNixOSTest {
           assert len(names) == 1 and re.fullmatch(r"\d{8}-\d{6}\.sql\.gz\.age", names[0]), names
           obj = f"{folder}/{names[0]}"
           assert wan.succeed(f"head -n 1 {obj}").strip() == "age-encryption.org/v1"
-          wan.succeed(f"grep -a -q '^-> mlkem768x25519 ' {obj}")
+          # Two post-quantum stanzas: the fleet's recipient and the developer's.
+          assert wan.succeed(f"grep -a -c '^-> mlkem768x25519 ' {obj}").strip() == "2"
           wan.fail(f"grep -a -q '^-> X25519 ' {obj}")
           # Not gzip, so not the plaintext dump: gzip's magic is 1f 8b.
           assert wan.succeed(f"head -c 2 {obj} | od -An -tx1").split() != ["1f", "8b"]
-          # What a developer's `wp restore` does: fetch it from the bucket with the read
-          # key, decrypt it with the identity, load it.
+          # What a restore does: fetch it from the bucket with the read key, decrypt it
+          # with the fleet's identity (an operator's), load it.
           fetch = f"{s3env('d')} ${pkgs.rclone}/bin/rclone cat d:${devRestoreBucket}/wordpress/demo-site/{names[0]}"
           db = wp("demo-site", "eval 'echo DB_NAME;'")
           wp("demo-site", "option update blogname Damaged")
           node1.succeed(f"set -o pipefail; {fetch} | ${pkgs.age}/bin/age -d -i ${devRestoreIdentity}"
                         f" | ${pkgs.gzip}/bin/gzip -cd | nixos-container run demo-site -- mysql {shlex.quote(db)}")
           assert wp("demo-site", "option get blogname") == "Fixture"
+          # The developer's own identity opens it too: no fleet key handed out.
+          node1.succeed(f"set -o pipefail; {fetch} | ${pkgs.age}/bin/age -d -i ${developerIdentity}"
+                        f" | ${pkgs.gzip}/bin/gzip -cd | grep -F Fixture > /dev/null")
           # Without the identity, the object opens to nothing.
           node1.fail(f"{fetch} | ${pkgs.gzip}/bin/gzip -t")
 
