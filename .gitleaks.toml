@@ -13,6 +13,9 @@ paths = [
   # Two "security keys" made with OpenSSH's software one (tests/lib/sk-dummy.nix): the
   # initrd's sshd is tested against an `ed25519-sk` key, and no hardware holds these.
   '''tests/fixtures/sk-key/(operator|other)''',
+  # A hybrid (ML-DSA-44 + Ed25519) host key that protects nothing: the initrd key
+  # tests/deploy-safety.nix checks the deploy's host-key contract against.
+  '''tests/fixtures/initrd-hybrid-key/key''',
 ]
 
 # The boot harness's volume identity secret: a sequential-hex placeholder that only the
