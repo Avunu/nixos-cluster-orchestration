@@ -229,6 +229,21 @@ let
           "auto" where a site's nodes have no working IPv6.
         '';
       };
+      postQuantum = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether the connector refuses a key exchange with Cloudflare's edge
+          that is not post-quantum (cloudflared's `--post-quantum`, here
+          TUNNEL_POST_QUANTUM). cloudflared already prefers X25519MLKEM768,
+          which covers traffic recorded now and decrypted later; this removes
+          the classical fallback, so an active attacker can't force one.
+          cloudflared 2026.5.0 and later does it over QUIC and HTTP/2 alike;
+          an older one would be held to QUIC, losing its HTTP/2 fallback, so
+          with one of those it is not set at all. Turn it off where something
+          on the path (a TLS-inspecting proxy) speaks no post-quantum group.
+        '';
+      };
       socketGroups = mkOption {
         type = types.listOf types.str;
         default = [ ];

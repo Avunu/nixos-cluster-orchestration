@@ -37,10 +37,18 @@
 # ── who may do what ─────────────────────────────────────────────────────────
 # Reading needs no token: on the mesh every reader is a node, and root on a node
 # holds more than the cache does. Writing needs a token (`cache-push/token`, a JWT
-# made offline from `cache-token/rs256.pem`, good for pull and push on this one cache
-# and nothing else). The cache signs with a key of the site's (`cache-signing`), which
-# the server is given, not asked to make, so that its public half is in the
-# repository and every node trusts it by declaration.
+# made offline with `cache-token/hs256.key`, good for pull and push on this one cache
+# and nothing else, for a year). The tokens are HS256, an HMAC: atticd is the only
+# thing that checks them and it holds the key, so a public key buys nothing, and an
+# HMAC is not what a quantum computer breaks, where an RSA signature is. The cache
+# signs with a key of the site's (`cache-signing`), which the server is given, not
+# asked to make, so that its public half is in the repository and every node trusts
+# it by declaration.
+#
+# What a node pushes is its closure less the files agenix-rekey encrypted to it
+# (`secretLike` below): ciphertext to the node's TPM key, which the cache has no use
+# for and which would otherwise sit in a bucket at the provider for as long as the
+# public-key crypto it rests on holds.
 #
 # `public = true` adds the outside: `hostname`, on the app's tunnel, through an nginx
 # in the container that passes GET and HEAD and refuses the API, so nothing is pushed
@@ -176,10 +184,11 @@ let
         set -euo pipefail
         # The secrets are root's, bind-mounted; atticd runs as its own user and reads
         # them from its environment, which is how it takes them.
-        ATTIC_SERVER_TOKEN_RS256_SECRET_BASE64=$(${pkgs.coreutils}/bin/base64 -w0 < ${creds}/token-key)
+        # The token key is base64 in the file already, as atticd takes it.
+        ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64=$(${pkgs.coreutils}/bin/tr -d '\r\n' < ${creds}/token-key)
         AWS_ACCESS_KEY_ID=$(${pkgs.coreutils}/bin/tr -d '\r\n' < ${creds}/s3-access-key)
         AWS_SECRET_ACCESS_KEY=$(${pkgs.coreutils}/bin/tr -d '\r\n' < ${creds}/s3-secret-key)
-        export ATTIC_SERVER_TOKEN_RS256_SECRET_BASE64 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+        export ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
         exec ${pkgs.attic-server}/bin/atticd -f ${configFile} --mode monolithic
       '';
 
@@ -193,7 +202,6 @@ let
           lib.makeBinPath [
             pkgs.coreutils
             pkgs.curl
-            pkgs.openssl
             pkgs.jq
           ]
         }
@@ -206,16 +214,18 @@ let
           sleep 2
         done
 
-        b64() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
-        now=$(date +%s)
-        h=$(printf '{"alg":"RS256","typ":"JWT"}' | b64)
-        p=$(jq -cn --arg c ${g.cache} --argjson now "$now" \
-          '{sub: "attic-init", iat: $now, exp: ($now + 600),
-            "https://jwt.attic.rs/v1": {caches: {($c): {r: 1, w: 1, cc: 1, cr: 1, cq: 1}}}}' | b64)
-        printf '%s.%s' "$h" "$p" > "$work/in"
-        s=$(openssl dgst -sha256 -sign /run/secrets/attic-token-key "$work/in" | b64)
-        printf 'Authorization: Bearer %s.%s.%s\n' "$h" "$p" "$s" > "$work/auth"
-        chmod 0600 "$work/auth"
+        # Minted by atticadm, from the server's own configuration: the key in the
+        # environment, never on a command line, and the token through printf, a builtin.
+        ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64=$(tr -d '\r\n' < /run/secrets/attic-token-key)
+        export ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64
+        token=$(${pkgs.attic-server}/bin/atticadm -f ${configFile} make-token --sub attic-init \
+          --validity 10m --pull ${g.cache} --push ${g.cache} --create-cache ${g.cache} \
+          --configure-cache ${g.cache} --configure-cache-retention ${g.cache})
+        unset ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64
+        (
+          umask 077
+          printf 'Authorization: Bearer %s\n' "$token" > "$work/auth"
+        )
 
         # The key goes in a file, never on a command line.
         jq -n --rawfile key /run/secrets/attic-signing-key \
@@ -333,6 +343,7 @@ let
   substituter = "${local}/${a.cache}";
   textDir = "/var/lib/prometheus-node-exporter-text";
   pushMetric = "${textDir}/cache_push.prom";
+  tokenMetric = "${textDir}/cache_token.prom";
   upMetric = "${textDir}/cache_up.prom";
   signingPub = gens.cache-signing.files."public";
 
@@ -386,6 +397,9 @@ let
     name = "cluster-cache-push";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.findutils
+      pkgs.jq
+      config.nix.package
       pkgs.attic-client
     ];
     # With no argument, the system this node runs. Exits 0 whatever happens: who
@@ -393,20 +407,59 @@ let
     text = ''
       paths=("$@")
       [ "''${#paths[@]}" -gt 0 ] || paths=(/run/current-system)
+      mkdir -p ${textDir}
       if [ ! -e ${pushMetric} ]; then
-        mkdir -p ${textDir}
         printf 'cluster_cache_push_last_success_timestamp_seconds 0\n' > ${pushMetric}
       fi
       work=$(mktemp -d)
       trap 'rm -rf "$work"' EXIT
       mkdir -p "$work/attic"
+      token=$(tr -d '\r\n' < ${gens.cache-push.files.token.path}) \
+        || { echo "cluster-cache-push: no token: nothing pushed" >&2; exit 0; }
+      # When the token lapses (CacheTokenExpiring warns a month ahead). Its payload,
+      # base64url, is claims and nothing secret.
+      exp=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+' \
+        | { read -r b || true; while [ $(( ''${#b} % 4 )) -ne 0 ]; do b="$b="; done; printf '%s' "$b"; } \
+        | base64 -d 2>/dev/null | jq -er '.exp | numbers' 2>/dev/null) || exp=""
+      if [ -n "$exp" ]; then
+        printf 'cluster_cache_token_expiry_timestamp_seconds %s\n' "$exp" > ${tokenMetric}.tmp
+        mv ${tokenMetric}.tmp ${tokenMetric}
+      fi
       # The token in a file of root's, never on a command line.
       (
         umask 077
         printf 'default-server = "cluster"\n[servers.cluster]\nendpoint = "%s"\ntoken = "%s"\n' \
-          ${local} "$(tr -d '\r\n' < ${gens.cache-push.files.token.path})" > "$work/attic/config.toml"
-      ) || { echo "cluster-cache-push: no token: nothing pushed" >&2; exit 0; }
-      if XDG_CONFIG_HOME="$work" timeout 3h attic push ${a.cache} "''${paths[@]}"; then
+          ${local} "$token" > "$work/attic/config.toml"
+      )
+      # The closure, less what agenix-rekey encrypted to a node: a store path that is
+      # an age file, or a directory with one at its top (the rekeyed directory). The
+      # node that needs it has it from its own evaluation; nobody fetches it.
+      secretLike() {
+        local f
+        if [ -f "$1" ]; then
+          case "$1" in *.age) ;; *) return 1 ;; esac
+          case "$(head -c 34 "$1" | tr -d '\0')" in
+            age-encryption.org/* | "-----BEGIN AGE ENCRYPTED FILE-----") return 0 ;;
+            *) return 1 ;;
+          esac
+        else
+          while IFS= read -r -d "" f; do
+            secretLike "$f" && return 0
+          done < <(find "$1" -mindepth 1 -maxdepth 1 -type f -name '*.age' -print0 2>/dev/null)
+          return 1
+        fi
+      }
+      nix-store --query --requisites "''${paths[@]}" > "$work/closure" \
+        || { echo "cluster-cache-push: no closure for ''${paths[*]}: nothing pushed" >&2; exit 0; }
+      : > "$work/push"
+      while IFS= read -r p; do
+        if secretLike "$p"; then
+          echo "cluster-cache-push: not pushing $p: encrypted secrets" >&2
+        else
+          printf '%s\n' "$p" >> "$work/push"
+        fi
+      done < "$work/closure"
+      if XDG_CONFIG_HOME="$work" timeout 3h attic push --no-closure --stdin ${a.cache} < "$work/push"; then
         printf 'cluster_cache_push_last_success_timestamp_seconds %s\n' "$(date +%s)" > ${pushMetric}.tmp
         mv ${pushMetric}.tmp ${pushMetric}
       else
@@ -457,7 +510,7 @@ in
             secrets = {
               attic-token-key = {
                 generator = "cache-token";
-                file = "rs256.pem";
+                file = "hs256.key";
               };
               attic-signing-key = {
                 generator = "cache-signing";
@@ -591,15 +644,19 @@ in
     };
 
     cluster.secrets.generators = {
-      # What atticd checks every token with. Its tokens are made from it offline
-      # (`cache-push` below) and by the container for itself. Every node holds it, as
-      # it holds every app's secrets: the app may start on any of them.
+      # What atticd checks every token with: an HMAC key (HS256), 64 random bytes in
+      # base64, as atticd takes it. Its tokens are made with it offline (`cache-push`
+      # below) and by the container for itself. Every node holds it, as it holds every
+      # app's secrets: the app may start on any of them.
       cache-token = {
         share = true;
-        files."rs256.pem" = { };
-        runtimeInputs = [ pkgs.openssl ];
+        files."hs256.key" = { };
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.openssl
+        ];
         script = ''
-          openssl genrsa -traditional -out "$out/rs256.pem" 4096
+          openssl rand 64 | base64 -w0 > "$out/hs256.key"
         '';
       };
       # The cache's signing key: the secret half for the server, the public half in
@@ -617,27 +674,32 @@ in
         '';
       };
       # Every node's token: pull and push on this cache, nothing else (not creating,
-      # configuring or destroying one). Ten years: a cache token that lapsed would be
-      # a push that quietly stopped. Regenerating `cache-token` is how all are revoked.
+      # configuring or destroying one). Good for a year: every push writes when it
+      # lapses (cluster_cache_token_expiry_timestamp_seconds), CacheTokenExpiring
+      # warns a month ahead, and `avc secrets rotate cache-push` renews it. One that
+      # lapsed anyway is a push that fails, CachePushStale, and nothing else.
+      # Regenerating `cache-token` (and so this) is how all are revoked.
       cache-push = {
         share = true;
         dependencies = [ "cache-token" ];
         files.token = { };
         runtimeInputs = [
           pkgs.coreutils
-          pkgs.openssl
-          pkgs.jq
+          pkgs.attic-server
         ];
+        # atticadm, the server's own tool, so the token is what atticd checks; the key
+        # goes to it in the environment, not on a command line. It reads a server
+        # configuration, of which only the signing matters here.
         script = ''
-          b64() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
-          now=$(date +%s)
-          h=$(printf '{"alg":"RS256","typ":"JWT"}' | b64)
-          p=$(jq -cn --arg c ${a.cache} --argjson now "$now" \
-            '{sub: "cluster-node", iat: $now, exp: ($now + 315360000),
-              "https://jwt.attic.rs/v1": {caches: {($c): {r: 1, w: 1}}}}' | b64)
-          printf '%s.%s' "$h" "$p" > jwt.in
-          s=$(openssl dgst -sha256 -sign "$in/cache-token/rs256.pem" jwt.in | b64)
-          printf '%s.%s.%s' "$h" "$p" "$s" > "$out/token"
+          cat > atticd.toml <<'EOF'
+          database.url = "sqlite:///nonexistent/server.db"
+          storage = { type = "local", path = "/nonexistent" }
+          chunking = { nar-size-threshold = 65536, min-size = 16384, avg-size = 65536, max-size = 262144 }
+          EOF
+          ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64=$(tr -d '\r\n' < "$in/cache-token/hs256.key")
+          export ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64
+          atticadm -f atticd.toml make-token --sub cluster-node --validity 365days \
+            --pull ${a.cache} --push ${a.cache} | tr -d '\n' > "$out/token"
         '';
       };
       # The bucket's own key pair, which `avc cloud apply` writes (lib/cloud.nix), or

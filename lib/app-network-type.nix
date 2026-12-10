@@ -58,7 +58,9 @@ types.submodule {
         the bridge, and on any other node over the app VLAN. Nothing else between
         containers is allowed, and nothing in the other direction but the replies.
         Both ends get a br-app veth named `vp-<iid>` (lib/net.nix appPeerPort) in
-        place of nspawn's `vb-<name>`, so any name length works.
+        place of nspawn's `vb-<name>`, so any name length works. Over the app VLAN
+        the traffic is not encrypted by the cluster (it does not ride wg-ctrl): use
+        TLS between the apps. The evaluation warns about each flow.
       '';
     };
   };

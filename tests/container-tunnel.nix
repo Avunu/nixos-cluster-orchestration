@@ -192,6 +192,22 @@ let
         v4.containers.probe.config.systemd.services.${unit}.environment.TUNNEL_EDGE_IP_VERSION == "4";
     }
     {
+      # tunnel.postQuantum's default: no classical fallback in the key exchange
+      # with the edge, over QUIC and HTTP/2 alike (cloudflared 2026.5.0 and later).
+      name = "connector refuses a key exchange that is not post-quantum, unless the app says otherwise";
+      ok =
+        let
+          off =
+            (sys.extendModules {
+              modules = [ { clusterApps.probe.tunnel.postQuantum = false; } ];
+            }).config;
+        in
+        c.clusterApps.probe.tunnel.postQuantum
+        && lib.versionAtLeast inner.services.cloudflared.package.version "2026.5.0"
+        && inner.systemd.services.${unit}.environment.TUNNEL_POST_QUANTUM == "true"
+        && !(off.containers.probe.config.systemd.services.${unit}.environment ? TUNNEL_POST_QUANTUM);
+    }
+    {
       # cloudflared runs under DynamicUser, so without this it cannot open the
       # app's socket at all.
       name = "connector gets the app's group";

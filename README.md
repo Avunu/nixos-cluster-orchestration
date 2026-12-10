@@ -81,6 +81,8 @@ The route is a socket path rather than an address, so it is correct on every nod
 
 The connector dials Cloudflare's edge over IPv6, from the container's own address, so a tunnel's traffic goes through no NAT on the node. That is `tunnel.edgeIPVersion = "6"`, the default; cloudflared's own default is IPv4, which would send it through the node's masquerade. Set `"4"`, or `"auto"` (whichever family the edge's DNS answers first, falling back to the other), on a site whose nodes have no working IPv6.
 
+The connector's key exchange with the edge is post-quantum only (`tunnel.postQuantum = true`, the default: cloudflared's `--post-quantum`). cloudflared already prefers X25519MLKEM768; this takes away its classical fallback, so someone on the path can't force one. cloudflared 2026.5.0 and later does this over QUIC and HTTP/2 alike; with an older one the setting is left off, since it would hold the connector to QUIC. Set it `false` for an app whose path to Cloudflare goes through something that speaks no post-quantum group.
+
 The tunnel belongs to the app, not the container. Cloudflare requires every connector on a tunnel to serve identical routes, and steers each request to the closest connector with no route awareness, so two different apps on one tunnel would silently serve each other's traffic. Each hostname therefore needs its own `CNAME` to `<tunnel-id>.cfargotunnel.com`.
 
 ### Container networking
@@ -120,7 +122,7 @@ network.peerAccess = [ { app = "shared-db"; port = 3306; } ];   # another app, o
 ```
 
 - `hostAccess` is for Loki and Prometheus, which every node runs: the app reaches them on the node Nomad put it on. Its name must be at most 12 characters, because its identity is nspawn's veth `vb-<name>` (asserted).
-- `peerAccess` reaches another app on the same node over the bridge, or on any other node over the app VLAN, on one TCP port, and nothing comes back but replies. Both ends get an extra `br-app` veth named `vp-<iid>`, so any name length works (D23 under [Defaults awaiting a decision](#defaults-awaiting-a-decision)).
+- `peerAccess` reaches another app on the same node over the bridge, or on any other node over the app VLAN, on one TCP port, and nothing comes back but replies. Both ends get an extra `br-app` veth named `vp-<iid>`, so any name length works (D23 under [Defaults awaiting a decision](#defaults-awaiting-a-decision)). Between nodes the flow is routed over the app VLAN as it is, not through the WireGuard mesh, so it is cleartext on the provider's network unless the apps speak TLS; the evaluation warns, naming each flow.
 - Identity is the bridge port a frame arrives on, never the address: a container holds `CAP_NET_ADMIN` and can take any address and MAC it likes.
 - A container's IPv4 egress excludes RFC 1918, CGNAT, link-local and every node's public address. An S3 endpoint on a private address would need a rule of its own.
 - ICMP between containers is not allowed.
@@ -1021,8 +1023,8 @@ Generators run offline, so anything a third party issues is a `prompt`, filled o
 | `backup-target/{access-key,secret-key}` | The backup target | `avc cloud apply` with `cloud.minio`, or prompt |
 | `backup-state-target/{access-key,secret-key}` | The state backup's target, only with `backup.state` | `avc cloud apply` when it is on OVH or the MinIO server, or prompt |
 | `cache-s3/{access-key,secret-key}` | The binary cache's bucket, only with an `attic` app. In the cache's container, on the node it runs on | `avc cloud apply`, or prompt |
-| `cache-token/rs256.pem` | What the cache checks every token with, and what makes them. In the cache's container. Regenerating it revokes every token: regenerate `cache-push` with it | Generated |
-| `cache-push/token` | Every node's token for the cache: pull and push on the one cache, nothing else. Made from `cache-token`, good for ten years | Generated |
+| `cache-token/hs256.key` | What the cache checks every token with, and what makes them: an HMAC key (HS256). In the cache's container. Regenerating it revokes every token: regenerate `cache-push` with it | Generated |
+| `cache-push/token` | Every node's token for the cache: pull and push on the one cache, nothing else. Made with `cache-token`, good for a year: `CacheTokenExpiring` warns a month ahead, and `avc secrets rotate cache-push` renews it | Generated |
 | `cache-signing/{secret,public}` | The key the cache signs with. The secret half in the cache's container; the public half is not a secret, is in the repository, and is what every node's `nix.conf` trusts. A new one orphans nothing: the cache signs again as paths are fetched | Generated |
 | `alerting/cf-email-token` | Alert emails | Prompt, a Cloudflare token with Email Sending only |
 | `alerting-watchdog/token` | The dead-man heartbeat | Generated |
@@ -1301,12 +1303,12 @@ One app of kind `attic` gives the cluster a binary cache, an [Attic](https://git
 }
 ```
 
-Then `avc cloud apply` (the bucket and its key) and `avc secrets provision` (`cache-token`, `cache-signing`, `cache-push`), which ships. The nodes ask the cache once `cache-signing/public` is in the repository, which generating the secrets puts there.
+Then `avc cloud apply` (the bucket and its key) and `avc secrets provision` (`cache-token`, `cache-signing`, `cache-push`), which ships. The nodes ask the cache once `cache-signing/public` is in the repository, which generating the secrets puts there. A cache set up before its tokens were HS256 has `cache-token/rs256.pem`, which atticd no longer reads: `avc secrets rotate cache-token` makes the HMAC key and, with it, `cache-push`; then delete the old `rs256.pem` files from `secrets/`.
 
 - **What goes in.** Each node pushes the closure of the system it runs after every switch and once a day (`cluster-cache-push`), and that closure holds every app container the node was built with. The CI agent pushes each preview it builds. Attic leaves out what cache.nixos.org already signed, so the bucket holds what the cluster built and nothing else. With pull-deploy the canary node builds first and pushes; the others fetch.
 - **What comes out.** Every node has the cache as a substituter at its own loopback (port 8732). HAProxy there passes the request over the mesh (port 8733) to whichever node has the container, found by health check. The container takes a fixed address in the app subnet of the node it starts on (`attic.hostOctet`, 9), so no node has to be told where it went.
 - **It is never needed.** A push that fails is the `CachePushStale` alert, and fails nothing. With the cache on no node the loopback port refuses connections, Nix leaves the substituter alone for a minute at a time and builds. That is also how a new cluster's first deploy goes, and the cache's own.
-- **Who may write.** Reading needs no token. Writing needs `cache-push/token`, which every node holds and which can push and pull on this one cache and nothing else.
+- **Who may write.** Reading needs no token. Writing needs `cache-push/token`, which every node holds and which can push and pull on this one cache and nothing else. The tokens are HS256: atticd is the only thing that checks them, so a key it shares with nobody does, and nothing in them rests on the public-key crypto a quantum computer would break. A token is good for a year. Each push records when the node's lapses, `CacheTokenExpiring` warns a month ahead, and `avc secrets rotate cache-push` renews every node's at once. Regenerate `cache-token` (and `cache-push` with it) to revoke them all.
 - **Retention.** A path nobody pushed or fetched for `attic.retentionDays` (90) is dropped, and chunks no path uses are deleted from the bucket, every twelve hours. What a node runs is pushed daily, so it stays.
 - **What is not backed up.** The bucket. The index (a SQLite file) is the app's local state, replicated and snapshotted like any app's; lose both and the nodes fill a new cache as they deploy.
 
@@ -1314,7 +1316,7 @@ Then `avc cloud apply` (the bucket and its key) and `avc secrets provision` (`ca
 
 - **Every store path the cluster built**, to anyone who knows or can compute its name. That includes each node's whole system closure: the rendered configuration of every service and every app, which is your private repository's `apps/` and topology in built form (hostnames, addresses, firewall rules, job specifications, package versions).
 - **Your apps' own code**, as built packages, if the projects are private.
-- **Not the secrets in the clear.** A node's rekeyed files are in its closure, encrypted to the key in its TPM; what is decrypted goes to `/run/secrets` and is never part of a store path. That holds for what this library writes; a value you put in an app's `module` as a string is in the store, and so in the cache.
+- **Not the secrets, in the clear or encrypted.** A node's rekeyed files are in its closure, encrypted to the key in its TPM, and `cluster-cache-push` leaves them out: any store path that is an age file, or a directory with one at its top, is not pushed (the node that needs them has them from its own evaluation). What is decrypted goes to `/run/secrets` and is never part of a store path. That holds for what this library writes; a value you put in an app's `module` as a string is in the store, and so in the cache.
 
 Attic does not list a cache's contents, and a store path's name starts with a hash of everything it was built from, so a path is fetched by someone who has its name: from a deployed system's closure, or by evaluating the same flake. Treat that as slowing a reader down, not stopping one. If other people should have the apps' packages and not your cluster's configuration, a public cache is the wrong tool as it stands: it pushes whole system closures.
 
@@ -1482,6 +1484,7 @@ A weekly report emails each app's last backup, rehearsal and repository check. I
 | `StateOrphaned` | warning | A node holds a copy of app state set aside after a failover, with writes no other node has. |
 | `CacheDown` | warning | The binary cache answers no node. Deploys build what they would have fetched. |
 | `CachePushStale` | warning | A node has pushed nothing to the binary cache for three days. |
+| `CacheTokenExpiring` | warning | A node's binary cache token lapses within 30 days: `avc secrets rotate cache-push`. |
 | `LokiDown` | warning | Loki is down: logs are queueing on every node. |
 | `LogShipperDown` | warning | A node's log shipper is down. |
 | `LogShippingFailing` | warning | A node has been failing to push logs. |
