@@ -259,6 +259,24 @@
               // args
             );
 
+          # A secret's whole way to a node, with an age-plugin-tpm identity or (`sealed`) a
+          # post-quantum one sealed by the TPM (tests/secrets-tpm.nix).
+          secretsTpm =
+            args:
+            import ./tests/secrets-tpm.nix (
+              {
+                inherit
+                  pkgs
+                  lib
+                  mkCluster
+                  fixtureTopology
+                  ;
+                harness = fixtureHarness;
+                avc = self'.packages.avc;
+              }
+              // args
+            );
+
           # A fresh rekey decrypted by the fixture node's age plugin, and one to post-quantum
           # recipients (tests/age-compat.nix).
           ageCompat =
@@ -808,19 +826,11 @@
           # agenix-rekey's own app and by avc's runner to a node's TPM recipient, decrypted
           # at boot by that TPM and by no other, and what a node that could not decrypt
           # looks like (tests/secrets-tpm.nix).
-          checks.secrets-tpm = detach (
-            _:
-            import ./tests/secrets-tpm.nix {
-              inherit
-                pkgs
-                lib
-                mkCluster
-                fixtureTopology
-                ;
-              harness = fixtureHarness;
-              avc = self'.packages.avc;
-            }
-          );
+          checks.secrets-tpm = detach (_: secretsTpm { });
+          # The same for a node whose identity is post-quantum (`age1pq1`) and sealed by its
+          # TPM with systemd-creds: sealed during the test, decrypted at activation and at
+          # boot through the node's own age, bound to no PCR, and opened by no other TPM.
+          checks.secrets-tpm-sealed = detach (_: secretsTpm { sealed = true; });
 
           # What `agenix rekey` and avc write at this lock, decrypted on the fixture node's
           # software TPM by that node's own `ageBin`, and what is committed too: an age or
@@ -1029,34 +1039,27 @@
           );
 
           # What a fixture is made by, when it is a build (tests/fixtures/agenix).
-          legacyPackages.fixtures.secrets-tpm-rekeyed =
-            (import ./tests/secrets-tpm.nix {
-              inherit
-                pkgs
-                lib
-                mkCluster
-                fixtureTopology
-                ;
-              harness = fixtureHarness;
-              avc = self'.packages.avc;
-            }).rekeyed;
+          legacyPackages.fixtures.secrets-tpm-rekeyed = (secretsTpm { }).rekeyed;
           # The same site rekeyed by avc's runner, which the test then decrypts on the TPM.
-          legacyPackages.fixtures.secrets-tpm-avc-rekeyed =
-            (import ./tests/secrets-tpm.nix {
-              inherit
-                pkgs
-                lib
-                mkCluster
-                fixtureTopology
-                ;
-              harness = fixtureHarness;
-              avc = self'.packages.avc;
-            }).avcRekeyed;
+          legacyPackages.fixtures.secrets-tpm-avc-rekeyed = (secretsTpm { }).avcRekeyed;
+          # tests/fixtures/agenix-pq's node1, whose recipient is `age1pq1`.
+          legacyPackages.fixtures.secrets-tpm-sealed-rekeyed = (secretsTpm { sealed = true; }).rekeyed;
 
           # Named mutants: one control removed, and the assertion that must flip
           # (tests/lib/control.py). Not in `checks`, so they add nothing to `nix flake
           # check`. tests/run-mutants.sh runs them all; a workstream runs its own.
           legacyPackages.mutants = {
+            # A node's identity sealed to PCR 7 (systemd-creds' own default is none, and
+            # lib/age.nix says none): it would stop opening when the installer that sealed
+            # it hands over to the signed system, or at a firmware or Secure Boot change.
+            sealed-identity-pcr-bound = detach (
+              _:
+              secretsTpm {
+                sealed = true;
+                sealPcrs = "7";
+                mutant = "sealed-identity-bound-to-no-pcr";
+              }
+            );
             # The fresh files' stanza renamed to one age-plugin-tpm does not know, as age
             # 1.4's `p256tagv2` is to age-plugin-tpm 1.0.1.
             age-unreadable-stanza = detach (
@@ -1316,9 +1319,12 @@
               _:
               bootTest ./tests/boot-attack.nix {
                 mutant = "audit-says-burned";
-                extraModule = auditEdit [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ] [
-                  "if false; then burned=1"
-                ];
+                extraModule =
+                  auditEdit
+                    [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ]
+                    [
+                      "if false; then burned=1"
+                    ];
               }
             );
             # A leg whose header the audit cannot read is left out of its metrics, so
@@ -1336,9 +1342,12 @@
               _:
               bootTest ./tests/boot-install.nix {
                 mutant = "bind-reruns-the-audit";
-                sealEdit = builtins.replaceStrings [ "if ! systemctl start cluster-boot-audit.service; then" ] [
-                  "if false; then"
-                ];
+                sealEdit =
+                  builtins.replaceStrings
+                    [ "if ! systemctl start cluster-boot-audit.service; then" ]
+                    [
+                      "if false; then"
+                    ];
               }
             );
             # ── TPM unlock ─────────────────────────────────────────────────────────

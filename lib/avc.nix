@@ -65,14 +65,13 @@ python.pkgs.buildPythonApplication {
   # Python apps) a "--prefix X : y" string stays a single arg and makeWrapper
   # rejects it.
   makeWrapperArgs = [
-    # What `avc boot stage` copies into the installer a node is booted into, to make the
-    # node's age identity on its TPM there (tools/avc/avc/flows/boot.py).
+    # What `avc boot stage` copies into the installer a node is booted into, and `avc
+    # boot identity` to a running node, to make the node's age identity on its TPM there
+    # (tools/avc/avc/flows/boot.py): a node's own age and `cluster-age-identity`
+    # (lib/age.nix).
     "--set-default"
-    "AVC_AGE"
-    "${pkgs.age}"
-    "--set-default"
-    "AVC_AGE_PLUGIN_TPM"
-    "${pkgs.age-plugin-tpm}"
+    "AVC_NODE_AGE"
+    "${(import ./age.nix { inherit pkgs; }).node { }}"
     "--prefix"
     "PATH"
     ":"

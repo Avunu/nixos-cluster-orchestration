@@ -712,20 +712,28 @@ class Store:
         return self.root / self.export[machine].get(key, default)
 
     def node_identity(self, machine: str) -> str | None:
-        """The node's age identity file as its last install left it in the repository: a
-        handle to a key in that machine's TPM, encrypted to the operators like any source."""
+        """The node's age-plugin-tpm identity file as its last install left it in the
+        repository: a handle to a key in that machine's TPM, encrypted to the operators like
+        any source. A node whose identity is sealed by its TPM has none."""
         f = self._stored_as(machine, "identityStoredAs", f"{SECRETS}/identities/{machine}.age")
         return self.decrypt(f).decode() if f.exists() else None
 
-    def set_node_identity(self, machine: str, identity: str, recipient: str) -> list[str]:
-        """A node's new identity: the recipient in the clear, the identity file encrypted
-        to the master recipients. What was rekeyed to the old recipient is named by it, so
-        `rekey` after this makes all of it again and removes the old."""
+    def set_node_identity(self, machine: str, identity: str | None, recipient: str) -> list[str]:
+        """A node's new identity: the recipient in the clear, and an age-plugin-tpm
+        identity file encrypted to the master recipients. A sealed identity (`identity`
+        None) is kept nowhere but on its node, and an identity file an earlier one left is
+        removed: it opens nothing the node is given any more. What was rekeyed to the old
+        recipient is named by it, so `rekey` after this makes all of it again and removes
+        the old."""
         had = bool(self.sources())
         rec = self._stored_as(machine, "recipientStoredAs", f"{SECRETS}/recipients/{machine}.pub")
         ident = self._stored_as(machine, "identityStoredAs", f"{SECRETS}/identities/{machine}.age")
-        _replace(ident, self.encrypt(identity.encode(), self.master_recipient_args()))
-        self._plain[ident] = identity.encode()
+        if identity is None:
+            ident.unlink(missing_ok=True)
+            self._plain.pop(ident, None)
+        else:
+            _replace(ident, self.encrypt(identity.encode(), self.master_recipient_args()))
+            self._plain[ident] = identity.encode()
         _replace(rec, (recipient.strip() + "\n").encode())
         self._record_recipients(had)
         return [self._rel(rec), self._rel(ident)]

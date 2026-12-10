@@ -12,9 +12,9 @@ A private flake on top of [nixos-cluster-orchestration](https://github.com/Avunu
 | `hosts/<node>.nix` | Optional per-node hardware quirks |
 | `secrets/shared/`, `secrets/per-machine/<node>/` | One file per secret, age-encrypted to the operators' master identities, and public values in the clear. Committed |
 | `secrets/rekeyed/<node>/` | What `nix run .#agenix -- rekey` made of them for each node: the files a node decrypts with its TPM. Committed with the secret they came from |
-| `secrets/recipients/<node>.pub` | Each node's age recipient, from its TPM. `avc boot install` writes it |
+| `secrets/recipients/<node>.pub` | Each node's age recipient: `age1pq1…`, a post-quantum identity sealed by its TPM, which `avc boot install` makes and writes; or `age1tag1…` on a node installed before that (`avc boot identity <node> --pq` moves it, the library README's "Post-quantum") |
 | `github-repos.json` | The GitHub repositories this site fetches that `flake.lock` does not name. Written by `avc ci repos`, held to the flake by the merge gate, read by the cluster-ci Worker. Absent when there are none |
-| `secrets/identities/<node>.age` | Each node's identity file, a handle to the key in its TPM, encrypted to the operators. A reinstall on the same machine puts it back |
+| `secrets/identities/<node>.age` | Only for an `age1tag1…` node: its identity file, a handle to the key in its TPM, encrypted to the operators. A reinstall on the same machine puts it back. A sealed identity has no copy anywhere but on its node |
 
 Keep this repository private: it names your addresses and customers, and it holds your encrypted secrets.
 
@@ -34,8 +34,9 @@ Keep this repository private: it names your addresses and customers, and it hold
                                     # a node has a recipient once it is installed
    avc boot preflight node1
    avc boot install node1 root@<rescue-address>
-                                    # from the provider's rescue system: makes node1's age identity on
-                                    # its TPM, rekeys its secrets to it, formats and installs. Each disk
+                                    # from the provider's rescue system: makes node1's post-quantum age
+                                    # identity, sealed by its TPM, rekeys its secrets to it, formats and
+                                    # installs. Each disk
                                     # gets a TPM slot and a slot for the recovery key, which stays in
                                     # this repository as ciphertext. Ships what it wrote under secrets/
    avc boot status node1            # first boot, by itself: Setup Mode, TPM slots not sealed yet

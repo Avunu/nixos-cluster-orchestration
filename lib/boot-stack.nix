@@ -154,14 +154,16 @@ let
         );
       }
       // lib.optionalAttrs (config ? age) {
-        # IN. The age binary and its TPM plugin that decrypt every secret at boot. Under
+        # IN. The age binary, its TPM plugin and systemd-creds (lib/age.nix, `node`) that
+        # decrypt every secret at boot. Under
         # systemd stage 1 the activation script runs from the initrd
         # (initrd-nixos-activation, modules/boot-security-core.nix), so a boot decrypts in
         # the initrd's world, not the running system's a switch decrypts in. agenix's own
         # script is the `agenix` key of `stack` below.
         ageBin = toString config.age.ageBin;
-        # IN. The identity files it decrypts with, the TPM-held one
-        # (cluster.secrets.identityPath): a boot that looks for it elsewhere decrypts
+        # IN. The identity it decrypts with, sealed by the TPM or held in it
+        # (cluster.secrets.identityPath, which follows the node's recipient, so moving a
+        # node to a sealed identity is a new boot stack): a boot that looks for it elsewhere decrypts
         # nothing. Named here, not left to the gate's message that mentions it.
         ageIdentityPaths = lib.concatStringsSep " " config.age.identityPaths;
       }
