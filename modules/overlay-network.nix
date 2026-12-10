@@ -410,6 +410,17 @@ in
   };
 
   config = {
+    # A peerAccess flow between two nodes is routed over the app VLAN as it is: not
+    # through wg-ctrl, so nothing encrypts it but what the app does itself. The
+    # provider's vRack sees it, and can keep it.
+    warnings = lib.optional (otherSubnets != [ ] && peerFlows != [ ]) (
+      "clusterApps: network.peerAccess "
+      + lib.concatMapStringsSep ", " (f: "${f.s} -> ${f.t}:${toString f.port}") peerFlows
+      + ": when Nomad puts the two apps on different nodes, this traffic crosses the app VLAN"
+      + " in cleartext (it does not go through the encrypted control mesh). Use TLS between"
+      + " the apps, or run them as one app."
+    );
+
     assertions = [
       {
         assertion = lib.all (t: builtins.elem t appNames) peerTargets;

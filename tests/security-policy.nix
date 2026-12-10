@@ -1269,6 +1269,38 @@ let
           ]
         )
 
+        # ── peerAccess across nodes is cleartext on the app VLAN ──────────────────
+        # modules/overlay-network.nix routes a cross-node flow over the app VLAN, not
+        # wg-ctrl: the evaluation says so, naming the flow, and says nothing without one.
+        (
+          let
+            withPeer = (fixtureNode "node1").extendModules {
+              modules = [
+                {
+                  clusterApps.demo-site.network.peerAccess = [
+                    {
+                      app = "demo-erp";
+                      port = 8000;
+                    }
+                  ];
+                }
+              ];
+            };
+            mentions = lib.hasInfix "network.peerAccess";
+          in
+          [
+            {
+              name = "a peerAccess flow between nodes warns that it crosses the app VLAN in cleartext";
+              ok =
+                lib.any (
+                  w: mentions w && lib.hasInfix "demo-site -> demo-erp:8000" w && lib.hasInfix "cleartext" w
+                ) withPeer.config.warnings
+                && !lib.any mentions (fixtureNode "node1").config.warnings;
+              detail = withPeer.config.warnings;
+            }
+          ]
+        )
+
         # ── the opt-out ─────────────────────────────────────────────────────────
         [
           # "The opted-out fixture evaluates on every node" is tests/security-policy-fixture.nix.

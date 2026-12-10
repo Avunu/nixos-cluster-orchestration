@@ -628,6 +628,16 @@ in
           summary = "{{ $labels.instance }} has pushed nothing to the binary cache for {{ $value | humanizeDuration }}";
           description = "`cluster-cache-push` on the node says why (it never fails, it reports). The other nodes build what this one could have given them.";
         })
+        (rule {
+          alert = "CacheTokenExpiring";
+          # Each push writes when the node's token lapses. A year from when it was
+          # made; a token that lapsed is a push that fails (CachePushStale).
+          expr = "cluster_cache_token_expiry_timestamp_seconds - time() < ${days 30}";
+          for = "1h";
+          severity = "warning";
+          summary = "{{ $labels.instance }}'s binary cache token lapses in {{ $value | humanizeDuration }}";
+          description = "`avc secrets rotate cache-push` makes a new one, good for a year, and ships it.";
+        })
       ];
     }
     {

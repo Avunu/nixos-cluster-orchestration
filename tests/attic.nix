@@ -8,6 +8,11 @@
 #   - cluster-cache-push puts a store path there with the node's token; the path,
 #     deleted from the node, comes back by substitution, which needs the signature
 #     to be by the key nix.conf trusts
+#   - a push leaves out a store path of age ciphertext (as the rekeyed directory in a
+#     system's closure is), and pushes what refers to it
+#   - the tokens are HS256 (no RSA: atticd is the only verifier, and an HMAC is not what
+#     a quantum computer breaks), good for a year, and the push says when the node's
+#     lapses; a token signed with another key is refused
 #   - without a token nothing is configured or pushed; with the node's token the
 #     cache is not reconfigured either
 #   - the public face (nginx on the tunnel's socket) serves reads and refuses the API
@@ -37,35 +42,40 @@ let
   signingSecret = "fixture-cache-1:Z2RJOdDKiMLsgJnypZl7XoQ5QHhyN9qPFXxwU3g4yz8kBpcI0O7buUS+ThRA7k5v43z5Iaia0jTdfV23WWMzGg==";
   signingPublic = "fixture-cache-1:JAaXCNDu27lEvk4UQO5Ob+N8+SGomtI03X1dt1ljMxo=";
 
-  # The token key and a node's token, made as the generators make them.
+  # The token key and a node's token, made by the generators' own scripts (fixture
+  # values: nothing here is a secret). And a forgery: a token for everything on this
+  # cache, by a key that is not the cache's, which atticd must refuse.
+  gen = (machine.extendModules { modules = [ cacheApp ]; }).config.cluster.secrets.generators;
   tokens =
     pkgs.runCommand "attic-fixture-tokens"
       {
         nativeBuildInputs = [
-          pkgs.openssl
           pkgs.coreutils
-          pkgs.jq
-          pkgs.bash
+          pkgs.attic-server
         ];
       }
       ''
-        mkdir -p $out
-        openssl genrsa -traditional -out $out/rs256.pem 2048
-        b64() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
-        now=$(date +%s)
-        h=$(printf '{"alg":"RS256","typ":"JWT"}' | b64)
-        p=$(jq -cn --argjson now "$now" \
-          '{sub: "cluster-node", iat: $now, exp: ($now + 315360000),
-            "https://jwt.attic.rs/v1": {caches: {cluster: {r: 1, w: 1}}}}' | b64)
-        printf '%s.%s' "$h" "$p" > jwt.in
-        s=$(openssl dgst -sha256 -sign $out/rs256.pem jwt.in | b64)
-        printf '%s.%s.%s' "$h" "$p" "$s" > $out/token
+        mkdir -p $out/key/cache-token $out/push $out/forged/cache-token $out/forgedtoken
+        out=$out/key/cache-token ${gen.cache-token.finalScript}
+        in=$out/key out=$out/push ${gen.cache-push.finalScript}
+        cp $out/key/cache-token/hs256.key $out/hs256.key
+        cp $out/push/token $out/token
+
+        out=$out/forged/cache-token ${gen.cache-token.finalScript}
+        cat > atticd.toml <<'EOF'
+        database.url = "sqlite:///nonexistent/server.db"
+        storage = { type = "local", path = "/nonexistent" }
+        chunking = { nar-size-threshold = 65536, min-size = 16384, avg-size = 65536, max-size = 262144 }
+        EOF
+        ATTIC_SERVER_TOKEN_HS256_SECRET_BASE64=$(cat $out/forged/cache-token/hs256.key) \
+          atticadm -f atticd.toml make-token --sub forger --validity 1h --pull cluster --push cluster \
+          --configure-cache cluster --destroy-cache cluster | tr -d '\n' > $out/forged-token
       '';
 
   harness = import ./lib/cluster-harness.nix {
     inherit pkgs lib topology;
     extraFixtureSources = {
-      "cache-token/rs256.pem" = "${tokens}/rs256.pem";
+      "cache-token/hs256.key" = "${tokens}/hs256.key";
       "cache-push/token" = "${tokens}/token";
       "cache-signing/secret" = pkgs.writeText "fixture-cache-signing" signingSecret;
     };
@@ -120,6 +130,7 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     ${harness.pythonHelpers}
 
+    import base64
     import time
 
     LOCAL = "${local}"
@@ -176,6 +187,45 @@ pkgs.testers.runNixOSTest {
         node1.succeed(f"nix-store --delete {path} && test ! -e {path}")
         node1.succeed(f"nix-store --realise {path}")
         node1.succeed(f"cmp {path} /tmp/payload")
+
+    with subtest("a push leaves age ciphertext out, and pushes what refers to it"):
+        # A rekeyed directory as agenix-rekey lays it out: the committed fixture's, whose
+        # files are nested (<hash>-shared/canary/value.age, <hash>-per-machine/node1/
+        # wg-ctrl/private.age), with no age file at its top.
+        node1.succeed("cp -r --no-preserve=mode ${./fixtures/agenix/secrets/rekeyed/node1} /tmp/rekeyed")
+        node1.fail("find /tmp/rekeyed -mindepth 1 -maxdepth 1 -name '*.age' | grep -q .")
+        assert node1.succeed("find /tmp/rekeyed -mindepth 3 -type f -name '*.age' | wc -l").strip() == "2"
+        sec = node1.succeed("nix-store --add /tmp/rekeyed").strip()
+        # What a system does with its rekeyed directory: refers to it.
+        expr = ("derivation { name = \"attic-refers\"; system = builtins.currentSystem; builder = \"/bin/sh\";"
+                " args = [ \"-c\" \"echo %s > $out\" ]; secrets = builtins.storePath \"%s\"; stamp = \"%d\"; }"
+                % (sec, sec, time.time_ns()))
+        node1.succeed(f"cat > /tmp/refers.nix <<'EOF'\n{expr}\nEOF")
+        refers = node1.succeed("nix-build --no-out-link /tmp/refers.nix").strip()
+        assert sec in node1.succeed(f"nix-store --query --references {refers}")
+        said = node1.succeed(f"cluster-cache-push {refers} 2>&1")
+        assert f"not pushing {sec}" in said, said
+        assert status(f"{CACHE}/{refers.split('/')[-1].split('-')[0]}.narinfo") == "200"
+        assert status(f"{CACHE}/{sec.split('/')[-1].split('-')[0]}.narinfo") == "404"
+
+    with subtest("the tokens are HS256, good for a year, and one by another key is refused"):
+        def claims(part):
+            return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        token = node1.succeed("cat /run/secrets/shared/cache-push/token").strip()
+        head, body, _ = token.split(".")
+        assert claims(head)["alg"] == "HS256", claims(head)
+        c = claims(body)
+        assert abs(c["exp"] - c["nbf"] - 365 * 86400) < 120, c
+        assert c["https://jwt.attic.rs/v1"] == {"caches": {"cluster": {"r": 1, "w": 1}}}, c
+        node1.succeed(f"grep -qx 'cluster_cache_token_expiry_timestamp_seconds {c['exp']}' {METRICS}/cache_token.prom")
+        forged = open("${tokens}/forged-token").read().strip()
+        assert claims(forged.split(".")[0])["alg"] == "HS256"
+        api = f"{LOCAL}/_api/v1/cache-config/cluster"
+        body = "-H 'content-type: application/json' -d '{\"is_public\": false}'"
+        refused = status(f"-X PATCH -H 'Authorization: Bearer {forged}' {body} {api}")
+        assert refused in ("401", "403"), refused
+        assert status(f"-X DELETE -H 'Authorization: Bearer {forged}' {api}") in ("401", "403")
+        assert status(f"{CACHE}/nix-cache-info") == "200"
 
     with subtest("no token configures or pushes; the node's token does not configure"):
         api = f"{LOCAL}/_api/v1/cache-config/cluster"

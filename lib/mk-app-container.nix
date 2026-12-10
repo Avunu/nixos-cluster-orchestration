@@ -81,7 +81,10 @@ let
         };
         # As an app's own connector (tunnelModule): the edge over the container's GUA
         # unless the app says otherwise. cloudflared reads this as --edge-ip-version.
-        environment.TUNNEL_EDGE_IP_VERSION = app.tunnel.edgeIPVersion;
+        environment = {
+          TUNNEL_EDGE_IP_VERSION = app.tunnel.edgeIPVersion;
+        }
+        // postQuantumEnv pkgs.cloudflared;
       };
     };
 
@@ -169,7 +172,7 @@ let
       ${credsGuestName} = tun.credentials;
     };
 
-  tunnelModule = {
+  tunnelModule = guest: {
     services.cloudflared = {
       enable = true;
       tunnels.${tun.id} = {
@@ -184,13 +187,25 @@ let
     };
     # cloudflared runs under DynamicUser, so reaching the app's socket needs the
     # group that owns its directory.
-    systemd.services."cloudflared-tunnel-${tun.id}".serviceConfig = {
-      SupplementaryGroups = tun.socketGroups;
-      # The journal field contract (modules/logging.nix): `service="tunnel"`
-      # rather than one label value per tunnel UUID.
-      LogExtraFields = [ "APP_SERVICE=tunnel" ];
+    systemd.services."cloudflared-tunnel-${tun.id}" = {
+      serviceConfig = {
+        SupplementaryGroups = tun.socketGroups;
+        # The journal field contract (modules/logging.nix): `service="tunnel"`
+        # rather than one label value per tunnel UUID.
+        LogExtraFields = [ "APP_SERVICE=tunnel" ];
+      };
+      environment = postQuantumEnv guest.config.services.cloudflared.package;
     };
   };
+
+  # tunnel.postQuantum: no classical key exchange with the edge. Only with a
+  # cloudflared that does it over HTTP/2 as well as QUIC (2026.5.0, TUN-10413); an
+  # older one would give up its HTTP/2 fallback for it.
+  postQuantumEnv =
+    cloudflared:
+    lib.optionalAttrs (tun.postQuantum && lib.versionAtLeast cloudflared.version "2026.5.0") {
+      TUNNEL_POST_QUANTUM = "true";
+    };
 
   # Where a secret appears INSIDE the container. The host-side path is wherever
   # agenix decrypted it to (/run/secrets/...); the guest path is

@@ -24,7 +24,7 @@ done | {
   cat
   # Not in the fixture catalogue: the binary cache app tests/attic.nix declares
   # for itself (modules/kinds/attic.nix), whose generators exist only with it.
-  printf 'secrets/shared/%s.age\n' cache-token/rs256.pem cache-signing/secret cache-push/token \
+  printf 'secrets/shared/%s.age\n' cache-token/hs256.key cache-signing/secret cache-push/token \
     cache-s3/access-key cache-s3/secret-key
   # And the probe's own secret in tests/cluster.nix, which its `secrets-follow` changes.
   printf 'secrets/shared/%s.age\n' ci-app-secret/token
