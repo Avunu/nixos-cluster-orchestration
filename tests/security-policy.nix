@@ -1414,6 +1414,16 @@ let
                 identityPath = "/var/lib/volume-identity/secret";
                 hostKeyPath = "/var/lib/initrd-ssh/ssh_host_ed25519_key";
                 hybridHostKeyPath = "/var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key";
+                # A hash of its public half, type and key: a new key is a new contract, and
+                # cluster-upgrade refuses it while the key on the root is not its pair.
+                hybridHostKeySha256 = builtins.hashString "sha256" (
+                  lib.concatStringsSep " " (
+                    lib.take 2 (
+                      lib.splitString " "
+                        c.cluster.secrets.generators.initrd-ssh-pq.files."ssh_host_mldsa44_ed25519_key.pub".value
+                    )
+                  )
+                );
                 espMounts = [
                   "/boot"
                   "/boot-fallback"

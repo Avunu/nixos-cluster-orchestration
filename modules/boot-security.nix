@@ -233,6 +233,7 @@ in
           port = security.initrdSshPort or 2222;
           authorizedKeys = clusterSite.admins;
           hybridHostKeyPath = lib.mkIf hybridPub.exists hybridHostKeyPath;
+          hybridHostKeyPub = lib.mkIf hybridPub.exists hybridPub.value;
         };
         network = {
           wan = {

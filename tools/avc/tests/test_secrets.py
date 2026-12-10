@@ -268,11 +268,30 @@ def test_provision_makes_the_initrds_post_quantum_key_for_an_installed_node_the_
     # is made for node1 as for node2, and placed by hand before the closure that names it.
     _initrd_pq(fleet, monkeypatch, committed_for=())
     said = []
-    monkeypatch.setattr(secrets.ui, "info", lambda m: said.append(m))
+    monkeypatch.setattr(secrets.ui, "say", lambda m: said.append(m))
+    shipped = []
+    monkeypatch.setattr(secrets.ship, "ship", lambda *a, **k: shipped.append(k) or False)
     with ui.scripted([True]):
         actions.find("secrets", "provision").run(fleet, {})
     assert generated == [([("node1", "initrd-ssh-pq"), ("node2", "initrd-ssh-pq")], False)]
-    assert any("install -D -m 0400 /dev/stdin /var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key" in m for m in said), said
+    # The installed node's command, with its name, and none for the one not installed yet,
+    # which its install gives the key.
+    place = "secrets reveal node1:initrd-ssh-pq/ssh_host_mldsa44_ed25519_key | ssh root@node1 install -D -m 0400"
+    assert any(m.startswith("node1: ") and place in m for m in said), said
+    assert not any("node2" in m for m in said), said
+    # Merged before the key is placed, every installed node would refuse each closure: the
+    # pull request is opened and left off auto-merge until then.
+    assert len(shipped) == 1 and "node1" in shipped[0]["hold"] and "node2" not in shipped[0]["hold"], shipped
+
+
+def test_provision_puts_a_change_that_needs_nothing_placed_on_auto_merge(fleet, generated, monkeypatch):
+    # Only node2, not installed, needs the key: its install places it, so nothing waits.
+    _initrd_pq(fleet, monkeypatch, committed_for=("node1",))
+    shipped = []
+    monkeypatch.setattr(secrets.ship, "ship", lambda *a, **k: shipped.append(k) or True)
+    with ui.scripted([True]), pytest.raises(AvcError, match="not provisioned on node1"):
+        actions.find("secrets", "provision").run(fleet, {})
+    assert len(shipped) == 1 and shipped[0]["hold"] is None, shipped
 
 
 def test_provision_does_not_remake_the_initrds_post_quantum_key_git_once_held_for_that_node(fleet, generated, monkeypatch):

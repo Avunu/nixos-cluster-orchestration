@@ -184,6 +184,18 @@ in
       # contracts do not all change with the library.
       // lib.optionalAttrs (boot.ssh.hybridHostKeyPath != null) {
         inherit (boot.ssh) hybridHostKeyPath;
+      }
+      # And a hash of its public half (type and key, no comment: keys do not go in a
+      # closure's text), so that a new key is a new contract too, and cluster-upgrade
+      # refuses it while the key on the root is not its pair: a rotated key that never
+      # reached the node would otherwise deploy, the initrd keep the old one, and
+      # `avc boot unlock` pin the new one.
+      // lib.optionalAttrs (boot.ssh.hybridHostKeyPath != null && boot.ssh.hybridHostKeyPub != null) {
+        hybridHostKeySha256 = builtins.hashString "sha256" (
+          lib.concatStringsSep " " (
+            lib.take 2 (lib.filter (w: w != "") (lib.splitString " " (lib.trim boot.ssh.hybridHostKeyPub)))
+          )
+        );
       };
 
   systemd.services.cluster-upgrade.description = "Pull + apply cluster config from ${d.flakeUrl}#${host}";

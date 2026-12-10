@@ -670,7 +670,7 @@ def identity(ctx: Ctx, node: str) -> None:
     n = ctx.node(node)
     store = secretstore.store(ctx.root)
     with tempfile.TemporaryDirectory(prefix="avc-ssh-", dir=secretstore.runtime_dir()) as control:
-        running = Installer(f"root@{n.host}", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"], Path(control) / "c")
+        running = Installer(f"root@{n.host}", n.ssh_opts, Path(control) / "c")
         try:
             made, recipient, new = node_identity(running, store, node)
             if new:
@@ -763,8 +763,9 @@ def unlock(ctx: Ctx, node: str, ed25519: bool = False) -> None:
         rc = subprocess.run(unlock_argv(host, port, f.name, key_type)).returncode
     if rc != 0:
         hint = (
-            f" If it said no matching host key type, that initrd predates its post-quantum host key: "
-            f"`avc boot unlock {node} --ed25519`"
+            f" If it said no matching host key type, or that the remote host identification has changed, that "
+            f"initrd predates its node's current post-quantum host key (a generation older than it, or one built "
+            f"before a new key was placed): `avc boot unlock {node} --ed25519`"
             if key_type
             else ""
         )

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from avc import ui
 from avc.actions import Arg, action
+from avc.core import node as node_mod
 from avc.core import proc, repo, ship
 from avc.flows import secrets
 from avc.errors import AvcError
@@ -71,8 +74,15 @@ def retry(ctx: Ctx, node: str) -> None:
 
 
 def push_argv(root: Path, node: str, host: str) -> list[str]:
-    """Build `node` from the working tree on this machine and switch it over SSH."""
-    return ["nixos-rebuild", "switch", "--flake", f"{root}#{node}", "--target-host", f"root@{host}"]
+    """Build `node` from the working tree on this machine and switch it over SSH: under the
+    node's hybrid host key alone once the operator's known_hosts has it (node.hybrid_pin),
+    through NIX_SSHOPTS, which is how nixos-rebuild takes ssh options."""
+    argv = ["nixos-rebuild", "switch", "--flake", f"{root}#{node}", "--target-host", f"root@{host}"]
+    pin = node_mod.hybrid_pin(f"root@{host}")
+    if not pin:
+        return argv
+    opts = " ".join(w for w in (os.environ.get("NIX_SSHOPTS", ""), shlex.join(pin)) if w)
+    return ["env", f"NIX_SSHOPTS={opts}", *argv]
 
 
 @action("deploy", "break-glass", "Break-glass push from this working tree", Arg("node", "Node", choices=_nodes))

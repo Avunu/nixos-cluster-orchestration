@@ -56,6 +56,13 @@ PLACE_HYBRID = (
     "install -D -m 0400 /dev/stdin /var/lib/initrd-ssh/ssh_host_mldsa44_ed25519_key`"
 )
 
+def place_command(generator: str, node: str) -> str:
+    """The command that puts `generator`'s key on `node` (FIRST_MADE_ON_INSTALLED)."""
+    if generator != "initrd-ssh-pq":
+        raise AvcError(f"no command places {generator} on a node")
+    return PLACE_HYBRID.strip("`").replace("<node>", node)
+
+
 # Held on an installed node as well as in the repository, and a new value reaches only the
 # repository. The disko hook placed the initrd's host key on the root once, at install, and
 # each new generation's initrd is built from that file; `avc boot unlock` checks the host key
@@ -73,10 +80,12 @@ HELD_ON_THE_NODE = {
     "initrd-ssh-pq": (
         "the initrd's post-quantum SSH host key, placed on each node at install, or by hand on one installed before "
         "the library had it: a new one changes only the repository's copy, `avc boot unlock` then refuses the node's "
-        "initrd, and the pull deploy refuses every closure until the new key is on the node. By hand: a new pair from "
+        "initrd, and the pull deploy refuses every closure until the new key is on the node (a hash of its public half is in "
+        "the boot contract, and cluster-upgrade compares the key on the root with it). By hand: a new pair from "
         "`ssh-keygen -t mldsa44-ed25519`, each half stored with "
         "`avc secrets set <node>:initrd-ssh-pq/ssh_host_mldsa44_ed25519_key` (and `.pub`), then "
-        f"{PLACE_HYBRID}, then deploy. Generations already on the ESP keep the old key"
+        f"{PLACE_HYBRID}, then deploy. Generations already on the ESP keep the old key: "
+        "`avc boot unlock <node> --ed25519` for those"
     ),
     "emergency-access": (
         "the initrd emergency shell's password, whose hash is in every signed initrd: generations already on the "
@@ -105,8 +114,9 @@ BOUND_TO_DATA = {
 # installed node the first time, while git has never held it, and then placed by hand.
 FIRST_MADE_ON_INSTALLED = {
     "initrd-ssh-pq": (
-        "Before the change that adds it deploys, put it on each installed node: "
-        f"{PLACE_HYBRID}. Until then the pull deploy refuses the closure (README, Post-quantum SSH)"
+        "Its pull request is opened and not put on auto-merge: before it merges, put it on each installed node "
+        "(the commands are printed below), then `avc deploy ship`. Merged first, the pull deploy refuses every "
+        "closure until the key is placed (README, Post-quantum SSH)"
     ),
 }
 
@@ -393,7 +403,17 @@ def provision(ctx: Ctx) -> None:
         _stored(ctx)
         names = sorted({g for _, g in targets})
         _say_restarts(ctx, names)
-        ship.ship(ctx, f"feat(secrets): provision {', '.join(names)}", paths=["secrets/"])
+        # A key the library gained after a node was installed has to be on that node before
+        # the change that names it merges: merged first, every node refuses each closure
+        # until it is placed (lib/cluster-upgrade.nix). So that pull request is left off
+        # auto-merge, and avc says what to place where.
+        to_place = sorted((m, g) for m, g in targets if g in FIRST_MADE_ON_INSTALLED and m in ctx.installed and g in fresh_on[m])
+        hold = None
+        if to_place:
+            for m, g in to_place:
+                ui.say(f"{m}: {place_command(g, m)}")
+            hold = f"first put {', '.join(sorted({g for _, g in to_place}))} on {', '.join(sorted({m for m, _ in to_place}))}, as printed above"
+        ship.ship(ctx, f"feat(secrets): provision {', '.join(names)}", paths=["secrets/"], hold=hold)
     if held:
         raise AvcError(f"not provisioned on {', '.join(held)}: see above")
 

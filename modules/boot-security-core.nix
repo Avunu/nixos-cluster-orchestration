@@ -940,6 +940,19 @@ in
           Null: the initrd has the ed25519 key only.
         '';
       };
+      hybridHostKeyPub = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "ssh-mldsa44-ed25519 AAAA… initrd-host";
+        description = ''
+          The public half of the key at hybridHostKeyPath, as the repository holds it: the
+          boot contract carries its hash (modules/pull-deploy.nix), and the pull deploy refuses a
+          closure whose contract changes while the key on the root is not its pair
+          (lib/cluster-upgrade.nix). Without it a new key that never reached the node would
+          deploy, the initrd would keep the old one, and `avc boot unlock` would pin the
+          new one. Null: only that the file exists is checked.
+        '';
+      };
       authorizedKeys = mkOption {
         type = types.nonEmptyListOf types.str;
         description = "Operators' SSH public keys.";
