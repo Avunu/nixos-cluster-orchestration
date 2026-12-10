@@ -794,9 +794,8 @@ pkgs.testers.runNixOSTest {
             after_reload = psk_of(node2, "node1")
             node2.succeed("systemctl restart systemd-networkd")
             node2.wait_until_succeeds(f"{WG} show {MESH_IF} preshared-keys | grep -qF '{new}'", timeout=60)
-            # The session made with the old key lives until its next handshake (WireGuard
-            # rekeys within two minutes, and drops a session after three), then the pair
-            # is down both ways.
+            # Down both ways. Seconds, in this test; at most, the session made with the old
+            # key lives until WireGuard drops it, three minutes.
             start = time.monotonic()
             down = False
             while time.monotonic() - start < 240:
