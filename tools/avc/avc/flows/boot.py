@@ -2,7 +2,7 @@
 a node off a closure that did not survive a reboot.
 
 The order of a fresh install is the README's "Installing a node": preflight, install (which
-makes the node's age identity on its TPM, and leaves each leg a TPM slot bound to no PCR and
+makes the node's age identity, sealed by its TPM, and leaves each leg a TPM slot bound to no PCR and
 a slot for the recovery key), a first boot nobody types into, enroll, reboot, bind (the TPM
 slot sealed to PCR 7), reboot. Each command runs one step and says what comes next.
 
@@ -183,12 +183,14 @@ def preflight(ctx: Ctx, node: str) -> None:
 #      system's host keys (nixos-images' kexec `run` copies /etc/ssh/ssh_host_* into the
 #      installer's initrd, and its restore-remote-access module puts them back).
 #   2. `avc boot stage <node>`, started by the installer as its pre-install hook:
-#        - the node's age identity, made on its TPM (age-plugin-tpm), or the one from the
-#          last install if this TPM still holds its key;
-#        - a new recipient shown and confirmed, then it and its identity file (encrypted to
-#          the operators) written to the repository, and every secret the node reads
-#          rekeyed to it;
-#        - the identity file staged for the new root;
+#        - the node's age identity: a new post-quantum one (`age-keygen -pq`) sealed by the
+#          machine's TPM (`cluster-age-identity`, lib/age.nix), or, for a node that has an
+#          age-plugin-tpm identity, the one from the last install if this TPM still
+#          holds its key;
+#        - a new recipient shown and confirmed, then written to the repository, and every
+#          secret the node reads rekeyed to it. A sealed identity is kept nowhere else: it
+#          opens on this TPM only, and a reinstall makes a new one;
+#        - the identity staged for the new root;
 #        - the partitioning secrets decrypted for the installer's /run.
 #   3. disko, nixos-install, reboot. The flake is evaluated only now, so the closure that
 #      is installed holds the secrets the node can decrypt.
@@ -197,6 +199,9 @@ def preflight(ctx: Ctx, node: str) -> None:
 # that is the kernel and the TPM driver that will format the disks and enroll the TPM slot a
 # moment later, it has Nix, so the plugin is the one this library pins and not a static
 # build kept beside it, and a rescue system's kernel need not have a TPM driver at all.
+# The identity is sealed with --with-key=tpm2 (no host key: the installer's is gone with
+# it) and to no PCR (PCR 7 moves when the node enrolls its own Secure Boot keys), so the
+# system installed a moment later opens it, and goes on opening it (lib/age.nix).
 
 # Set by `install` for the hook, which the installer starts: what its ssh takes besides
 # the pinned host key (an identity file). The pin itself is hostpin.PIN_ENV.
@@ -205,11 +210,12 @@ INSTALL_SSH_ENV = "AVC_INSTALL_SSH"
 SELF_ENV = "AVC"
 # Extra arguments for nixos-anywhere, for a site that needs them (--kexec <tarball>, …).
 INSTALL_ARGS_ENV = "AVC_INSTALL_ARGS"
-# The store paths copied to the installer (lib/avc.nix): age, and its TPM plugin.
-AGE_ENV = "AVC_AGE"
-AGE_TPM_ENV = "AVC_AGE_PLUGIN_TPM"
-
-RECIPIENT = re.compile(r"^# (?:Recipient|public key): (\S+)$", re.M)
+# The store path copied to the machine a node's identity is made on (lib/avc.nix,
+# lib/age.nix `node`): the node's own `age` (age-plugin-tpm, and a sealed identity opened
+# through systemd-creds) and `cluster-age-identity`, which makes and seals one.
+NODE_AGE_ENV = "AVC_NODE_AGE"
+# Where a sealed identity goes when the export does not say (modules/secrets.nix).
+SEALED_IDENTITY_PATH = "/var/lib/cluster-secrets/identity.cred"
 
 NOTHING_SENT = "Nothing was sent to it, and nothing on its disks, on its TPM or in the repository was changed."
 
@@ -412,7 +418,8 @@ def install_pinned(
         raise AvcError(
             f"the install of {node} ended with status {rc}. Before the partitioning nothing on the disks has changed; "
             "after it, run it again from the rescue system: it formats again. What it wrote under secrets/ is "
-            f"{node}'s recipient and what was rekeyed to it, and the next run uses the same identity if the TPM still has it."
+            f"{node}'s recipient and what was rekeyed to it; the next run makes a new identity and rekeys again "
+            "(an age-plugin-tpm identity the TPM still has is used again)."
         )
 
 
@@ -493,11 +500,11 @@ class Installer:
         subprocess.run(["ssh", *self.opts, "-O", "exit", self.target], capture_output=True)
 
 
-def _tools() -> tuple[str, str]:
-    age, plugin = os.environ.get(AGE_ENV), os.environ.get(AGE_TPM_ENV)
-    if not age or not plugin:
-        raise AvcError(f"{AGE_ENV} and {AGE_TPM_ENV} are not set: run avc from `nix run .#avc` or the devShell (lib/avc.nix)")
-    return age, plugin
+def _tools() -> str:
+    tools = os.environ.get(NODE_AGE_ENV)
+    if not tools:
+        raise AvcError(f"{NODE_AGE_ENV} is not set: run avc from `nix run .#avc` or the devShell (lib/avc.nix)")
+    return tools
 
 
 WAIT_FOR_TPM = (
@@ -506,51 +513,122 @@ WAIT_FOR_TPM = (
 )
 
 
-def identity_works(installer: Installer, store: secretstore.Store, age: str, plugin: str, identity: str, recipient: str) -> bool:
-    """Whether this machine's TPM holds the key `identity` names: a value encrypted here to
-    the recipient, decrypted there. The identity goes in on stdin and is written nowhere."""
+def post_quantum(recipient: str | None) -> bool:
+    """Whether a node's recipient is a sealed, post-quantum identity's (modules/secrets.nix,
+    `identityKind`): `age1pq1`. Anything else is an age-plugin-tpm key's."""
+    return bool(recipient) and recipient.startswith("age1pq1")
+
+
+def sealed_identity_path(store: secretstore.Store, node: str) -> str:
+    return store.export[node].get("sealedIdentityPath") or SEALED_IDENTITY_PATH
+
+
+@dataclasses.dataclass(frozen=True)
+class NodeIdentity:
+    """What opens a node's secrets, found or made on the machine `node_identity` reached.
+
+    `handle` is an age-plugin-tpm identity file (the repository's copy, which this TPM
+    still answers for). `sealed` is a new post-quantum identity sealed by this TPM, the
+    credential base64-encoded: useless on any other machine. Neither, for a sealed
+    identity that is already in place on the machine."""
+
+    recipient: str
+    new: bool
+    handle: str | None = None
+    sealed: str | None = None
+
+
+def identity_works(
+    installer: Installer, store: secretstore.Store, tools: str, recipient: str, *, handle: str | None = None, cred: str | None = None
+) -> bool:
+    """Whether this machine opens what is encrypted to `recipient`: a value encrypted here,
+    decrypted there by the node's own age, with an age-plugin-tpm identity file (`handle`,
+    on stdin and written nowhere but /run) or the sealed identity at `cred` on it."""
     nonce = os.urandom(16).hex()
     ciphertext = base64.b64encode(store.encrypt(nonce.encode(), ["-r", recipient])).decode()
+    given = 'cat > "$d/identity"; ' if handle is not None else ""
+    ident = '"$d/identity"' if handle is not None else shlex.quote(cred or "")
     script = (
-        "set -eu; d=$(mktemp -d -p /run); trap 'rm -rf \"$d\"' EXIT; cat > \"$d/identity\"; "
+        f"set -eu; d=$(mktemp -d -p /run); trap 'rm -rf \"$d\"' EXIT; {given}"
         f"printf %s {shlex.quote(ciphertext)} | base64 -d > \"$d/ciphertext\"; "
-        f"PATH={shlex.quote(plugin)}/bin:$PATH {shlex.quote(age)}/bin/age -d -i \"$d/identity\" \"$d/ciphertext\""
+        f"{shlex.quote(tools)}/bin/age -d -i {ident} \"$d/ciphertext\""
     )
-    p = installer.run(script, input=identity.rstrip() + "\n", check=False)
+    p = installer.run(script, input=handle.rstrip() + "\n" if handle is not None else None, check=False)
     return p.returncode == 0 and p.stdout.strip() == nonce
 
 
-def node_identity(installer: Installer, store: secretstore.Store, node: str) -> tuple[str, str, bool]:
-    """(identity file, recipient, new) for the machine `installer` reaches. The one in the
-    repository when this TPM still answers for it (a reinstall: nothing to rekey), else a
-    new one made on the TPM."""
-    age, plugin = _tools()
+def make_sealed(installer: Installer, store: secretstore.Store, tools: str) -> tuple[str, str]:
+    """A new post-quantum identity, made and sealed on this machine's TPM: (recipient, the
+    credential base64-encoded). Its plaintext is never a file, there or here."""
+    d = installer.run("mktemp -d -p /run avc-identity.XXXXXX").stdout.strip()
+    try:
+        cred = f"{d}/identity.cred"
+        made = installer.run(f"{shlex.quote(tools)}/bin/cluster-age-identity new {shlex.quote(cred)}", check=False)
+        recipient = made.stdout.strip()
+        if made.returncode != 0 or not post_quantum(recipient):
+            raise AvcError(f"cluster-age-identity on {installer.target} did not seal an identity to its TPM:\n{(made.stderr or made.stdout).strip()}")
+        if not identity_works(installer, store, tools, recipient, cred=cred):
+            raise AvcError(f"the identity just sealed on {installer.target}'s TPM does not decrypt what is encrypted to it")
+        sealed = installer.run(f"base64 -w0 {shlex.quote(cred)}").stdout.strip()
+    finally:
+        installer.run(f"rm -rf {shlex.quote(d)}", check=False)
+    return recipient, sealed
+
+
+def node_identity(installer: Installer, store: secretstore.Store, node: str, pq: bool = False) -> NodeIdentity:
+    """The identity for the machine `installer` reaches. In order:
+
+      - a sealed identity already at the node's `sealedIdentityPath` that this TPM opens,
+        when the repository's recipient is post-quantum or `pq` asks for one (a running
+        node; an installer has none);
+      - the age-plugin-tpm identity the repository keeps, when its recipient is that kind,
+        `pq` does not ask otherwise, and this TPM still answers for it (a reinstall:
+        nothing to rekey);
+      - else a new post-quantum identity, sealed by this TPM."""
+    tools = _tools()
     if installer.run(WAIT_FOR_TPM, check=False).returncode != 0:
         raise AvcError(f"{installer.target} has no TPM (/dev/tpmrm0): enable it in the firmware. Nothing on its disks was changed.")
-    with ui.spin("copying age and its TPM plugin to the installer"):
-        installer.copy([age, plugin])
+    with ui.spin("copying the node's age to the machine"):
+        installer.copy([tools])
+    committed = store.recipient(node)
+    sealed_at = sealed_identity_path(store, node)
+    if (pq or post_quantum(committed)) and installer.run(f"test -s {shlex.quote(sealed_at)}", check=False).returncode == 0:
+        r = installer.run(f"{shlex.quote(tools)}/bin/cluster-age-identity recipient {shlex.quote(sealed_at)}", check=False)
+        there = r.stdout.strip()
+        if r.returncode == 0 and post_quantum(there) and identity_works(installer, store, tools, there, cred=sealed_at):
+            if there == committed:
+                ui.ok(f"{node}'s sealed identity at {sealed_at} opens on its TPM and is the repository's: it is kept, not replaced")
+                return NodeIdentity(there, False)
+            ui.warn(f"{node} already has a sealed identity at {sealed_at}, opened by its TPM, that the repository does not name: it is used")
+            return NodeIdentity(there, True)
+        ui.warn(f"{node}'s sealed identity at {sealed_at} does not open on this TPM (cleared, or another machine's): a new one is made")
     kept = store.node_identity(node)
-    recipient = store.recipient(node)
-    if kept is not None and recipient is not None:
-        if identity_works(installer, store, age, plugin, kept, recipient):
+    if not pq and kept is not None and committed is not None and not post_quantum(committed):
+        if identity_works(installer, store, tools, committed, handle=kept):
             ui.ok(f"{node}'s TPM still holds its age key: the identity in the repository is kept, and nothing is rekeyed")
-            return kept, recipient, False
+            return NodeIdentity(committed, False, handle=kept)
         ui.warn(f"{node}'s identity in the repository does not work on this TPM (cleared, or another machine): a new one is made")
-    made = installer.run(f"{shlex.quote(plugin)}/bin/age-plugin-tpm --generate").stdout
-    found = RECIPIENT.search(made)
-    if found is None or not any(line and not line.startswith("#") for line in made.splitlines()):
-        raise AvcError(f"age-plugin-tpm on {installer.target} did not print an identity and its recipient")
-    recipient = found.group(1)
-    if not identity_works(installer, store, age, plugin, made, recipient):
-        raise AvcError(f"the identity just made on {installer.target}'s TPM does not decrypt what is encrypted to it")
-    return made, recipient, True
+    recipient, sealed = make_sealed(installer, store, tools)
+    return NodeIdentity(recipient, True, sealed=sealed)
+
+
+def unfinished(store: secretstore.Store, node: str) -> str | None:
+    """What an earlier `avc boot identity` that wrote the node's recipient to the working
+    tree did not get to, or None: the rekey (a rekeyed file the recipient names is missing,
+    or an old one is left), or the commit (the recipient is not the one git's HEAD has)."""
+    r = store.readiness(node)
+    if r.unrekeyed or r.orphaned:
+        return "rekeying what it reads to its recipient"
+    if not store.recipient_committed(node):
+        return "committing its recipient and opening the pull request"
+    return None
 
 
 def confirm_recipient(node: str, recipient: str, where: str) -> None:
     """A new identity: everything `node` reads is about to be encrypted to a recipient that
     `where` printed. Shown, and confirmed by a person: --yes does not answer, and without a
     terminal it is refused. An identity the repository already holds asks nothing."""
-    ui.warn(f"{where} made a new age identity for {node}, on its TPM. Its recipient:")
+    ui.warn(f"{where} has a new age identity for {node}, sealed by its TPM. Its recipient:")
     ui.say(recipient)
     ui.say(f"Every secret {node} reads, the fleet's shared keys among them, is about to be encrypted to it and written to the repository.")
     refusal = f"Nothing was rekeyed or written to the repository, and nothing on {node}'s disks was changed."
@@ -589,20 +667,24 @@ def stage_node(
     if secretstore.filesystem(disk_keys) not in secretstore.RAM_FILESYSTEMS:
         raise AvcError(f"{disk_keys} is not on a tmpfs: a disk secret is never written to a disk. Nothing was partitioned.")
 
-    identity, recipient, new = node_identity(installer, store, node)
-    if new:
+    ident = node_identity(installer, store, node)
+    if ident.new:
         # Before the repository or a single secret is touched.
-        (confirm or confirm_recipient)(node, recipient, installer.target)
-        store.set_node_identity(node, identity, recipient)
+        (confirm or confirm_recipient)(node, ident.recipient, installer.target)
+        store.set_node_identity(node, ident.handle, ident.recipient)
     # Rekeyed before the build, which is the installer's next step: the closure it installs
     # is the first one this node boots, and it must hold what the node can decrypt.
     (rekey or store.rekey)()
 
     cfg = store.export[node]
-    _stage_file(extra_files, cfg["identityPath"], identity.encode())
+    if ident.sealed is not None:
+        # The closure built next reads the new recipient, and with it looks here.
+        _stage_file(extra_files, sealed_identity_path(store, node), base64.b64decode(ident.sealed))
+    elif ident.handle is not None:
+        _stage_file(extra_files, cfg["identityPath"], ident.handle.encode())
     for g, f in partitioning:
         _stage_file(disk_keys, cfg["generators"][g.name]["files"][f.name]["path"], store.decrypt(g.path(store.root, f)))
-    return recipient
+    return ident.recipient
 
 
 @action(
@@ -658,39 +740,69 @@ def staging(extra_files: Path, disk_keys: Path) -> Iterator[list[str]]:
 @action(
     "boot",
     "identity",
-    "Make a node's age identity on its TPM again (the TPM was cleared or replaced, or the identity file is gone)",
+    "Make a node's age identity on its TPM again (the TPM was cleared or replaced, the identity is gone), or --pq: a post-quantum one in place of its age-plugin-tpm key",
     Arg("node", "Node", choices=_nodes),
+    Arg("pq", "Replace an age-plugin-tpm identity with a post-quantum one sealed by the TPM", flag=True),
 )
-def identity(ctx: Ctx, node: str) -> None:
-    """A node that boots and decrypts none of its secrets: its TPM no longer holds the key
-    its identity file names, or the file is gone from its disk. On the running node, the
-    same step an install takes: the identity in the repository when this TPM still answers
-    for it (the file is put back, nothing else changes), else a new one, its recipient
-    committed and everything the node reads rekeyed to it."""
+def identity(ctx: Ctx, node: str, pq: bool = False) -> None:
+    """On the running node, the step an install takes. A node that boots and decrypts none
+    of its secrets: its TPM no longer opens its identity, or the identity is gone from its
+    disk. An age-plugin-tpm identity the repository holds and this TPM still answers for is
+    put back (nothing else changes); otherwise a new post-quantum identity is sealed by the
+    TPM, its recipient committed and everything the node reads rekeyed to it.
+
+    With --pq, a node that has an age-plugin-tpm identity moves to a sealed post-quantum
+    one: sealed on the node, beside the old one, which the running closure goes on
+    decrypting with until the closure built from this change is deployed."""
     n = ctx.node(node)
     store = secretstore.store(ctx.root)
+    old = store.recipient(node)
+    converting = pq and old is not None and not post_quantum(old)
+    sealed_at = sealed_identity_path(store, node)
     with tempfile.TemporaryDirectory(prefix="avc-ssh-", dir=secretstore.runtime_dir()) as control:
         running = Installer(f"root@{n.host}", n.ssh_opts, Path(control) / "c")
         try:
-            made, recipient, new = node_identity(running, store, node)
-            if new:
+            ident = node_identity(running, store, node, pq=pq)
+            if ident.new:
                 # Before the node, the repository or a secret is touched.
-                confirm_recipient(node, recipient, running.target)
-            path = store.export[node]["identityPath"]
-            running.run(f"install -D -m 0400 /dev/stdin {shlex.quote(path)}", input=made.rstrip() + "\n")
+                confirm_recipient(node, ident.recipient, running.target)
+            if ident.sealed is not None:
+                running.run(f"base64 -d | install -D -m 0400 /dev/stdin {shlex.quote(sealed_at)}", input=ident.sealed)
+            elif ident.handle is not None and not ident.new:
+                path = store.export[node]["identityPath"]
+                running.run(f"install -D -m 0400 /dev/stdin {shlex.quote(path)}", input=ident.handle.rstrip() + "\n")
         finally:
             running.close()
-    if not new:
-        ui.ok(f"{node}'s identity file is back at {path}: its secrets decrypt at the next activation (a deploy, or a reboot)")
-        return
-    store.set_node_identity(node, made, recipient)
+    if not ident.new:
+        if ident.handle is not None:
+            ui.ok(f"{node}'s identity file is back at {path}: its secrets decrypt at the next activation (a deploy, or a reboot)")
+            return
+        stopped = unfinished(store, node)
+        if stopped is None:
+            return
+        # The sealed identity is the working tree's, and an earlier run stopped after writing
+        # it there: finish what it left, rather than call it done.
+        ui.warn(f"an earlier `avc boot identity {node}` stopped before {stopped}: this run finishes it")
+        head = store.recipient_at_head(node)
+        converting = head is not None and not post_quantum(head)
+    else:
+        store.set_node_identity(node, ident.handle, ident.recipient)
     store.rekey()
-    ui.ok(f"{node} has a new identity ({recipient}), and what it reads is rekeyed to it")
-    ui.warn(
-        f"{node} holds none of its secrets until a closure built from this tree is on it, and without them it cannot "
-        f"pull one: `avc deploy break-glass {node}` applies the working tree over SSH"
-    )
-    ship.ship(ctx, f"feat(secrets): {node}'s new age identity, and what it reads rekeyed to it", paths=["secrets/"])
+    ui.ok(f"{node} has a new post-quantum identity ({ident.recipient}) at {sealed_at}, and what it reads is rekeyed to it")
+    if converting:
+        ui.say(
+            f"Its age-plugin-tpm identity stays where it is, and the closure {node} runs keeps decrypting with it, until "
+            f"the closure built from this change is deployed (merge it, or `avc deploy break-glass {node}`). Leave the old "
+            "identity file there while a rollback to an older generation may be wanted; README, \"Post-quantum\"."
+        )
+        message = f"feat(secrets): {node}'s post-quantum age identity, sealed by its TPM, and what it reads rekeyed to it"
+    else:
+        ui.warn(
+            f"{node} holds none of its secrets until a closure built from this tree is on it, and without them it cannot "
+            f"pull one: `avc deploy break-glass {node}` applies the working tree over SSH"
+        )
+        message = f"feat(secrets): {node}'s new age identity, and what it reads rekeyed to it"
+    ship.ship(ctx, message, paths=["secrets/"])
 
 
 # ── unlock ──────────────────────────────────────────────────────────────────

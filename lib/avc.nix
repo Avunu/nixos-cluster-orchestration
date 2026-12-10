@@ -17,11 +17,9 @@
 let
   python = pkgs.python3;
   # The operators' keys are YubiKeys and a node's is its TPM's (modules/secrets.nix): age
-  # finds a plugin on PATH, so the two come with the binary.
-  age = pkgs.age.withPlugins (ps: [
-    ps.age-plugin-yubikey
-    ps.age-plugin-tpm
-  ]);
+  # finds a plugin on PATH, so the two come with the binary. Go age, as `agenix rekey`
+  # runs it, with age-plugin-yubikey 0.6.0 (lib/age.nix).
+  age = (import ./age.nix { inherit pkgs; }).operator;
   cloudTofu = pkgs.opentofu.withPlugins (ps: [
     ps.ovh_ovh
     ps.aminueza_minio
@@ -67,14 +65,13 @@ python.pkgs.buildPythonApplication {
   # Python apps) a "--prefix X : y" string stays a single arg and makeWrapper
   # rejects it.
   makeWrapperArgs = [
-    # What `avc boot stage` copies into the installer a node is booted into, to make the
-    # node's age identity on its TPM there (tools/avc/avc/flows/boot.py).
+    # What `avc boot stage` copies into the installer a node is booted into, and `avc
+    # boot identity` to a running node, to make the node's age identity on its TPM there
+    # (tools/avc/avc/flows/boot.py): a node's own age and `cluster-age-identity`
+    # (lib/age.nix).
     "--set-default"
-    "AVC_AGE"
-    "${pkgs.age}"
-    "--set-default"
-    "AVC_AGE_PLUGIN_TPM"
-    "${pkgs.age-plugin-tpm}"
+    "AVC_NODE_AGE"
+    "${(import ./age.nix { inherit pkgs; }).node { }}"
     "--prefix"
     "PATH"
     ":"

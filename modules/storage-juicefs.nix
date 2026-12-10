@@ -446,7 +446,7 @@ in
       # `cloud.ovh`. Shared: any node may be the one the app runs on.
       #
       # NEVER regenerate the key: as `juicefs-rsa` (modules/vars.nix), for this app's
-      # files alone.
+      # files alone. Nor export its public key, by the invariant there.
       cluster.secrets.generators = lib.listToAttrs (
         lib.concatMap (app: [
           (lib.nameValuePair (jfs.appKeyGenerator app) {

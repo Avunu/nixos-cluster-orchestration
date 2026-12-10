@@ -13,10 +13,11 @@
 #   installer A rescue boot of those disks on some other machine (tests/lib/boot-harness.nix).
 #
 # What runs is the real thing: `deploy` kexecs the rescue system into the NixOS installer,
-# runs the hook, and then partitions and installs. The hook makes the node's age identity
-# on the machine's TPM, writes the recipient and the encrypted identity file to the site,
-# rekeys what the node reads, stages the identity file for the new root and decrypts the
-# partitioning secrets into a tmpfs, from where nixos-anywhere sends them into the
+# runs the hook, and then partitions and installs. The hook makes the node's post-quantum
+# age identity and seals it with the machine's TPM, writes the recipient (and nothing of the
+# identity) to the site, rekeys what the node reads, stages the sealed identity for the new
+# root and decrypts the partitioning secrets into a tmpfs, from where nixos-anywhere sends
+# them into the
 # installer's memory. disko runs the layout's hooks there: a key that never leaves that
 # memory formats each leg, enrolls a TPM slot bound to no PCR and adds the recovery key,
 # and is removed.
@@ -72,6 +73,8 @@ let
   };
   system = pkgs.stdenv.hostPlatform.system;
   fixture = import ./fixtures/agenix;
+  # What the hook copies to the installer to make and seal the node's identity (lib/age.nix).
+  nodeAge = (import ../lib/age.nix { inherit pkgs; }).node { };
   canary = "CANARY-install-node";
   site = "/root/site";
   # Where this test's node reads the one secret it is given. See the header.
@@ -141,7 +144,7 @@ let
         recipient = null;
         recipientStoredAs = "secrets/recipients/target.pub";
         identityStoredAs = "secrets/identities/target.age";
-        inherit (nodes.target.cluster.secrets) identityPath;
+        inherit (nodes.target.cluster.secrets) identityPath identityKind sealedIdentityPath;
         masterIdentities = [
           {
             identity = "/root/master-identity.txt";
@@ -311,14 +314,12 @@ harness.mkTest {
       virtualisation.additionalPaths = [
         nodes.target.system.build.toplevel
         nodes.target.system.build.diskoScript
-        pkgs.age
-        pkgs.age-plugin-tpm
+        nodeAge
       ];
       nix.settings.experimental-features = [ "nix-command" ];
       nix.settings.substituters = lib.mkForce [ ];
       environment.systemPackages = [
         pkgs.age
-        pkgs.age-plugin-tpm
         pkgs.jq
       ];
       environment.etc."install-test/kexec-installer.tar.gz".source = kexecInstaller;
@@ -346,14 +347,14 @@ harness.mkTest {
     DEPLOY = "${(project nodes).apps.${system}.deploy.program}"
     INSTALL_RUN = "${lib.getExe installRun}"
     KEXEC = "/etc/install-test/kexec-installer.tar.gz"
-    AGE = "${pkgs.age}"
-    AGE_PLUGIN_TPM = "${pkgs.age-plugin-tpm}"
+    NODE_AGE = "${nodeAge}"
     MASTER_IDENTITY = "${fixture.masterIdentity}"
     MASTER_PUB = "${fixture.masterPubkey}"
     SITE = "${site}"
     CANARY = "${canary}"
     CANARY_PATH = "${nodes.target.age.secrets."shared/canary/value".path}"
     NODE_IDENTITY_PATH = "${nodes.target.cluster.secrets.identityPath}"
+    NODE_IDENTITY_TOOL = "${builtins.dirOf nodes.target.age.ageBin}/cluster-age-identity"
     REKEYED_ON_NODE = "${rekeyedOnNode}"
   '';
 

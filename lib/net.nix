@@ -60,6 +60,17 @@ rec {
   meshOverhead = 80;
   meshPrefix = 24;
   meshPort = topology: topology.mesh.port or meshDefaultPort;
+  # The generator of the preshared key of the link between two nodes
+  # (modules/mesh-control.nix): one per pair, the same name from either end.
+  meshPskGenerator =
+    a: b:
+    let
+      s = lib.sort lib.lessThan [
+        a
+        b
+      ];
+    in
+    "wg-ctrl-psk-${lib.elemAt s 0}-${lib.elemAt s 1}";
   # The default follows the control VLAN: 8920 at 9000, 1420 at 1500 (D25).
   meshMtu = topology: topology.mesh.mtu or (topology.vlans.control.mtu - meshOverhead);
   # <first three octets of mesh.subnet>.<index>. The subnet is asserted to be a /24

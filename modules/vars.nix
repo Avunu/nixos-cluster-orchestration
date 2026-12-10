@@ -180,6 +180,16 @@ in
     #
     # PKCS8 (OpenSSL 3's genrsa writes it), which JuiceFS accepts [RAN]. No
     # punctuation in the passphrase: it is exported into a shell environment.
+    #
+    # INVARIANT: never export the public key (`openssl rsa -pubout`, `openssl pkey
+    # -pubout`), print the modulus, or put either anywhere: no var, no file, no log.
+    # Each object in the bucket is AES-256-GCM under a key wrapped with RSA-OAEP to
+    # this key, and RSA is what a quantum computer breaks. With the modulus unknown
+    # there is nothing to run Shor's algorithm on, so a copy of the bucket alone, kept
+    # for later, stays useless. Its secrecy is the guarantee, not RSA's strength.
+    # (What still holds the PEM, under the passphrase: the volume's format record in
+    # the metadata database, and the metadata dumps above.) The same goes for each
+    # app's `<app>-jfs` key (modules/storage-juicefs.nix).
     juicefs-rsa = {
       share = true;
       files."rsa.pem" = { };
@@ -365,6 +375,8 @@ in
     # secret). Regenerating it is a rotation: commit it, and both this node and every
     # peer must switch before the mesh between them works again
     # (`one-sided-key-change-recovers`). Mark it manual in the rotation policy.
+    # Each link's preshared key, one per pair of nodes (`wg-ctrl-psk-<a>-<b>`), is
+    # declared by modules/mesh-control.nix, which knows the pairs.
     wg-ctrl = {
       files.private = {
         owner = "systemd-network";

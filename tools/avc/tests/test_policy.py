@@ -61,6 +61,20 @@ def test_unmatched_is_safe(pol, index):
     assert pol.verdict("demo-erp-cf", index).allowed
 
 
+def test_a_mesh_links_preshared_key_is_manual_without_a_rule(pol, index):
+    # A policy copied from the template before the rule existed has none.
+    assert not any(r.match == "wg-ctrl-psk-*" for r in pol.rules)
+    v = pol.verdict("wg-ctrl-psk-node1-node2", index)
+    assert not v.allowed and v.manual and v.label.endswith("manual[/]")
+    assert len(v.reasons) == 1
+    assert policy.Policy(rules=()).verdict("wg-ctrl-psk-node1-node2", index).manual
+    # The site's own rule is the one reason given, not the built-in one as well.
+    own = policy.parse(tomllib.loads('[[rule]]\nmatch = "wg-ctrl-psk-*"\nmanual = true\nreason = "ours"\n'))
+    assert own.verdict("wg-ctrl-psk-node1-node2", index).reasons == ("ours",)
+    # The private key is not caught by the glob.
+    assert pol.verdict("wg-ctrl", index).allowed
+
+
 def test_defaults(pol):
     assert pol.max_age_days == 90
 
@@ -74,3 +88,4 @@ def test_the_repository_policy_parses_and_blocks_what_must_never_rotate(repo_roo
     assert pol.verdict("nomad-acl", index).manual
     assert pol.verdict("wp-blog-api", index).via == "site r2-rotate"
     assert pol.verdict("github-token", index).allowed
+    assert pol.verdict("wg-ctrl-psk-node1-node2", index).manual

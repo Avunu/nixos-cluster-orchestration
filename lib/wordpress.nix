@@ -11,9 +11,11 @@
 #                                    never `sync`). Versioned, and its user cannot
 #                                    delete a version: what a compromised site deletes
 #                                    in R2 stays here for noncurrentDays.
-#   <prefix>-wordpress-dev-restore   each site's nightly database dump, gzipped, for a
-#                                    developer's `wp restore` (wordpress-nix devenv),
-#                                    whose read key opens this bucket and no other.
+#   <prefix>-wordpress-dev-restore   each site's nightly database dump, gzipped and
+#                                    encrypted with age to the dev-restore recipient,
+#                                    for a developer's `wp restore` (wordpress-nix
+#                                    devenv), whose read key opens this bucket and no
+#                                    other.
 { lib }:
 let
   prefix = os: os.appBucketPrefix or os.juicefsBucket;
@@ -29,6 +31,10 @@ let
     # every node: the backup runs on whichever node runs the site. Never in a container.
     mediaMirrorGenerator = "wordpress-media-mirror";
     devRestoreGenerator = "wordpress-dev-restore";
+    # The dumps' age key: a post-quantum identity (`age-keygen -pq`) that no node holds,
+    # and its `age1pq1` recipient, public, which the host encrypts each dump to. What
+    # holds the bucket's key alone (the provider, a leaked read key) reads nothing.
+    devRestoreKeyGenerator = "wordpress-dev-restore-key";
 
     # The apps of the wordpress kind that want each copy.
     mirroredApps =

@@ -345,6 +345,19 @@ let
         "0+60x5000"
       ]
     ] "80h" none)
+    # 0 is a token that lapsed at the epoch; 1e9 lapses decades after the test's clock.
+    (case "CacheTokenExpiring" [
+      [
+        ''cluster_cache_token_expiry_timestamp_seconds{instance="n"}''
+        "0x200"
+      ]
+    ] "2h" [ (crit "warning") ])
+    (case "CacheTokenExpiring" [
+      [
+        ''cluster_cache_token_expiry_timestamp_seconds{instance="n"}''
+        "1000000000x200"
+      ]
+    ] "2h" none)
     # The state backup is one node's job per app, and that node changes: the newest counts.
     (case "StateBackupStale"
       [
@@ -1105,7 +1118,9 @@ let
     ] "5m" none)
     # A leg sealed to one PCR 7 and booted with another: at once, not a day later.
     (case "Pcr7Changed"
-      [ (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x60") ]
+      [
+        (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x60")
+      ]
       "61m"
       [
         {
@@ -1130,7 +1145,9 @@ let
     # one inside the half hour and one after it, so the quiet one cannot pass on a rule
     # that never fires.
     (case "Pcr7Changed"
-      [ (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x30 1x100") ]
+      [
+        (s ''cluster_boot_seal_pcr7_match{instance="n",device="/dev/disk/by-partlabel/disk-nvme1-luks"}'' "1x60 0x30 1x100")
+      ]
       "75m"
       [
         {
