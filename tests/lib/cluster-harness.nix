@@ -145,6 +145,9 @@ let
     "ovh-s3/secret-key" = s3SecretKey;
     "backup-target/access-key" = s3AccessKey;
     "backup-target/secret-key" = s3SecretKey;
+    # The WordPress dev-restore bucket's pair (tests/wordpress-site-smoke.nix uploads).
+    "wordpress-dev-restore/access-key" = s3AccessKey;
+    "wordpress-dev-restore/secret-key" = s3SecretKey;
     "juicefs-pg/password" = "ci-fixture-juicefs-pg-password";
     # The canary scan's literal (modules/canary-scan.nix). Shaped as the generator makes it,
     # and not a substring of any fixture's store path name, which the journal can show.

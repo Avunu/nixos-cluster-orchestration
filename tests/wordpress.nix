@@ -181,6 +181,42 @@ let
         && lib.hasInfix "RCLONE_CONFIG_MEDIA_NO_CHECK_BUCKET=true" post;
     }
     {
+      # Encrypted in the pipe, between gzip and the upload: no plaintext is written and
+      # none reaches the bucket. The recipient is the fixture's public file, post-quantum.
+      name = "the dev-restore dump is encrypted with age to the age1pq1 recipient before upload";
+      ok =
+        let
+          key = gens.${wordpressLib.devRestoreKeyGenerator}.files;
+        in
+        post != null
+        && lib.hasInfix "-age-${pkgs.age.version}/bin/age -R /nix/store/" post
+        && lib.hasInfix "-wordpress-dev-restore-recipient" post
+        && lib.hasInfix ''rcat "$dest/$(date -u +%Y%m%d-%H%M%S).sql.gz.age"'' post
+        && !(lib.hasInfix ''.sql.gz"'' post)
+        && !(lib.hasInfix "mktemp" post)
+        # The site's own database by name, not whichever `show databases` lists first.
+        && lib.hasInfix "db=${guest.services.wordpress-nix.database.name}" post
+        && !(lib.hasInfix "head -n 1" post)
+        && key.recipient.exists
+        && lib.hasPrefix "age1pq1" key.recipient.value
+        && !(lib.any (a: !a.assertion && lib.hasInfix "post-quantum age recipient" a.message) c.assertions);
+    }
+    {
+      # The identity is the developers': on no node, in no closure; only the recipient
+      # is read at evaluation.
+      name = "the dev-restore key's identity is deployed nowhere; its recipient is public";
+      ok =
+        let
+          g = gens.${wordpressLib.devRestoreKeyGenerator};
+        in
+        g.share
+        && g.files.identity.secret
+        && !g.files.identity.deploy
+        && !g.files.recipient.secret
+        && !(lib.any (f: f.generator == wordpressLib.devRestoreKeyGenerator) c.cluster.secrets.deployed)
+        && !(lib.hasInfix wordpressLib.devRestoreKeyGenerator (builtins.toJSON container.bindMounts));
+    }
+    {
       # A cutover's staging verification sets only WP_HOME: wp-login and wp-admin must
       # follow it, not stay on the domain that still points at the old host.
       name = "WP_SITEURL follows a site's own WP_HOME, and a site's own WP_SITEURL wins";
@@ -240,7 +276,8 @@ let
         bare.clusterApps.demo-site.backup.hostPostCommand == null
         && !(bare.cluster.secrets.generators ? demo-site-media-ro)
         && !(bare.cluster.secrets.generators ? ${wordpressLib.mediaMirrorGenerator})
-        && !(bare.cluster.secrets.generators ? ${wordpressLib.devRestoreGenerator});
+        && !(bare.cluster.secrets.generators ? ${wordpressLib.devRestoreGenerator})
+        && !(bare.cluster.secrets.generators ? ${wordpressLib.devRestoreKeyGenerator});
     }
     {
       # A slot's database is production's, a moment ago: no key to the bucket (read
@@ -279,17 +316,39 @@ let
   ];
 
   failed = lib.filter (x: !x.ok) checks;
+
+  # The key generator as `avc secrets provision` runs it: a post-quantum identity and
+  # its recipient, which a dump encrypted as the host does decrypts with, and whose
+  # header has the hybrid ML-KEM-768 + X25519 stanza and no classical one.
+  keyGen = gens.${wordpressLib.devRestoreKeyGenerator}.finalScript;
 in
-pkgs.runCommand "wordpress-checks" { } (
-  if failed == [ ] then
-    ''
-      echo "${toString (builtins.length checks)} wordpress kind checks passed"
-      touch $out
-    ''
-  else
-    ''
-      echo "FAILED:" >&2
-      ${lib.concatMapStringsSep "\n" (x: ''echo "  - ${x.name}" >&2'') failed}
-      exit 1
-    ''
-)
+pkgs.runCommand "wordpress-checks"
+  {
+    nativeBuildInputs = [
+      pkgs.age
+      pkgs.gzip
+    ];
+  }
+  (
+    if failed == [ ] then
+      ''
+        echo "${toString (builtins.length checks)} wordpress kind checks passed"
+        mkdir gen && out=$PWD/gen ${keyGen}
+        grep -q '^AGE-SECRET-KEY-PQ-1' gen/identity
+        grep -q '^age1pq1' gen/recipient
+        test "$(wc -l < gen/recipient)" = 0
+        echo "INSERT INTO wp_options VALUES ('blogname', 'Fixture');" | gzip -c | age -R gen/recipient > dump.sql.gz.age
+        test "$(head -n 1 dump.sql.gz.age)" = age-encryption.org/v1
+        grep -a -q '^-> mlkem768x25519 ' dump.sql.gz.age
+        ! grep -a -q '^-> X25519 ' dump.sql.gz.age
+        age -d -i gen/identity dump.sql.gz.age | gzip -cd | grep -q "'Fixture'"
+        echo "the dev-restore key generator makes a post-quantum pair that round-trips a dump"
+        touch $out
+      ''
+    else
+      ''
+        echo "FAILED:" >&2
+        ${lib.concatMapStringsSep "\n" (x: ''echo "  - ${x.name}" >&2'') failed}
+        exit 1
+      ''
+  )

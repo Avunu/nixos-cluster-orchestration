@@ -11,6 +11,10 @@
 #   - its journal has no permission error from FrankenPHP, PHP or wp-cli
 #   - backed up, damaged and restored with `cluster-restore --db-only`, the database
 #     is the one backed up
+#   - the backup's dev-restore dump reaches the bucket encrypted with age to the
+#     fixture's post-quantum recipient (an mlkem768x25519 stanza, no classical one),
+#     and, fetched from the bucket and decrypted with the identity as a developer
+#     would, loads back into the site
 #   - a preview slot, started by hand (the pipeline's agent starts them on a real
 #     site): staging, no cron, no S3 key, mail short-circuited, and its home and its
 #     content, plugin and theme URLs taken from whatever hostname the request named
@@ -29,6 +33,13 @@
 }:
 let
   site = mkSite topology;
+  wordpressLib = (import ../lib { inherit lib; }).wordpress;
+  devRestoreBucket = wordpressLib.devRestoreBucket topology.objectStorage;
+  # The identity matching the fixture's committed recipient
+  # (tests/fixtures/secrets/shared/wordpress-dev-restore-key/recipient).
+  devRestoreIdentity = pkgs.writeText "fixture-dev-restore-identity" (
+    (import ./lib/fixture-dev-restore-key.nix).identity + "\n"
+  );
   machine = site.nixosConfigurations.node1;
 
   # The fixture's salts and S3 secret, as env files Bedrock parses: the placeholders
@@ -85,7 +96,8 @@ let
       # proves hostPostCommand, and checks.wordpress what this kind puts in it.
       backup = false;
     };
-    devRestore = false;
+    # On: the nightly dump goes to the stand-in S3, encrypted (the subtest below).
+    devRestore = true;
   };
 
   siteApps =
@@ -139,6 +151,7 @@ pkgs.testers.runNixOSTest {
     ''
       ${harness.pythonHelpers}
 
+      import re
       import shlex
 
       DOMAIN = "${domain}"
@@ -159,6 +172,14 @@ pkgs.testers.runNixOSTest {
       def body(app, path, host=DOMAIN):
           return guest(app, f"curl -sS --max-time 30 --unix-socket /run/wordpress/wp.sock"
                             f" -H 'Host: {host}' -H 'X-Forwarded-Proto: https' http://localhost{path}")
+
+      # rclone's remote <name> on the stand-in S3, with the dev-restore bucket's key.
+      def s3env(name):
+          r = f"RCLONE_CONFIG_{name.upper()}"
+          return (f"{r}_TYPE=s3 {r}_PROVIDER=Other"
+                  f" {r}_ENDPOINT=${topology.objectStorage.endpoint} {r}_REGION=${topology.objectStorage.region}"
+                  f" {r}_ACCESS_KEY_ID=$(cat /run/secrets/shared/wordpress-dev-restore/access-key)"
+                  f" {r}_SECRET_ACCESS_KEY=$(cat /run/secrets/shared/wordpress-dev-restore/secret-key)")
 
       def up(app):
           for unit in ("mysql", "wordpress-migrate", "frankenphp"):
@@ -222,11 +243,40 @@ pkgs.testers.runNixOSTest {
               assert bad not in log, f"{bad} in the journal:\n{log}"
 
       with subtest("backed up, damaged, restored with --db-only"):
+          # The fleet's dev-restore bucket, which `avc cloud apply` makes on a real site;
+          # the host step's key cannot create it.
+          node1.succeed(f"{s3env('d')} ${pkgs.rclone}/bin/rclone mkdir d:${devRestoreBucket}")
+          wan.succeed("test -d /srv/s3/${devRestoreBucket}")
           node1.succeed("cluster-backup demo-site")
+          # The host step's failure does not fail the backup (the snapshot was written),
+          # so look for its own word.
+          node1.succeed("journalctl -u cluster-backup-demo-site --no-pager -o cat | grep -F 'dump uploaded for dev restores, encrypted'")
           wp("demo-site", "option update blogname Damaged")
           node1.succeed("cluster-restore demo-site --db-only --yes")
           up("demo-site")
           assert wp("demo-site", "option get blogname") == "Fixture"
+
+      with subtest("the dev-restore dump is age-encrypted to the post-quantum recipient, and restores"):
+          # The backup above ran the host step, which uploaded this run's dump.
+          folder = "/srv/s3/${devRestoreBucket}/wordpress/demo-site"
+          names = wan.succeed(f"ls {folder}").split()
+          assert len(names) == 1 and re.fullmatch(r"\d{8}-\d{6}\.sql\.gz\.age", names[0]), names
+          obj = f"{folder}/{names[0]}"
+          assert wan.succeed(f"head -n 1 {obj}").strip() == "age-encryption.org/v1"
+          wan.succeed(f"grep -a -q '^-> mlkem768x25519 ' {obj}")
+          wan.fail(f"grep -a -q '^-> X25519 ' {obj}")
+          # Not gzip, so not the plaintext dump: gzip's magic is 1f 8b.
+          assert wan.succeed(f"head -c 2 {obj} | od -An -tx1").split() != ["1f", "8b"]
+          # What a developer's `wp restore` does: fetch it from the bucket with the read
+          # key, decrypt it with the identity, load it.
+          fetch = f"{s3env('d')} ${pkgs.rclone}/bin/rclone cat d:${devRestoreBucket}/wordpress/demo-site/{names[0]}"
+          db = wp("demo-site", "eval 'echo DB_NAME;'")
+          wp("demo-site", "option update blogname Damaged")
+          node1.succeed(f"set -o pipefail; {fetch} | ${pkgs.age}/bin/age -d -i ${devRestoreIdentity}"
+                        f" | ${pkgs.gzip}/bin/gzip -cd | nixos-container run demo-site -- mysql {shlex.quote(db)}")
+          assert wp("demo-site", "option get blogname") == "Fixture"
+          # Without the identity, the object opens to nothing.
+          node1.fail(f"{fetch} | ${pkgs.gzip}/bin/gzip -t")
 
       with subtest("a preview slot: staging, no cron, no S3 key, no mail, home from the request"):
           # What the agent does: clone production's dataset (here an empty one, installed
