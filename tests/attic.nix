@@ -189,7 +189,12 @@ pkgs.testers.runNixOSTest {
         node1.succeed(f"cmp {path} /tmp/payload")
 
     with subtest("a push leaves age ciphertext out, and pushes what refers to it"):
-        node1.succeed("mkdir -p /tmp/rekeyed && printf 'age-encryption.org/v1\\n-> fixture\\n' > /tmp/rekeyed/0123-x.age")
+        # A rekeyed directory as agenix-rekey lays it out: the committed fixture's, whose
+        # files are nested (<hash>-shared/canary/value.age, <hash>-per-machine/node1/
+        # wg-ctrl/private.age), with no age file at its top.
+        node1.succeed("cp -r --no-preserve=mode ${./fixtures/agenix/secrets/rekeyed/node1} /tmp/rekeyed")
+        node1.fail("find /tmp/rekeyed -mindepth 1 -maxdepth 1 -name '*.age' | grep -q .")
+        assert node1.succeed("find /tmp/rekeyed -mindepth 3 -type f -name '*.age' | wc -l").strip() == "2"
         sec = node1.succeed("nix-store --add /tmp/rekeyed").strip()
         # What a system does with its rekeyed directory: refers to it.
         expr = ("derivation { name = \"attic-refers\"; system = builtins.currentSystem; builder = \"/bin/sh\";"

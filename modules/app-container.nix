@@ -231,7 +231,7 @@ let
       };
       postQuantum = mkOption {
         type = types.bool;
-        default = true;
+        default = false;
         description = ''
           Whether the connector refuses a key exchange with Cloudflare's edge
           that is not post-quantum (cloudflared's `--post-quantum`, here
@@ -240,8 +240,11 @@ let
           the classical fallback, so an active attacker can't force one.
           cloudflared 2026.5.0 and later does it over QUIC and HTTP/2 alike;
           an older one would be held to QUIC, losing its HTTP/2 fallback, so
-          with one of those it is not set at all. Turn it off where something
-          on the path (a TLS-inspecting proxy) speaks no post-quantum group.
+          with one of those it is not set at all. Off by default until a live
+          tunnel has been checked with it over QUIC and over HTTP/2 (`--protocol
+          http2`): turned on, a path that speaks no post-quantum group (a
+          TLS-inspecting proxy) loses the tunnel. Turn it on per app, a canary
+          first.
         '';
       };
       socketGroups = mkOption {

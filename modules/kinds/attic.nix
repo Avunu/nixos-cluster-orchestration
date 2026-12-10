@@ -432,8 +432,9 @@ let
           ${local} "$token" > "$work/attic/config.toml"
       )
       # The closure, less what agenix-rekey encrypted to a node: a store path that is
-      # an age file, or a directory with one at its top (the rekeyed directory). The
-      # node that needs it has it from its own evaluation; nobody fetches it.
+      # an age file, or a directory with one anywhere below it (the rekeyed directory,
+      # whose files sit at <hash>-shared/<name>/<file>.age and deeper, as agenix names
+      # them). The node that needs it has it from its own evaluation; nobody fetches it.
       secretLike() {
         local f
         if [ -f "$1" ]; then
@@ -445,7 +446,7 @@ let
         else
           while IFS= read -r -d "" f; do
             secretLike "$f" && return 0
-          done < <(find "$1" -mindepth 1 -maxdepth 1 -type f -name '*.age' -print0 2>/dev/null)
+          done < <(find "$1" -mindepth 1 -type f -name '*.age' -print0 2>/dev/null)
           return 1
         fi
       }
