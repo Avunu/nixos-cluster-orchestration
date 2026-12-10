@@ -17,6 +17,13 @@
 #   secrets/per-machine/node1/wg-ctrl/public
 #                                       the public half, as in tests/fixtures
 #   secrets/rekeyed/node1/              what `agenix rekey` made of the two for node1
+#   pq/identity.txt, pq/recipient.pub   a post-quantum key (`age-keygen -pq`, age 1.3),
+#                                       an `age1pq1` recipient a node does not have yet
+#   pq/tagtest.pub                      the fixed `age1tagpq1` (ML-KEM-768 + P-256)
+#                                       recipient of age's own test plugin, which
+#                                       `age -d -j tagtest` decrypts (age 1.3's
+#                                       tag/internal/age-plugin-tagtest): what a
+#                                       hybrid YubiKey's recipient looks like
 #
 # After changing a secret or the recipient, rekey and commit the result:
 #
@@ -36,4 +43,7 @@
   tpmIdentity = ./tpm/identity.txt;
   tpmState = ./tpm/tpm2-00.permall;
   canaryValue = "CANARY-agenix-fixture";
+  pqIdentity = ./pq/identity.txt;
+  pqRecipient = builtins.replaceStrings [ "\n" ] [ "" ] (builtins.readFile ./pq/recipient.pub);
+  tagpqRecipient = builtins.replaceStrings [ "\n" ] [ "" ] (builtins.readFile ./pq/tagtest.pub);
 }

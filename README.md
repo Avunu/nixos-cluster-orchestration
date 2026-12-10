@@ -189,7 +189,7 @@ The library's flake exports `lib.mkCluster`, which returns the site's machines a
 | `directory` | yes | Where the site's secrets live, under `secrets/` (see [Secrets](#secrets)). Use `./.`, a path at your flake's root: `agenix rekey` finds where each node's rekeyed files go by it. |
 | `topology` | yes | See [Topology schema](#topology-schema). |
 | `meta` | yes | `{ name; }`. The name signs alert emails and names the binary cache's signing key. Other attributes are ignored. |
-| `masterIdentities` | yes | The operators' age identities, as agenix-rekey's `age.rekey.masterIdentities` takes them: a path to an identity file, or `{ identity; pubkey; }`. Every secret in the repository is encrypted to all of them, and `agenix rekey` decrypts with any one. For a YubiKey, the file `age-plugin-yubikey --identity` prints, which holds no private key and is committed. Anyone holding one can decrypt every secret. |
+| `masterIdentities` | yes | The operators' age identities, as agenix-rekey's `age.rekey.masterIdentities` takes them: a path to an identity file, or `{ identity; pubkey; }`. Every secret in the repository is encrypted to all of them, and `agenix rekey` decrypts with any one. For a YubiKey, the file `age-plugin-yubikey --identity` prints, which holds no private key and is committed, with its recipient as `pubkey`: agenix-rekey reads a recipient from the file only from an `age1yubikey1` comment, which age-plugin-yubikey 0.6 no longer writes. Anyone holding one can decrypt every secret. |
 | `extraRecipients` | no | age recipients every secret is also encrypted to and that nothing decrypts with day to day: the offline one (see [The offline kit](#the-offline-kit)). |
 | `admins` | yes | The operators' SSH public keys, for `root` and `admin` on every node, and for the initrd's SSH. Empty is an evaluation error, because it would lock you out. |
 | `appsDir` | no | One file per app. `null` means no apps. |
@@ -204,7 +204,7 @@ Other exports:
 | `lib.mkOpsIndex { site, topology; }` | What `avc` reads, exposed as your flake's `opsIndex`. `site` is what `mkCluster` returned. |
 | `lib.net`, `lib.juicefs`, `lib.backupTarget`, `lib.mkAppContainer`, `lib.nomad` | The pure helpers the modules use. |
 | `nixosModules.*` | The modules. They read `topology`, `clusterLib` and `clusterSite` from `specialArgs`, which `mkCluster` provides. |
-| `packages.avc`, `packages.agenix`, `devShells.default` | The operations tool; agenix-rekey's command (`nix run .#agenix -- rekey`, `edit`, `view`), which reads the flake it is run in; and a shell with both, `nomad`, `juicefs`, `age` and its YubiKey and TPM plugins. |
+| `packages.avc`, `packages.agenix`, `packages.age-plugin-yubikey`, `devShells.default` | The operations tool; agenix-rekey's command (`nix run .#agenix -- rekey`, `edit`, `view`), which reads the flake it is run in; age-plugin-yubikey 0.6.0, ahead of the nixpkgs pin, which makes a hybrid post-quantum identity on a YubiKey; and a shell with all three, `nomad`, `juicefs`, `age` and its TPM plugin. Both commands encrypt with Go age and that plugin (`lib/age.nix`). |
 | `templates.default` | The consumer flake skeleton. |
 | `nixosConfigurations`, `agenix-rekey`, `clusterSecrets`, `opsIndex` | The **fixture** cluster's, for this repository's checks. Yours come from your own `mkCluster` call. |
 
@@ -262,7 +262,7 @@ A node supports only the filesystems it mounts: ZFS, vfat for the two ESPs, FUSE
 | What each node reads | `secrets/rekeyed/<node>/` | `agenix rekey`'s output: each secret the node is given, re-encrypted to that node's recipient. These are the files in a node's closure. Commit them with the secret they came from. |
 | Each node's recipient | `secrets/recipients/<node>.pub` | The public half of the node's age identity (age-plugin-tpm), whose private half never leaves its TPM. `avc boot install` writes it, from the node's TPM, before the node's system is built. A node without one is given placeholders. |
 | Each node's identity file | `secrets/identities/<node>.age` | What `age-plugin-tpm --generate` wrote on that node: a handle to the key in its TPM, useless on any other machine. Encrypted to the master identities like every secret. The node's own copy is on its encrypted disk; this one is what a reinstall on the same machine puts back, so that nothing has to be rekeyed. |
-| Master identities | `masterIdentities` and `extraRecipients` in `flake.nix` | The operators' YubiKey identities: two, so that losing one loses nothing. `extraRecipients` is for an **offline** recipient that exists only on paper or sealed media; a site whose recovery keys are to be readable by the YubiKeys alone names none, because every secret is encrypted to it too. After changing them, `avc secrets fix` re-encrypts every secret to the new set and rekeys (`agenix update-masterkeys` would skip the ones no node is given). `secrets/.master-recipients` records the set the files are encrypted to. |
+| Master identities | `masterIdentities` and `extraRecipients` in `flake.nix` | The operators' YubiKey identities: two, so that losing one loses nothing. `extraRecipients` is for an **offline** recipient that exists only on paper or sealed media (`age-keygen -pq`, so that it is post-quantum like the YubiKeys': see [Post-quantum](#post-quantum)); a site whose recovery keys are to be readable by the YubiKeys alone names none, because every secret is encrypted to it too. After changing them, `avc secrets fix` re-encrypts every secret to the new set and rekeys (`agenix update-masterkeys` would skip the ones no node is given). `secrets/.master-recipients` records the set the files are encrypted to. |
 | `secrets/policy.toml` | `avc`'s rotation policy | The template's marks `luks`, `volume-identity`, `juicefs-rsa` and `restic` never, and `nomad-ca`, `nomad-jwt`, `wg-ctrl` and `juicefs-pg` manual. `avc` refuses the never-ones in code too. |
 
 **Name a second unlocker for each site**: a second person with their own YubiKey in `masterIdentities`, an SSH key in `admins`, and access to the provider's console, who has run `avc boot unlock` once. Unattended unlock depends on the TPM and an unchanged PCR 7; the recovery key depends on a person with a YubiKey.
@@ -271,7 +271,7 @@ A node supports only the filesystems it mounts: ZFS, vfat for the two ESPs, FUSE
 
 Kept outside any repository, off the cluster, and away from the laptop you work on:
 
-- the second YubiKey, when one operator holds both, and the offline age identity if `extraRecipients` names one;
+- the second YubiKey, when one operator holds both, and the offline age identity if `extraRecipients` names one (made with `age-keygen -pq -o offline.txt`; its recipient, `age-keygen -y offline.txt`, is the `age1pq1…` line `extraRecipients` names);
 - a dated `git bundle` of the private repository (`git bundle create site-<date>.bundle --all`);
 - direct copies of `restic/password`, and of `juicefs-rsa/rsa.pem` and `juicefs-rsa/rsa-passphrase` (the PEM is about 3.4 KB), and the same two files of every `<app>-jfs`: each app's volume has its own key;
 - `cloud-state/passphrase`, with `cloud`: without it OpenTofu's state is unreadable, and what it made has to be imported again by hand;
@@ -280,6 +280,30 @@ Kept outside any repository, off the cluster, and away from the laptop you work 
 **No disk secret goes in the kit.** A node's recovery key (`luks/passphrase`) and its volume identity secret exist as ciphertext in the repository and nowhere else: the bundle carries them, and a master identity reads them. A copy in the clear, on paper or on a stick, would be a second way into every disk that nothing watches.
 
 With the bundle and one master identity, `avc` gives back every secret: `git clone site-<date>.bundle site`, `nix develop` in it, plug in a YubiKey, and `avc secrets reveal <node>:luks/passphrase`. With the offline identity instead: `AVC_AGE_IDENTITY=<offline identity file> avc secrets reveal …`. To let a new operator in, add their YubiKey's identity to `masterIdentities`, commit, and run `avc secrets fix` with a key that already reads: it re-encrypts every secret, the nodes' identity files included, to the new set and rekeys. A key not yet in `masterIdentities` reads nothing. With the JuiceFS key, the S3 pair and the bucket alone, the volume's metadata can be rebuilt anywhere (see [Restore without a node](#restore-without-a-node)).
+
+### Post-quantum
+
+Every secret in the repository is encrypted to public keys that are in the repository too, and the repository, its history and every node's closure are copied to many places. Whoever keeps a copy can read a secret once a quantum computer breaks the key it is encrypted to. The data itself is under symmetric keys (LUKS, JuiceFS, restic), which that does not break; the keys to it are in the secrets.
+
+| Recipient | Kind | Post-quantum |
+| --- | --- | --- |
+| An operator's YubiKey, made by age-plugin-yubikey 0.5 or earlier | `age1yubikey1…`, P-256 (`piv-p256`) | no |
+| An operator's YubiKey, `--type tagpq` (0.6, the default) | `age1tagpq1…`, ML-KEM-768 and P-256 | yes |
+| An offline identity, `age-keygen -pq` | `age1pq1…`, ML-KEM-768 and X25519 | yes |
+| A node: its TPM's key (age-plugin-tpm) | `age1tag1…`, P-256 (`p256tag`) | no, and no TPM plugin offers one yet |
+
+`avc secrets pq` reports every `.age` file under `secrets/` whose header has a stanza that is not post-quantum, and every node recipient (`secrets/recipients/`) and master recipient (`secrets/.master-recipients`) that is not `age1pq1` or `age1tagpq1`. It reads headers only and asks for no key. It only reports, and `avc secrets check` ends with a one-line count; `avc secrets pq --strict` fails on any, for a site that has finished.
+
+Moving the master identities, one YubiKey at a time and never two tools at once on the same key:
+
+```sh
+nix run .#age-plugin-yubikey -- --generate --slot <a free slot> --type tagpq --pin-policy once
+nix run .#age-plugin-yubikey -- --identity --slot <that slot> > secrets/master/yubikey-1-pq.pub
+```
+
+Then, in one commit, point every entry of `masterIdentities` at its new identity file, with its `age1tagpq1…` recipient as `pubkey`, and make any `extraRecipients` an `age1pq1…` one: age refuses to encrypt one file to post-quantum and classical recipients together, so the set moves all at once. Keep the old identity files until every source is re-encrypted: `AVC_AGE_IDENTITY=$PWD/secrets/master/yubikey-1.pub avc secrets fix` decrypts each source with the old key and encrypts it to the new set, and `avc secrets pq` then shows every source post-quantum. An identity file written by age-plugin-yubikey 0.5 reads only files encrypted to its `age1yubikey1` recipient, so write the new one with 0.6.
+
+What a hybrid YubiKey identity is: the P-256 half is in the secure element, as before. The ML-KEM seed is not; it is in a PIV data object, encrypted under a PIN-protected key with PIN policy `once` or `always`, and in the clear with `never`, and touch does not protect it. So its post-quantum half rests on the PIN and on holding the key. Ciphertexts already committed stay in the history under the old recipients: re-encrypting retires nothing, rotating the values does.
 
 ### Opting out
 
@@ -328,7 +352,7 @@ Where each secret is, step by step:
 You, at your workstation, in `nix develop`. The node doesn't exist yet.
 
 ```sh
-age-plugin-yubikey --generate                 # once per YubiKey: a key in a PIV slot
+age-plugin-yubikey --generate --type tagpq   # once per YubiKey: a hybrid (post-quantum) key in a PIV slot
 age-plugin-yubikey --identity > secrets/master/yubikey-1.pub   # its identity file: no private key, committed
 $EDITOR flake.nix                             # masterIdentities (both YubiKeys), admins
 $EDITOR topology.nix                          # mesh, nodes.<n>.{initrdNicModules,disks,wanMac}
@@ -977,7 +1001,8 @@ Minimum before the first node: both operators' YubiKey identities in `masterIden
 
 ```sh
 nix develop
-age-plugin-yubikey --identity > secrets/master/yubikey-1.pub   # once per YubiKey; name it in `masterIdentities`
+age-plugin-yubikey --generate --type tagpq   # once per YubiKey (0.6, `nix run .#age-plugin-yubikey --`)
+age-plugin-yubikey --identity > secrets/master/yubikey-1.pub   # name it and its age1tagpq1 recipient in `masterIdentities`
 git add -A
 avc secrets provision                      # prompts for what third parties issue; commits and opens the pull request
 avc boot preflight node1
@@ -1081,7 +1106,7 @@ Beside a generator's files, `secrets/<scope>/<generator>/.validation-hash` recor
 | `avc secrets fix` | One per secret in the repository |
 | `avc secrets check`, `avc secrets inventory` | None |
 
-`agenix rekey` run by hand decrypts once per secret per node instead, which is why `avc secrets rekey` fills in the files first. `AVC_AGE_IDENTITY=<file>` puts an identity file before the flake's master identities, for a key the flake names only as a recipient: the offline one.
+`agenix rekey` run by hand decrypts once per secret per node instead, which is why `avc secrets rekey` fills in the files first. Both encrypt with Go age (`lib/age.nix`), not agenix-rekey's default rage, which cannot encrypt to a post-quantum recipient; `checks.age-compat` holds what they write to what a node's age-plugin-tpm reads. `AVC_AGE_IDENTITY=<file>` puts an identity file before the flake's master identities, for a key the flake names only as a recipient: the offline one.
 
 agenix-rekey's own commands still work on a source, and none of them knows about generators or policy; follow one that writes with `avc secrets rekey`:
 
@@ -1314,7 +1339,7 @@ Then `avc cloud apply` (the bucket and its key) and `avc secrets provision` (`ca
 
 - **Every store path the cluster built**, to anyone who knows or can compute its name. That includes each node's whole system closure: the rendered configuration of every service and every app, which is your private repository's `apps/` and topology in built form (hostnames, addresses, firewall rules, job specifications, package versions).
 - **Your apps' own code**, as built packages, if the projects are private.
-- **Not the secrets in the clear.** A node's rekeyed files are in its closure, encrypted to the key in its TPM; what is decrypted goes to `/run/secrets` and is never part of a store path. That holds for what this library writes; a value you put in an app's `module` as a string is in the store, and so in the cache.
+- **Not the secrets in the clear.** A node's rekeyed files are in its closure, encrypted to the key in its TPM; what is decrypted goes to `/run/secrets` and is never part of a store path. That holds for what this library writes; a value you put in an app's `module` as a string is in the store, and so in the cache. The TPM's key is P-256, whose public half is in the repository: a public cache hands the ciphertexts to anyone who later has a quantum computer able to break it ([Post-quantum](#post-quantum)).
 
 Attic does not list a cache's contents, and a store path's name starts with a hash of everything it was built from, so a path is fetched by someone who has its name: from a deployed system's closure, or by evaluating the same flake. Treat that as slowing a reader down, not stopping one. If other people should have the apps' packages and not your cluster's configuration, a public cache is the wrong tool as it stands: it pushes whole system closures.
 
@@ -1634,6 +1659,7 @@ nix build --no-link "$(nix eval --raw .#checks.x86_64-linux.<name>.drvPath)^*"
 | `canary-scan` | Per class: plant the canary, scan, found; remove it, scan, not found. Swap plain against dm-crypt, a plaintext bucket against an encrypted one, a real compressed core a grep can't see into. |
 | `container-tunnel` | The generated container, tunnel and firewall wiring, and the wiring that restarts an app whose secrets a deploy changed. |
 | `secrets` | What a node is given of the site's secrets and what it is not (an operator's, an install-time one), each at the path the modules read; what the gate holds and what it must not; a node with a recipient and an agenix secret nobody rekeyed does not evaluate. A node given a secret with no source (an app added without its `<app>-jfs` and `<app>-jfs-s3`), or with one and no rekeyed file, is not built, and the build gate's log names each file and the command that makes it; a fully provisioned node has no gate in its build. Evaluation, and the gate's one failing build. |
+| `age-compat` | What `agenix rekey` and `avc`'s runner write at this lock, from nothing, opens in a VM with the fixture node's own `ageBin` and identity on its software TPM, and so do the committed files: an age or plugin release whose stanza the node's plugin does not read (age 1.4's `p256tagv2` against age-plugin-tpm 1.0.1) fails here before a flake update reaches a node. And agenix-rekey's app, rekeying the same secrets to an `age1pq1` and an `age1tagpq1` recipient, writes files that are post-quantum by `age-inspect` and open with the matching identity. |
 | `secrets-tpm` | The real path, in VMs with a software TPM: agenix-rekey's own app rekeys two master-encrypted secrets to a node's TPM recipient, the node decrypts them at boot at their paths and with their owners, what `avc`'s runner rekeyed from the same site's `clusterSecrets` has the same names and decrypts on that TPM too, a secret removed on the running node is counted and comes back with an activation, and the same system on another TPM decrypts nothing, fails `cluster-secrets`, starts no Nomad and says so in its metric, with SSH up. |
 | `backup` | What the fixture apps generate: engine detection, units, salted repository paths, target URLs. |
 | `freeipa` | FreeIPA's wiring, and Authelia's own `validate-config` over its generated config. |

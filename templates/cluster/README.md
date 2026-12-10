@@ -21,7 +21,7 @@ Keep this repository private: it names your addresses and customers, and it hold
 ## First steps
 
 1. Run `nix flake lock`: it pins the library's newest release, which the `cluster` input follows ("Updating the library", below).
-2. The operators' keys are two YubiKeys. On each: `age-plugin-yubikey --generate` once, then `age-plugin-yubikey --identity > secrets/master/yubikey-<n>.pub`. That file holds no private key and is committed. Name both in `masterIdentities` in `flake.nix`: every secret is encrypted to both, and either reads them.
+2. The operators' keys are two YubiKeys. On each: `age-plugin-yubikey --generate --type tagpq` once (age-plugin-yubikey 0.6: `nix run .#age-plugin-yubikey --`), then `age-plugin-yubikey --identity > secrets/master/yubikey-<n>.pub`. That file holds no private key and is committed. Name both in `masterIdentities` in `flake.nix`, each with its `age1tagpq1…` recipient as `pubkey`: every secret is encrypted to both, and either reads them. `tagpq` is post-quantum (the library's README, "Post-quantum").
 3. Put your SSH public keys in `admins` in `flake.nix`. `ed25519-sk` keys (on the same YubiKeys) work everywhere, the initrd included.
 4. Replace every example value in `topology.nix`: `deploy.flakeUrl` to this repository's URL, `backup.repoSalt` (`openssl rand -hex 16`), and per node `initrdNicModules`. A node refuses to evaluate until its boot fields are real.
 5. `nix develop`, generate the secrets, and install the first node with the library's README, "Installing a node" (S0 to S8), as far as its Secure Boot keys. Nobody types a disk key at any step:
