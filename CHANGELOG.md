@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.2.0...v2.0.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **wordpress:** a site with a `wordpress` app whose `devRestore` is on (the default) must run `avc secrets provision` to make `wordpress-dev-restore-key` before its nodes build. Then delete the plaintext dumps already in the dev-restore bucket (`rclone delete --include '*.sql.gz' <remote>:<prefix>-wordpress-dev-restore/wordpress/`). Developers read the identity with `avc -y secrets reveal wordpress-dev-restore-key/identity` and decrypt with `age -d -i`, until python-devops-nix's layout lists `.sql.gz.age` and wordpress-nix's `wp restore` decrypts.
+* **mesh:** a node's system does not build until each of its mesh links has a preshared key. On the branch with the library bump, run `avc secrets provision` (one key per pair of nodes, rekeyed to the two) and push it. After the merge a link is down from the switch of its first node until the other has switched; run `avc deploy now` right away. With three nodes quorum holds throughout. Add the `wg-ctrl-psk-*` manual rule from the template's secrets/policy.toml. README, "Upgrading a running cluster".
+
+### Features
+
+* **mesh:** a WireGuard preshared key on every wg-ctrl link ([#61](https://github.com/Avunu/nixos-cluster-orchestration/issues/61)) ([be714c8](https://github.com/Avunu/nixos-cluster-orchestration/commit/be714c85bbb19b4fa12db0f246ece638e0f58384))
+* **secrets:** Go age for agenix rekey, a stanza-compat gate, age-plugin-yubikey 0.6.0 and `avc secrets pq` ([#60](https://github.com/Avunu/nixos-cluster-orchestration/issues/60)) ([a96ebe1](https://github.com/Avunu/nixos-cluster-orchestration/commit/a96ebe1963ef521ae7befc989b4975a9433f90df))
+* **secrets:** post-quantum node identities sealed by the TPM ([#62](https://github.com/Avunu/nixos-cluster-orchestration/issues/62)) ([8e5cafc](https://github.com/Avunu/nixos-cluster-orchestration/commit/8e5cafcfac58813d8842d308d9fda00729dd3a8d))
+* **security:** post-quantum small items (plan 3.9, library parts of 3.11) ([#58](https://github.com/Avunu/nixos-cluster-orchestration/issues/58)) ([8a20982](https://github.com/Avunu/nixos-cluster-orchestration/commit/8a20982ccfa1f192be6c8d548a809a3b451ccd95))
+* **ssh:** post-quantum key exchange only, and a hybrid initrd host key ([#59](https://github.com/Avunu/nixos-cluster-orchestration/issues/59)) ([fc62f55](https://github.com/Avunu/nixos-cluster-orchestration/commit/fc62f55e1c3dd73d2c8a1346e8cf47b5c5b39c10))
+* **wordpress:** encrypt dev-restore dumps with age to a post-quantum recipient ([#57](https://github.com/Avunu/nixos-cluster-orchestration/issues/57)) ([004b8be](https://github.com/Avunu/nixos-cluster-orchestration/commit/004b8beb8074d250647bea7bca953cd7743c168e))
+
+
+### Bug Fixes
+
+* **deps:** wordpress-nix v3.0.0 ([#56](https://github.com/Avunu/nixos-cluster-orchestration/issues/56)) ([2e30243](https://github.com/Avunu/nixos-cluster-orchestration/commit/2e302435aac19efb8854c4c58263709dd8a8bc3e))
+
 ## [1.2.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.1.0...v1.2.0) (2026-12-09)
 
 
