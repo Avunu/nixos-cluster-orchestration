@@ -118,6 +118,10 @@ def declare(root: Path, machine: str, name: str, files: dict, share=False, promp
     }
 
 
+SEALED = "/var/lib/cluster-secrets/identity.cred"
+TOOLS = "/nix/store/node-age"
+
+
 def machine_export(root: Path, machine: str, identities: list, mesh_hash="h1", extra=None) -> dict:
     gens = {
         "ca": declare(root, machine, "ca", {"key": {"deploy": False}, "cert": {"secret": False}}, share=True),
@@ -141,6 +145,7 @@ def machine_export(root: Path, machine: str, identities: list, mesh_hash="h1", e
         "recipientStoredAs": f"secrets/recipients/{machine}.pub",
         "identityStoredAs": f"secrets/identities/{machine}.age",
         "identityPath": "/var/lib/cluster-secrets/identity.txt",
+        "sealedIdentityPath": SEALED,
         "masterIdentities": identities,
         "extraRecipients": [],
         "generators": gens,
@@ -727,52 +732,109 @@ from avc.flows import boot as boot_flow  # noqa: E402
 
 
 class FakeInstaller:
-    """The target in its installer, as `stage_node` uses it. Its "TPM" is the set of
-    identities made on it: one of those decrypts here, and nothing else does. The real
-    thing, on a real TPM and through a real nixos-anywhere, is tests/install-node.nix."""
+    """The target in its installer (or a running node), as `node_identity` uses it. Its
+    "TPM" is the set of identities it opens: the post-quantum ones sealed on it, whose
+    "credentials" (files on it, and the bytes `base64` reads back) are opaque tokens that
+    only this TPM maps to an identity, and the age-plugin-tpm handles it holds (`hold`).
+    The real thing, on a real TPM and through a real nixos-anywhere, is
+    tests/install-node.nix, and the seal itself tests/secrets-tpm.nix."""
 
     target = "root@192.0.2.9"
 
     def __init__(self, tmp: Path, tpm: bool = True) -> None:
         self.tmp, self.tpm = tmp, tpm
-        self.keys: list[str] = []
+        self.keys: list[str] = []  # sealed identities made here, in order
+        self.opens: set[str] = set()  # what this TPM opens
+        self.files: dict[str, str] = {}  # path on the machine -> credential token
+        self.tokens: dict[str, str] = {}  # credential token -> identity
         self.copied: list[list[str]] = []
+        self.written: list[tuple[str, str]] = []
         self.generated = 0
+        self.dirs = 0
 
     def copy(self, paths):
         self.copied.append(list(paths))
 
     def clear_tpm(self):
-        self.keys.clear()
+        self.opens.clear()
+
+    def hold(self, identity: str) -> None:
+        """An age-plugin-tpm identity whose key this TPM has."""
+        self.opens.add(identity.strip())
+
+    def recipient_of(self, identity: str) -> str:
+        f = self.tmp / "identity-for-recipient"
+        f.write_text(identity + "\n")
+        return subprocess.run(["age-keygen", "-y", str(f)], check=True, capture_output=True, text=True).stdout.strip()
+
+    def opened(self, path: str) -> str | None:
+        identity = self.tokens.get(self.files.get(path, ""))
+        return identity if identity in self.opens else None
 
     def run(self, command, input=None, check=True, timeout=None):
         done = lambda rc, out="": subprocess.CompletedProcess([], rc, out, "")  # noqa: E731
         if command == boot_flow.WAIT_FOR_TPM:
             return done(0 if self.tpm else 1)
-        if command.endswith("age-plugin-tpm --generate"):
+        if command == "mktemp -d -p /run avc-identity.XXXXXX":
+            self.dirs += 1
+            return done(0, f"/run/avc-identity.{self.dirs}\n")
+        if command.startswith("rm -rf /run/avc-identity."):
+            d = command.split()[-1] + "/"
+            self.files = {k: v for k, v in self.files.items() if not k.startswith(d)}
+            return done(0)
+        if command.startswith("test -s "):
+            return done(0 if command.split()[-1] in self.files else 1)
+        if command.startswith(f"{TOOLS}/bin/cluster-age-identity new "):
+            path = command.split()[-1]
+            assert path.endswith(".cred") and path not in self.files
             self.generated += 1
-            f = self.tmp / f"tpm-key-{self.generated}"
-            keygen(f)
-            self.keys.append(f.read_text().strip())
-            return done(0, f.read_text())
-        if "/bin/age -d" in command:
-            # The identity is this command's stdin and the ciphertext is in it, base64.
-            if input.strip() not in self.keys:
+            f = self.tmp / f"pq-key-{self.generated}"
+            subprocess.run(["age-keygen", "-pq", "-o", str(f)], check=True, capture_output=True)
+            identity = next(line for line in f.read_text().splitlines() if line.startswith("AGE-SECRET-KEY-"))
+            token = f"SEALED-ON-THIS-TPM-{self.generated}"
+            self.keys.append(identity)
+            self.opens.add(identity)
+            self.tokens[token] = identity
+            self.files[path] = token
+            return done(0, self.recipient_of(identity) + "\n")
+        if command.startswith(f"{TOOLS}/bin/cluster-age-identity recipient "):
+            identity = self.opened(command.split()[-1])
+            return done(0, self.recipient_of(identity) + "\n") if identity else done(1)
+        if command.startswith("base64 -w0 "):
+            return done(0, base64.b64encode(self.files[command.split()[-1]].encode()).decode())
+        if command.startswith("base64 -d | install -D -m 0400 /dev/stdin "):
+            path, token = command.split()[-1], base64.b64decode(input).decode()
+            self.files[path] = token
+            self.written.append((path, token))
+            return done(0)
+        if f"{TOOLS}/bin/age -d -i " in command:
+            if 'cat > "$d/identity"' in command:
+                identity = input.strip() if input.strip() in self.opens else None
+            else:
+                identity = self.opened(re.search(r"/bin/age -d -i (\S+) ", command).group(1))
+            if identity is None:
                 return done(1)
             ciphertext = base64.b64decode(re.search(r"printf %s (\S+) \| base64 -d", command).group(1))
             ident = self.tmp / "presented"
-            ident.write_text(input)
+            ident.write_text(identity + "\n")
             p = subprocess.run(["age", "-d", "-i", str(ident)], input=ciphertext, capture_output=True)
             return done(p.returncode, p.stdout.decode())
         raise AssertionError(f"unexpected command on the installer: {command}")
+
+
+def legacy_identity(tmp: Path, name: str) -> tuple[str, str]:
+    """An age-plugin-tpm identity file and its recipient, as far as avc can tell: any
+    identity whose recipient is not `age1pq1` (here a plain key)."""
+    f = tmp / name
+    recipient = keygen(f)
+    return f.read_text(), recipient
 
 
 @pytest.fixture
 def staging(site, scratch, tmp_path, monkeypatch):
     """node2, generated and never installed, and the two directories the installer hands
     its hook: one copied to the new root, one (a tmpfs) sent into the installer's memory."""
-    monkeypatch.setenv(boot_flow.AGE_ENV, "/nix/store/age")
-    monkeypatch.setenv(boot_flow.AGE_TPM_ENV, "/nix/store/age-plugin-tpm")
+    monkeypatch.setenv(boot_flow.NODE_AGE_ENV, TOOLS)
     store = site.store()
     provision(store)
     extra = tmp_path / "extra"
@@ -793,34 +855,37 @@ def files_under(d: Path) -> dict[str, bytes]:
     return {str(p.relative_to(d)): p.read_bytes() for p in sorted(d.rglob("*")) if p.is_file()}
 
 
-def test_stage_makes_the_identity_rekeys_to_it_and_stages_what_the_install_reads(site, staging, monkeypatch):
+def test_stage_seals_a_post_quantum_identity_rekeys_to_it_and_stages_what_the_install_reads(site, staging, monkeypatch):
     store, installer, extra, keys = staging
     rekeys = []
     recipient = boot_flow.stage_node(store, "node2", installer, extra, keys, rekey=lambda: rekeys.append(store.fill_rekeyed()))
 
-    # Made on the target, with the plugin this library pins copied to it first.
-    assert installer.generated == 1 and installer.copied == [["/nix/store/age", "/nix/store/age-plugin-tpm"]]
+    # Made and sealed on the target, with the node's age copied to it first.
+    assert installer.generated == 1 and installer.copied == [[TOOLS]]
     identity = installer.keys[0]
-    assert recipient in identity
+    assert recipient.startswith("age1pq1") and recipient == installer.recipient_of(identity)
     assert confirmed == [("node2", recipient, "root@192.0.2.9")]
-    # In the repository: the recipient in the clear, the identity file as ciphertext that
-    # the operators' key opens.
+    # In the repository: the recipient in the clear, and no copy of the identity, in any form.
     assert (site.root / "secrets/recipients/node2.pub").read_text() == recipient + "\n"
-    assert site.plain("secrets/identities/node2.age").strip() == identity
+    assert not (site.root / "secrets/identities").exists()
     assert identity.encode() not in b"".join(site.snapshot().values())
-    # Rekeyed before the system is built: what node2 reads now opens with the key made here.
+    # Rekeyed before the system is built, post-quantum: what node2 reads opens with the key sealed there.
     assert len(rekeys) == 1 and len([f for f in rekeys[0] if f.startswith("secrets/rekeyed/node2/")]) == 5
-    made = site.root / "made-on-the-tpm"
+    made = site.root / "sealed-on-the-tpm"
     made.write_text(identity + "\n")
     token = next(p for p in (site.root / "secrets/rekeyed/node2").rglob("*.age") if p.name == "token.age")
     assert site.plain(str(token), made) == TOKEN
+    assert b"mlkem768x25519" in token.read_bytes()
     assert store.readiness("node2").ok
 
-    # For the new root: the identity file, where the node's agenix looks, and only that.
+    # For the new root: the sealed credential, where the node's agenix looks once it reads
+    # the new recipient, and only that. Never the identity itself.
     staged = files_under(extra)
-    assert list(staged) == ["var/lib/cluster-secrets/identity.txt"]
-    assert staged["var/lib/cluster-secrets/identity.txt"].decode().strip() == identity
-    assert (extra / "var/lib/cluster-secrets/identity.txt").stat().st_mode & 0o777 == 0o400
+    assert list(staged) == ["var/lib/cluster-secrets/identity.cred"]
+    assert installer.tokens[staged["var/lib/cluster-secrets/identity.cred"].decode()] == identity
+    assert (extra / "var/lib/cluster-secrets/identity.cred").stat().st_mode & 0o777 == 0o400
+    # The installer's scratch copy is gone.
+    assert installer.files == {}
     # For the installer's memory: the partitioning secrets, at the paths disko reads, in plaintext.
     disk = files_under(keys)
     assert list(disk) == ["run/partitioning-secrets/per-machine/node2/luks/passphrase"]
@@ -830,33 +895,48 @@ def test_stage_makes_the_identity_rekeys_to_it_and_stages_what_the_install_reads
     assert disk["run/partitioning-secrets/per-machine/node2/luks/passphrase"] not in b"".join(site.snapshot().values())
 
 
-def test_stage_keeps_the_identity_of_a_tpm_that_still_answers_for_it(site, staging):
+def test_stage_keeps_the_age_plugin_tpm_identity_of_a_tpm_that_still_answers_for_it(site, staging, tmp_path):
+    # A node installed before identities were sealed, reinstalled on the same machine: the
+    # same identity, and nothing in the repository moves.
     store, installer, extra, keys = staging
-    first = boot_flow.stage_node(store, "node2", installer, extra, keys, rekey=store.fill_rekeyed)
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node2", handle, old)
+    store.fill_rekeyed()
+    installer.hold(handle)
     before = site.snapshot()
-    # A reinstall on the same machine: the same identity, and nothing in the repository moves.
     again = site.store()
-    assert boot_flow.stage_node(again, "node2", installer, extra, keys, rekey=again.fill_rekeyed) == first
-    assert installer.generated == 1 and site.snapshot() == before
-    # Asked once, for the identity that was new: the one the repository holds asks nothing.
-    assert len(confirmed) == 1
-    assert files_under(extra)["var/lib/cluster-secrets/identity.txt"].decode().strip() == installer.keys[0]
+    assert boot_flow.stage_node(again, "node2", installer, extra, keys, rekey=again.fill_rekeyed) == old
+    assert installer.generated == 0 and site.snapshot() == before and confirmed == []
+    assert files_under(extra) == {"var/lib/cluster-secrets/identity.txt": handle.encode()}
 
 
-def test_stage_makes_a_new_identity_when_the_tpm_no_longer_answers_and_rekeys_all_of_it(site, staging):
+def test_stage_makes_a_new_identity_when_the_tpm_no_longer_answers_and_rekeys_all_of_it(site, staging, tmp_path):
     store, installer, extra, keys = staging
-    old = boot_flow.stage_node(store, "node2", installer, extra, keys, rekey=store.fill_rekeyed)
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node2", handle, old)
+    store.fill_rekeyed()
     old_files = set(files_under(site.root / "secrets/rekeyed/node2"))
-    # The TPM was cleared, or the mainboard replaced: the identity in the repository names a key that is gone.
-    installer.clear_tpm()
+    # The TPM was cleared, or the mainboard replaced: the identity in the repository names a
+    # key that is gone. The new one is post-quantum, and the old handle leaves the repository.
     again = site.store()
     new = boot_flow.stage_node(again, "node2", installer, extra, keys, rekey=again.fill_rekeyed)
-    assert new != old and installer.generated == 2
+    assert new != old and new.startswith("age1pq1") and installer.generated == 1
     assert (site.root / "secrets/recipients/node2.pub").read_text() == new + "\n"
-    assert site.plain("secrets/identities/node2.age").strip() == installer.keys[0]
+    assert not (site.root / "secrets/identities/node2.age").exists()
     # Every file is named by the recipient it is for: all new, the old ones gone.
     now = set(files_under(site.root / "secrets/rekeyed/node2"))
     assert len(now) == 5 and not (now & old_files)
+    assert again.readiness("node2").ok
+
+
+def test_a_reinstall_of_a_sealed_node_seals_a_new_identity(site, staging):
+    # The sealed identity was on the disks the reinstall wipes, and no copy was kept.
+    store, installer, extra, keys = staging
+    first = boot_flow.stage_node(store, "node2", installer, extra, keys, rekey=store.fill_rekeyed)
+    again = site.store()
+    second = boot_flow.stage_node(again, "node2", installer, extra, keys, rekey=again.fill_rekeyed)
+    assert second != first and installer.generated == 2 and len(confirmed) == 2
+    assert installer.tokens[files_under(extra)["var/lib/cluster-secrets/identity.cred"].decode()] == installer.keys[1]
     assert again.readiness("node2").ok
 
 
@@ -883,6 +963,24 @@ def test_stage_refuses_before_anything_is_written(site, staging, tmp_path):
 
     assert site.snapshot() == before and installer.generated == 0
     assert files_under(extra) == {} and files_under(keys) == {}
+
+
+def test_a_seal_that_does_not_open_is_refused(site, staging):
+    # The tool sealed something this TPM then does not open: nothing is confirmed or written.
+    store, installer, extra, keys = staging
+    before = site.snapshot()
+    real = installer.run
+
+    def run(command, input=None, check=True, timeout=None):
+        out = real(command, input=input, check=check, timeout=timeout)
+        if "cluster-age-identity new" in command:
+            installer.clear_tpm()
+        return out
+
+    installer.run = run
+    with pytest.raises(AvcError, match="does not decrypt"):
+        boot_flow.stage_node(store, "node2", installer, extra, keys, rekey=store.fill_rekeyed)
+    assert site.snapshot() == before and confirmed == [] and files_under(extra) == {} and installer.files == {}
 
 
 class Tty:
@@ -960,61 +1058,201 @@ def test_a_recipient_that_is_not_confirmed_changes_nothing(site, staging, asked,
 
 
 def test_a_nodes_identity_file_follows_the_master_recipients(site, staging, tmp_path):
-    # `avc secrets fix` after an operator's key changes: the identity files are sources too.
+    # `avc secrets fix` after an operator's key changes: an age-plugin-tpm identity file is a source too.
     store, installer, extra, keys = staging
-    boot_flow.stage_node(store, "node2", installer, extra, keys, rekey=store.fill_rekeyed)
+    handle, recipient = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node2", handle, recipient)
     assert site.root / "secrets/identities/node2.age" in store.sources()
     other = tmp_path / "other-master.txt"
     other_pub = keygen(other)
     moved = site.store(identities=[{"identity": str(other), "pubkey": other_pub}])
     moved._plain = dict(store._plain)  # what the old key could still read, as `fix` reads it
     moved.fix()
-    assert site.plain("secrets/identities/node2.age", other).strip() == installer.keys[0]
+    assert site.plain("secrets/identities/node2.age", other) == handle
 
 
-def test_identity_on_a_running_node_puts_the_file_back_or_makes_a_new_one(cluster, site, tmp_path, monkeypatch):
-    # `avc boot identity`: the step an install takes, on a node that already runs.
+@pytest.fixture
+def running(cluster, site, tmp_path, monkeypatch):
+    """`avc boot identity` against node1, running: the step an install takes, over SSH."""
     ctx, store, calls = cluster
-    monkeypatch.setenv(boot_flow.AGE_ENV, "/nix/store/age")
-    monkeypatch.setenv(boot_flow.AGE_TPM_ENV, "/nix/store/age-plugin-tpm")
+    monkeypatch.setenv(boot_flow.NODE_AGE_ENV, TOOLS)
     monkeypatch.setattr(boot_flow.ship, "ship", lambda ctx, message, **k: calls["shipped"].append((message, k.get("paths"))) or True)
     provision(store)
     node = FakeInstaller(tmp_path)
-    written = []
 
     def run(command, input=None, check=True, timeout=None):
         if command.startswith("install -D -m 0400 /dev/stdin "):
-            written.append((command.split()[-1], input))
+            node.written.append((command.split()[-1], input))
             return subprocess.CompletedProcess([], 0, "", "")
         return FakeInstaller.run(node, command, input=input, check=check, timeout=timeout)
 
     node.run = run
     monkeypatch.setattr(boot_flow, "Installer", lambda target, opts, control: node)
     node.close = lambda: None
+    return ctx, store, calls, node
+
+
+def test_identity_on_a_running_node_seals_a_new_one_or_keeps_the_one_in_place(running, site, monkeypatch):
+    ctx, store, calls, node = running
+    identity = lambda: actions.find("boot", "identity").run(ctx, {"node": "node1"})  # noqa: E731
 
     # node1's TPM has nothing for the recipient in the repository (the fixture's is a
-    # plain key): a new identity, committed, rekeyed, shipped, and the file on the node.
+    # plain key): a new identity, sealed, committed, rekeyed, shipped, and on the node.
     old = store.recipient("node1")
     before = site.snapshot()
     # A new recipient is a person's to confirm: --yes does not, and "no" leaves the node,
     # the repository and every secret as they were.
     monkeypatch.setattr(ui, "assume_yes", True)
     with pytest.raises(AvcError, match="confirmed at a terminal"):
-        actions.find("boot", "identity").run(ctx, {"node": "node1"})
+        identity()
     with ui.scripted([False]), pytest.raises(AvcError, match="not confirmed"):
-        actions.find("boot", "identity").run(ctx, {"node": "node1"})
-    assert written == [] and site.snapshot() == before and calls["agenix"] == 0 and calls["shipped"] == []
+        identity()
+    assert node.written == [] and SEALED not in node.files and site.snapshot() == before
+    assert calls["agenix"] == 0 and calls["shipped"] == []
     with ui.scripted([True]):
-        actions.find("boot", "identity").run(ctx, {"node": "node1"})
+        identity()
     new = store.recipient("node1")
-    assert new != old and node.generated == 3
-    assert written == [("/var/lib/cluster-secrets/identity.txt", node.keys[-1] + "\n")]
-    assert site.plain("secrets/identities/node1.age").strip() == node.keys[-1]
+    assert new != old and new.startswith("age1pq1") and node.generated == 3
+    assert node.written == [(SEALED, "SEALED-ON-THIS-TPM-3")] and node.opened(SEALED) == node.keys[-1]
+    assert not (site.root / "secrets/identities/node1.age").exists()
     assert calls["agenix"] == 1 and store.readiness("node1").ok
     assert calls["shipped"][-1] == ("feat(secrets): node1's new age identity, and what it reads rekeyed to it", ["secrets/"])
 
-    # The file alone was lost: the same identity goes back, and the repository does not move.
+    # Run again: the sealed identity in place opens and is the repository's. Nothing moves.
     before, shipped = site.snapshot(), len(calls["shipped"])
+    identity()
+    assert node.generated == 3 and site.snapshot() == before and len(calls["shipped"]) == shipped and len(node.written) == 1
+
+    # The TPM was cleared: the credential on the disk opens nothing, and a new one replaces it.
+    node.clear_tpm()
+    with ui.scripted([True]):
+        identity()
+    assert node.generated == 4 and store.recipient("node1") not in (old, new)
+    assert node.written[-1] == (SEALED, "SEALED-ON-THIS-TPM-4") and store.readiness("node1").ok
+
+
+def test_identity_puts_an_age_plugin_tpm_identity_file_back(running, site, tmp_path):
+    # A node that has kept its age-plugin-tpm key lost the file: the same identity goes back,
+    # and the repository does not move.
+    ctx, store, calls, node = running
+    handle, recipient = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node1", handle, recipient)
+    store.fill_rekeyed()
+    node.hold(handle)
+    before = site.snapshot()
     actions.find("boot", "identity").run(ctx, {"node": "node1"})
-    assert node.generated == 3 and site.snapshot() == before and len(calls["shipped"]) == shipped
-    assert written[-1] == ("/var/lib/cluster-secrets/identity.txt", node.keys[-1] + "\n")
+    assert node.generated == 0 and site.snapshot() == before and calls["shipped"] == []
+    assert node.written == [("/var/lib/cluster-secrets/identity.txt", handle.rstrip() + "\n")]
+
+
+def test_identity_pq_moves_a_node_off_its_age_plugin_tpm_key(running, site, tmp_path):
+    # `avc boot identity --pq`: the age-plugin-tpm key still works, and is replaced anyway.
+    ctx, store, calls, node = running
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node1", handle, old)
+    store.fill_rekeyed()
+    node.hold(handle)
+    old_files = set(files_under(site.root / "secrets/rekeyed/node1"))
+    with ui.scripted([True]):
+        actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    new = store.recipient("node1")
+    assert new.startswith("age1pq1") and node.generated == 1
+    # Sealed beside the old file, which is not touched: the closure the node runs still reads it.
+    assert node.written == [(SEALED, "SEALED-ON-THIS-TPM-1")]
+    # The old handle leaves the repository, and what node1 reads is all rekeyed, post-quantum.
+    assert not (site.root / "secrets/identities/node1.age").exists()
+    now = set(files_under(site.root / "secrets/rekeyed/node1"))
+    assert now and not (now & old_files) and store.readiness("node1").ok
+    assert all(b"mlkem768x25519" in (site.root / "secrets/rekeyed/node1" / f).read_bytes() for f in now)
+    assert calls["shipped"][-1][0] == "feat(secrets): node1's post-quantum age identity, sealed by its TPM, and what it reads rekeyed to it"
+
+    # Again: in place and the repository's, so nothing changes.
+    before = site.snapshot()
+    actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert node.generated == 1 and site.snapshot() == before and len(node.written) == 1
+
+
+def committed(root: Path):
+    """`root` made a git repository, everything in it committed; returns a `git` to run there."""
+
+    def git(*a: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], cwd=root, check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-qm", "before")
+    return git
+
+
+def test_identity_pq_finishes_a_conversion_whose_rekey_stopped(running, site, tmp_path, monkeypatch):
+    # The first run sealed the identity and wrote its recipient, then the rekey stopped (a
+    # YubiKey touch timed out). The next run keeps the identity, and rekeys and ships.
+    ctx, store, calls, node = running
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node1", handle, old)
+    store.fill_rekeyed()
+    node.hold(handle)
+    committed(site.root)
+    real = Store.rekey
+
+    def touch_timed_out(self):
+        raise AvcError("age-plugin-yubikey: timed out waiting for a touch")
+
+    monkeypatch.setattr(Store, "rekey", touch_timed_out)
+    with ui.scripted([True]), pytest.raises(AvcError, match="touch"):
+        actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    new = store.recipient("node1")
+    assert new.startswith("age1pq1") and not store.readiness("node1").ok and calls["shipped"] == []
+
+    monkeypatch.setattr(Store, "rekey", real)
+    actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert node.generated == 1 and len(node.written) == 1 and store.recipient("node1") == new
+    assert calls["agenix"] == 1 and store.readiness("node1").ok
+    conversion = "feat(secrets): node1's post-quantum age identity, sealed by its TPM, and what it reads rekeyed to it"
+    assert calls["shipped"] == [(conversion, ["secrets/"])]
+
+
+def test_identity_pq_ships_a_conversion_whose_commit_never_happened(running, site, tmp_path, monkeypatch):
+    # Rekeyed, and then the ship stopped before its commit: the recipient in the working tree
+    # is not HEAD's. The next run ships it, as the conversion it is; once committed, nothing.
+    ctx, store, calls, node = running
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node1", handle, old)
+    store.fill_rekeyed()
+    node.hold(handle)
+    git = committed(site.root)
+    shipped = []
+
+    def ship_stops(ctx, message, **k):
+        shipped.append(message)
+        if len(shipped) == 1:
+            raise AvcError("main is 1 commit(s) behind origin/main")
+        return True
+
+    monkeypatch.setattr(boot_flow.ship, "ship", ship_stops)
+    with ui.scripted([True]), pytest.raises(AvcError, match="behind"):
+        actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert store.readiness("node1").ok and not store.recipient_committed("node1")
+    conversion = "feat(secrets): node1's post-quantum age identity, sealed by its TPM, and what it reads rekeyed to it"
+    actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert shipped == [conversion, conversion] and node.generated == 1 and len(node.written) == 1
+
+    git("add", "-A")
+    git("commit", "-qm", "after")
+    actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert len(shipped) == 2
+
+
+def test_identity_pq_uses_a_sealed_identity_an_unfinished_conversion_left(running, site, tmp_path):
+    # A conversion whose change was never merged left a sealed identity on the node. The
+    # next one uses it rather than sealing another over it.
+    ctx, store, calls, node = running
+    handle, old = legacy_identity(tmp_path, "tpm-handle")
+    store.set_node_identity("node1", handle, old)
+    store.fill_rekeyed()
+    node.hold(handle)
+    left = FakeInstaller.run(node, f"{TOOLS}/bin/cluster-age-identity new {SEALED}").stdout.strip()
+    with ui.scripted([True]):
+        actions.find("boot", "identity").run(ctx, {"node": "node1", "pq": True})
+    assert store.recipient("node1") == left and node.generated == 1 and node.written == []
+    assert store.readiness("node1").ok

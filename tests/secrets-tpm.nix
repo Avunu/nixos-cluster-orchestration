@@ -26,7 +26,25 @@
 # produce the same file names (a hash of the recipient and the source), and what it
 # produces must decrypt on `good`'s TPM to the same values the committed ones do.
 #
+# With `sealed`, the same test for a node whose identity is post-quantum and sealed by
+# its TPM (modules/secrets.nix, `identityKind = "sealed"`; checks.secrets-tpm-sealed): the
+# site is tests/fixtures/agenix-pq, whose node1 recipient is `age1pq1`, and everything
+# above is rekeyed to that and decrypted through `systemd-creds` by the node's own age.
+# What it adds:
+#
+#   - `good` boots first with no identity at all and decrypts nothing; the fixture's
+#     post-quantum identity is then sealed by its TPM with the library's own
+#     `cluster-age-identity seal`, the plaintext is on no disk, and the next activation
+#     (a switch's) decrypts with it. Then the reboot, where the secrets arrive at
+#     activation during the boot, as on a node.
+#   - The seal is bound to no PCR: PCR 7 extended (a firmware or Secure Boot change, or
+#     the node's own keys enrolled after the install) and it still opens.
+#     Mutant `sealed-identity-pcr-bound` seals to PCR 7 and that control must fail.
+#   - `other` is given `good`'s credential, the file itself: on that TPM it opens nothing,
+#     and the boot fails closed as it does with no identity.
+#
 # Run: nix build .#checks.x86_64-linux.secrets-tpm -L   (needs KVM)
+#      nix build .#checks.x86_64-linux.secrets-tpm-sealed -L
 {
   pkgs,
   lib,
@@ -39,9 +57,13 @@
   # Another recipient for node1 than its TPM's, for tests/age-compat.nix: what
   # `rekeyed` then makes is for that key, and nothing here can boot from it.
   hostPubkey ? null,
+  # A node with a sealed post-quantum identity (above), and the PCRs the test seals it to
+  # (the mutant's; a node's is none, lib/age.nix).
+  sealed ? false,
+  sealPcrs ? "",
 }:
 let
-  fixture = import ./fixtures/agenix;
+  fixture = if sealed then import ./fixtures/agenix-pq else import ./fixtures/agenix;
   system = pkgs.stdenv.hostPlatform.system;
 
   site = mkCluster {
@@ -64,8 +86,9 @@ let
     extraModules = [
       {
         # In the store rather than installed: the file is a handle to a key in one
-        # TPM, and both nodes are to have the same one.
-        cluster.secrets.identityPath = "${fixture.tpmIdentity}";
+        # TPM, and both nodes are to have the same one. A sealed identity is where the
+        # node keeps it, sealed during the test.
+        cluster.secrets.identityPath = lib.mkIf (!sealed) "${fixture.tpmIdentity}";
         # Two of node1's secrets are generated and the rest are not, on purpose (above),
         # so the build gate that refuses a node short of a secret is off here (mkCluster
         # sets it on every site).
@@ -173,9 +196,20 @@ let
   };
 
   textDir = "/var/lib/prometheus-node-exporter-text";
+
+  # What `avc boot install` and `avc boot identity` run on the machine (lib/age.nix).
+  sealTool = "${
+    (import ../lib/age.nix { inherit pkgs; }).node {
+      systemd = cfg.systemd.package;
+      tpm2Pcrs = sealPcrs;
+    }
+  }/bin/cluster-age-identity";
 in
+# The kind follows the committed recipient (modules/secrets.nix).
+assert
+  hostPubkey == null -> cfg.cluster.secrets.identityKind == (if sealed then "sealed" else "tpm");
 pkgs.testers.runNixOSTest {
-  name = "secrets-tpm";
+  name = if sealed then "secrets-tpm-sealed" else "secrets-tpm";
 
   node.pkgs = lib.mkForce null;
   node.specialArgs = removeAttrs machine._module.specialArgs [ "modulesPath" ];
@@ -202,6 +236,12 @@ pkgs.testers.runNixOSTest {
     METRIC = "${textDir}/cluster_secrets.prom"
     COMMITTED = ${builtins.toJSON committed}
     MESH_IP = "${net.meshIp fixtureTopology fixtureTopology.nodes.node1}"
+    SEALED = ${if sealed then "True" else "False"}
+    SEAL = "${sealTool}"
+    PQ_IDENTITY = "${fixture.pqIdentity}"
+    RECIPIENT = "${cfg.age.rekey.hostPubkey}"
+    CANARY_REKEYED = "${cfg.age.secrets."shared/canary/value".file}"
+    PCREXTEND = "${pkgs.tpm2-tools}/bin/tpm2_pcrextend"
 
     def metric(m, name):
         for line in m.succeed(f"cat {METRIC}").splitlines():
@@ -242,11 +282,40 @@ pkgs.testers.runNixOSTest {
             assert plain == "0", f"{plain} rekeyed files are not age files"
             operator.shutdown()
 
+        d = good.state_dir / "node1-swtpm"
+        os.makedirs(d)
+        shutil.copy("${fixture.tpmState}", d / "tpm2-00.permall")
+        os.chmod(d / "tpm2-00.permall", 0o600)
+
+        if SEALED:
+            with subtest("sealed: no identity yet, nothing decrypts; sealed by the TPM, in the clear on no disk, and the next activation decrypts"):
+                assert RECIPIENT.startswith("age1pq1") and IDENTITY == "/var/lib/cluster-secrets/identity.cred", (RECIPIENT, IDENTITY)
+                good.start()
+                good.wait_until_succeeds("systemctl is-failed cluster-secrets.service", timeout=600)
+                before = good.execute(f"test -e {CANARY}")[0]
+                # The fixture's key, so that the committed files are for it; an install makes
+                # its own (`cluster-age-identity new`, tests/install-node.nix).
+                good.copy_from_host(PQ_IDENTITY, "/run/pq-identity")
+                made = good.succeed(f"{SEAL} seal {IDENTITY} < /run/pq-identity && rm /run/pq-identity").strip()
+                again = good.succeed(f"{SEAL} recipient {IDENTITY}").strip()
+                mode = good.succeed(f"stat -c %a:%U {IDENTITY}").strip()
+                cred = good.succeed(f"cat {IDENTITY}")
+                clear = good.succeed("grep -rlsF AGE-SECRET-KEY-PQ- /var /etc /root /home || true").split()
+                refused = good.execute(f"{SEAL} new {IDENTITY} 2>&1")
+                detail = (f"sealed: {made}, opened again: {again}, committed: {RECIPIENT}; {IDENTITY} {mode},"
+                          f" plaintext on disk in {clear}; `new` over it: {refused}")
+                control(
+                    "sealed-identity-made-on-the-tpm",
+                    before != 0 and made == again == RECIPIENT and mode == "400:root" and "AGE-SECRET-KEY" not in cred
+                    and clear == [] and refused[0] != 0 and "never overwritten" in refused[1],
+                    detail,
+                )
+                good.succeed("/run/current-system/activate")
+                value = good.execute(f"cat {CANARY}")[1]
+                control("sealed-identity-decrypts-at-activation", value == "${fixture.canaryValue}", f"after an activation: {value!r}")
+                good.shutdown()
+
         with subtest("the right TPM: both secrets arrive, at their paths, as their generators say"):
-            d = good.state_dir / "node1-swtpm"
-            os.makedirs(d)
-            shutil.copy("${fixture.tpmState}", d / "tpm2-00.permall")
-            os.chmod(d / "tpm2-00.permall", 0o600)
             good.start()
             good.wait_for_unit("cluster-secrets.service")
             value = good.succeed(f"cat {CANARY}")
@@ -307,10 +376,34 @@ pkgs.testers.runNixOSTest {
             detail = (f"with canary/value removed: cluster_secrets_missing 1, watch {watch}, gate still {gate};"
                       f" after an activation: {back!r}, cluster_secrets_missing 0")
             control("watch-sees-a-secret-go-missing", watch == "failed" and gate == "active" and back == "${fixture.canaryValue}", detail)
-            good.shutdown()
+
+        if SEALED:
+            with subtest("sealed: bound to no PCR, so a firmware or Secure Boot change does not strand it"):
+                before = good.succeed(f"{AGE} -d -i {IDENTITY} {CANARY_REKEYED}")
+                good.succeed(f"TPM2TOOLS_TCTI=device:/dev/tpmrm0 {PCREXTEND} 7:sha256={'ab' * 32}")
+                rc, after = good.execute(f"{AGE} -d -i {IDENTITY} {CANARY_REKEYED} 2>&1")
+                control(
+                    "sealed-identity-bound-to-no-pcr",
+                    before == "${fixture.canaryValue}" and rc == 0 and after == "${fixture.canaryValue}",
+                    f"before PCR 7 moved: {before!r}; after: rc {rc}, {after!r}",
+                )
+            # For `other`: the credential is sealed, and safe to carry anywhere.
+            good.succeed(f"install -m 0644 {IDENTITY} /tmp/identity.cred")
+            good.copy_from_machine("/tmp/identity.cred")
+        good.shutdown()
 
         with subtest("another TPM: nothing decrypts, and the node says so"):
             other.start()
+            if SEALED:
+                # good's credential itself, on a machine whose TPM did not seal it.
+                other.wait_until_succeeds("systemctl is-failed cluster-secrets.service", timeout=600)
+                other.copy_from_host(str(good.out_dir / "identity.cred"), IDENTITY)
+                other.succeed(f"chmod 0400 {IDENTITY}")
+                rc, out = other.execute(f"{AGE} -d -i {IDENTITY} {CANARY_REKEYED} 2>&1")
+                print(out)
+                control("sealed-identity-opens-on-its-tpm-only", rc != 0 and "${fixture.canaryValue}" not in out, f"rc {rc}: {out!r}")
+                other.shutdown()
+                other.start()
             other.wait_until_succeeds("systemctl is-failed cluster-secrets.service", timeout=600)
             other.wait_for_unit("sshd.service")
             other.wait_for_open_port(22)
