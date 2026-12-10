@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING
 from avc import ui
 from avc.actions import Arg, action
 from avc.core import policy as policy_mod
-from avc.core import repo, secretstore, ship
+from avc.core import pq, repo, secretstore, ship
 from avc.errors import AvcError
 
 if TYPE_CHECKING:
@@ -132,7 +132,9 @@ class Scoped:
 
 def _machine(ctx: Ctx) -> str:
     # Shared generators have one value for every node, so any machine that declares
-    # them reads and writes them; the index names a Nomad server, which declares all.
+    # them reads and writes them; the index names a Nomad server, which declares all
+    # but the mesh links' preshared keys, each declared by its pair's two nodes alone
+    # (`_scoped` then picks one of those).
     return ctx.index.reference
 
 
@@ -190,7 +192,9 @@ def parse_var(ctx: Ctx, var: str) -> tuple[str, str]:
     scoped = _scoped(ctx).get(var.partition("/")[0])
     if scoped is not None and not scoped.gen.share:
         raise AvcError(f"{var} is per machine: name it as <machine>:{var}")
-    return _machine(ctx), var
+    # Through the machine that holds it: a shared generator only some nodes declare (a
+    # mesh link's preshared key, `wg-ctrl-psk-<a>-<b>`) is not the reference node's.
+    return (scoped.machines[0] if scoped is not None else _machine(ctx)), var
 
 
 def _age_days(root: Path, s: Scoped) -> int | None:
@@ -565,3 +569,49 @@ def check(ctx: Ctx, node: str | None = None) -> None:
     if problems:
         raise AvcError(f"{len(problems)} secret(s) would not reach their node: do not deploy this tree")
     ui.ok(f"{', '.join(machines)}: every declared secret is generated, and rekeyed where there is a recipient")
+    # Report only: no site is post-quantum yet, and a deploy is not the moment to stop it.
+    classical = [f for f in pq.audit(ctx.root) if not f.ok]
+    if classical:
+        ui.say(f"{len(classical)} age file(s) or recipient(s) are not post-quantum (`avc secrets pq` lists them)")
+
+
+@action(
+    "secrets",
+    "pq",
+    "Report what a quantum computer could open later",
+    Arg("strict", "Fail when anything is not post-quantum", flag=True),
+)
+def postquantum(ctx: Ctx, strict: bool = False) -> None:
+    """Every `.age` file whose header has a classical stanza (X25519, a YubiKey's
+    `piv-p256`, a TPM's `p256tag`), and every node or master recipient that is not
+    `age1pq1` or `age1tagpq1`. Anyone with a copy of the repository, its history or a
+    node's closure can read those once a quantum computer can break P-256 or X25519, so
+    this is about what is committed, not what is deployed. Reads headers only: no key
+    is asked for. `--strict` fails on any; without it, this only reports."""
+    findings = pq.audit(ctx.root)
+    if not findings:
+        ui.info("no age file and no recipient under secrets/")
+        return
+    weak = [f for f in findings if not f.ok]
+    for f in weak:
+        say = ui.err if strict else ui.warn
+        what = "stanzas" if f.kind == "file" else "recipient"
+        say(f"{f.path}: post-quantum {f.postquantum} ({what}: {f.what})")
+    files = [f for f in findings if f.kind == "file"]
+    recipients = [f for f in findings if f.kind == "recipient"]
+    summary = (
+        f"{sum(f.ok for f in files)} of {len(files)} age file(s) and "
+        f"{sum(f.ok for f in recipients)} of {len(recipients)} recipient(s) are post-quantum"
+    )
+    if not weak:
+        ui.ok(summary)
+        return
+    if strict:
+        raise AvcError(summary)
+    ui.info(summary)
+    ui.say(
+        "operators: a hybrid YubiKey identity (`age-plugin-yubikey --generate --type tagpq`) for every key in "
+        "masterIdentities in one commit, then `avc secrets fix`. Nodes: an age-plugin-tpm recipient is P-256; "
+        "`avc boot identity <node> --pq` seals a post-quantum one with the node's TPM and rekeys to it, one node at a "
+        "time (README, Post-quantum)"
+    )

@@ -12,16 +12,16 @@ A private flake on top of [nixos-cluster-orchestration](https://github.com/Avunu
 | `hosts/<node>.nix` | Optional per-node hardware quirks |
 | `secrets/shared/`, `secrets/per-machine/<node>/` | One file per secret, age-encrypted to the operators' master identities, and public values in the clear. Committed |
 | `secrets/rekeyed/<node>/` | What `nix run .#agenix -- rekey` made of them for each node: the files a node decrypts with its TPM. Committed with the secret they came from |
-| `secrets/recipients/<node>.pub` | Each node's age recipient, from its TPM. `avc boot install` writes it |
+| `secrets/recipients/<node>.pub` | Each node's age recipient: `age1pq1…`, a post-quantum identity sealed by its TPM, which `avc boot install` makes and writes; or `age1tag1…` on a node installed before that (`avc boot identity <node> --pq` moves it, the library README's "Post-quantum") |
 | `github-repos.json` | The GitHub repositories this site fetches that `flake.lock` does not name. Written by `avc ci repos`, held to the flake by the merge gate, read by the cluster-ci Worker. Absent when there are none |
-| `secrets/identities/<node>.age` | Each node's identity file, a handle to the key in its TPM, encrypted to the operators. A reinstall on the same machine puts it back |
+| `secrets/identities/<node>.age` | Only for an `age1tag1…` node: its identity file, a handle to the key in its TPM, encrypted to the operators. A reinstall on the same machine puts it back. A sealed identity has no copy anywhere but on its node |
 
 Keep this repository private: it names your addresses and customers, and it holds your encrypted secrets.
 
 ## First steps
 
 1. Run `nix flake lock`: it pins the library's newest release, which the `cluster` input follows ("Updating the library", below).
-2. The operators' keys are two YubiKeys. On each: `age-plugin-yubikey --generate` once, then `age-plugin-yubikey --identity > secrets/master/yubikey-<n>.pub`. That file holds no private key and is committed. Name both in `masterIdentities` in `flake.nix`: every secret is encrypted to both, and either reads them.
+2. The operators' keys are two YubiKeys. On each: `age-plugin-yubikey --generate --type tagpq` once (age-plugin-yubikey 0.6: `nix run .#age-plugin-yubikey --`), then `age-plugin-yubikey --identity > secrets/master/yubikey-<n>.pub`. That file holds no private key and is committed. Name both in `masterIdentities` in `flake.nix`, each with its `age1tagpq1…` recipient as `pubkey`: every secret is encrypted to both, and either reads them. `tagpq` is post-quantum (the library's README, "Post-quantum").
 3. Put your SSH public keys in `admins` in `flake.nix`. `ed25519-sk` keys (on the same YubiKeys) work everywhere, the initrd included.
 4. Replace every example value in `topology.nix`: `deploy.flakeUrl` to this repository's URL, `backup.repoSalt` (`openssl rand -hex 16`), and per node `initrdNicModules`. A node refuses to evaluate until its boot fields are real.
 5. `nix develop`, generate the secrets, and install the first node with the library's README, "Installing a node" (S0 to S8), as far as its Secure Boot keys. Nobody types a disk key at any step:
@@ -34,8 +34,9 @@ Keep this repository private: it names your addresses and customers, and it hold
                                     # a node has a recipient once it is installed
    avc boot preflight node1
    avc boot install node1 root@<rescue-address>
-                                    # from the provider's rescue system: makes node1's age identity on
-                                    # its TPM, rekeys its secrets to it, formats and installs. Each disk
+                                    # from the provider's rescue system: makes node1's post-quantum age
+                                    # identity, sealed by its TPM, rekeys its secrets to it, formats and
+                                    # installs. Each disk
                                     # gets a TPM slot and a slot for the recovery key, which stays in
                                     # this repository as ciphertext. Ships what it wrote under secrets/
    avc boot status node1            # first boot, by itself: Setup Mode, TPM slots not sealed yet
@@ -59,7 +60,7 @@ Off the cluster and away from your laptop: the second YubiKey (and the offline a
 
 ## Secrets policy
 
-`secrets/policy.toml` tells `avc secrets rotate` which secrets it may regenerate. The ones bound to disks or data (`luks`, `volume-identity`, `juicefs-rsa`, `restic`) are refused whatever it says (`avc secrets replace` is the one way to a new `juicefs-rsa` or `restic`, after a node left your control: the library's README, Recovery); the ones whose rotation needs both sides of something at once (`nomad-ca`, `nomad-jwt`, `wg-ctrl`, `juicefs-pg`, `juicefs-patroni`) are manual. Never regenerate `luks` or `volume-identity` for an installed node: `avc secrets rotate` and `avc secrets provision` both refuse to. `avc secrets check` says whether a deploy would give every node its secrets, and `avc deploy ship` asks it first.
+`secrets/policy.toml` tells `avc secrets rotate` which secrets it may regenerate. The ones bound to disks or data (`luks`, `volume-identity`, `juicefs-rsa`, `restic`) are refused whatever it says (`avc secrets replace` is the one way to a new `juicefs-rsa` or `restic`, after a node left your control: the library's README, Recovery); the ones whose rotation needs both sides of something at once (`nomad-ca`, `nomad-jwt`, `wg-ctrl`, the mesh links' `wg-ctrl-psk-*`, `juicefs-pg`, `juicefs-patroni`) are manual. Never regenerate `luks` or `volume-identity` for an installed node: `avc secrets rotate` and `avc secrets provision` both refuse to. `avc secrets check` says whether a deploy would give every node its secrets, and `avc deploy ship` asks it first.
 
 ## Nodes that already run an earlier library
 

@@ -132,6 +132,13 @@ let
   # The control mesh's keys: literals, whose public halves are the fixture's public
   # files (tests/lib/fixture-wg.nix).
   wg = import ./fixture-wg.nix;
+  # A WireGuard preshared key for a pair's generator: 32 bytes, base64, from its name.
+  wgPsk =
+    gen:
+    pkgs.runCommand "fixture-${gen}" { } ''
+      printf %s ${gen} | ${pkgs.coreutils}/bin/sha256sum | cut -c1-64 | tr a-f A-F \
+        | ${pkgs.coreutils}/bin/basenc --base16 -d | base64 > $out
+    '';
   net = import ../../lib/net.nix { inherit lib; };
   meshIps = lib.mapAttrs (_: n: net.meshIp topology n) topology.nodes;
   nomadPki = import ../../lib/nomad-pki.nix { inherit lib; };
@@ -180,6 +187,10 @@ let
       "${pki}/${node}/${file}"
     else if gen == "wg-ctrl" then
       pkgs.writeText "fixture-wg-ctrl-${node}" wg.${node}.${file}
+    # A link's preshared key (modules/mesh-control.nix): a valid one, the same on both
+    # ends because it is the pair's, and different for every pair.
+    else if lib.hasPrefix "wg-ctrl-psk-" gen then
+      wgPsk gen
     else if gen == "audit" then
       pkgs.writeText "fixture-audit-${node}" (auditToken node)
     else

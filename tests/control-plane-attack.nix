@@ -75,9 +75,13 @@
 #                                control VLAN and nothing else, SSH included; a UDP
 #                                listener the firewall does not name gets nothing
 #   rogue-wg-key-gets-nothing    a WireGuard peer with its own key: no handshake, 0 B
-#                                back, no exporter (and with node2's key, stolen,
-#                                the same attack works: the transport is open, the
-#                                key is what refuses)
+#                                back, no exporter (and with node2's key and the
+#                                pair's preshared key, both stolen, the same attack
+#                                works: the transport is open, the keys are what
+#                                refuse)
+#   stolen-wg-key-without-psk-refused
+#                                node2's private key, stolen, without the pair's
+#                                preshared key or with a wrong one: the same nothing
 #   weak-host-route-refused      a route to node1's mesh address via its control IP:
 #                                nothing answers, not even ping; nor from a container
 #                                on br-app that declares nothing (container
@@ -98,7 +102,10 @@
 # reads); `no-weak-host-rule` (no weak-host drop: weak-host-route-refused answers ping,
 # and only ping: the mesh accepts name wg-ctrl, so no mesh service answers either way) and
 # `mesh-open-on-vlan` (the control VLAN trusted again and an exporter on it, as before
-# the mesh: vlan-only-nomad-and-wg-open finds SSH and the exporter).
+# the mesh: vlan-only-nomad-and-wg-open finds SSH and the exporter); `mesh-no-psk` (node1's
+# links without preshared keys: stolen-wg-key-without-psk-refused gets a handshake with
+# node2's key alone) and `mesh-psk-mismatch` (node1 holds another key for its link to
+# node2 than node2 does: rogue-wg-key-gets-nothing-stolen-key-and-psk-work gets none).
 #
 # Run: nix build .#checks.x86_64-linux.control-plane-attack -L   (needs KVM; ~6 GB RAM)
 {
@@ -713,6 +720,8 @@ pkgs.testers.runNixOSTest {
     MESH_SUBNET = "${topology.mesh.subnet}"
     NODE1_PUB = "${harness.wg.node1.public}"
     NODE2_PRIV = "${harness.wg.node2.private}"
+    # Where node1 reads the preshared key of its link to node2 (modules/mesh-control.nix).
+    PSK_12 = "${machine.config.cluster.mesh.presharedKeyFiles.node2}"
     # node1's addresses on the other two VLANs, and the attacker's there.
     APP_IP = "${net.appTransitIp topology.nodes.node1}"
     STG_IP = "${topology.nodes.node1.storageIp}"
@@ -762,15 +771,19 @@ pkgs.testers.runNixOSTest {
                     detail)
 
         with subtest("rogue-wg-key-gets-nothing: a WireGuard peer node1 does not list gets no handshake, no byte"):
-            def wg_attack(name, private, src):
-                """A WireGuard interface on the attacker aimed at node1, with `private`
-                and the mesh address `src`. Returns (handshake, rx bytes, tx bytes, the
-                exporter reached, ping answered)."""
+            def wg_attack(name, private, src, psk=None):
+                """A WireGuard interface on the attacker aimed at node1, with `private`,
+                the mesh address `src` and, if given, the preshared key `psk`. Returns
+                (handshake, rx bytes, tx bytes, the exporter reached, ping answered)."""
+                with_psk = ""
+                if psk is not None:
+                    attacker.succeed(f"umask 077; echo {psk} > /tmp/{name}.psk")
+                    with_psk = f" preshared-key /tmp/{name}.psk"
                 attacker.succeed(
                     f"umask 077; echo {private} > /tmp/{name}.key"
                     f" && ip link add {name} type wireguard"
                     f" && {WG} set {name} private-key /tmp/{name}.key"
-                    f"    peer {NODE1_PUB} endpoint {CTRL}:{MESH_PORT} allowed-ips {MESH_SUBNET} persistent-keepalive 1"
+                    f"    peer {NODE1_PUB}{with_psk} endpoint {CTRL}:{MESH_PORT} allowed-ips {MESH_SUBNET} persistent-keepalive 1"
                     f" && ip addr add {src}/24 dev {name} && ip link set {name} up"
                 )
                 exporter = reaches(f"curl -fsS -o /dev/null http://{M1}:9100/metrics", 15)
@@ -780,20 +793,31 @@ pkgs.testers.runNixOSTest {
                 rx, tx = attacker.succeed(f"{WG} show {name} transfer").split()[1:3]
                 attacker.succeed(f"ip link del {name}")
                 return int(hs[1]) > 0, int(rx), int(tx), exporter, pinged
+            def said(r):
+                hs, rx, tx, exporter, pinged = r
+                return f"handshake={hs} rx={rx}B tx={tx}B exporter={exporter} ping={pinged}"
+            def nothing(r):
+                hs, rx, tx, exporter, pinged = r
+                return not hs and rx == 0 and tx > 0 and not exporter and not pinged
             # Its own key, at an unused mesh address.
-            hs, rx, tx, exporter, pinged = wg_attack("wg-rogue", attacker.succeed(f"{WG} genkey").strip(), "${
+            own = wg_attack("wg-rogue", attacker.succeed(f"{WG} genkey").strip(), "${
               net.meshIp topology { index = 99; }
             }")
-            # The positive control: node2's key, stolen, at node2's mesh address. node1 lists
-            # it, so the transport is open from the VLAN and only the key decides.
-            s_hs, s_rx, s_tx, s_exporter, s_pinged = wg_attack("wg-stolen", NODE2_PRIV, MESH["node2"])
-            detail = (f"own key: handshake={hs} rx={rx}B tx={tx}B exporter={exporter} ping={pinged};"
-                      f" node2's stolen key: handshake={s_hs} rx={s_rx}B exporter={s_exporter} ping={s_pinged}")
+            # node2's key, stolen, at node2's mesh address: node1 lists it, so the transport
+            # is open from the VLAN and only the keys decide. Without the pair's preshared
+            # key, and with one of its own making, the handshake fails as it does for a
+            # stranger; with the pair's, it goes through (the positive control).
+            no_psk = wg_attack("wg-stolen", NODE2_PRIV, MESH["node2"])
+            wrong_psk = wg_attack("wg-stolen", NODE2_PRIV, MESH["node2"], attacker.succeed(f"{WG} genpsk").strip())
+            stolen = wg_attack("wg-stolen", NODE2_PRIV, MESH["node2"], node1.succeed(f"cat {PSK_12}").strip())
+            detail = (f"own key: {said(own)}; node2's stolen key without the preshared key: {said(no_psk)};"
+                      f" with a wrong one: {said(wrong_psk)}; with the pair's: {said(stolen)}")
             print(f"rogue-wg-key-gets-nothing: {detail}")
-            control("rogue-wg-key-gets-nothing-stolen-key-works", s_hs and s_rx > 0 and s_exporter, detail)
-            control("rogue-wg-key-gets-nothing",
-                    not hs and rx == 0 and tx > 0 and not exporter and not pinged,
-                    detail)
+            # This order: a mutant that takes the preshared key off node1 flips the first,
+            # and the positive control could only fail under it.
+            control("stolen-wg-key-without-psk-refused", nothing(no_psk) and nothing(wrong_psk), detail)
+            control("rogue-wg-key-gets-nothing", nothing(own), detail)
+            control("rogue-wg-key-gets-nothing-stolen-key-and-psk-work", stolen[0] and stolen[1] > 0 and stolen[3], detail)
 
         with subtest("weak-host-route-refused: a route to the mesh address through the control IP gets nothing"):
             attacker.succeed(f"ip route add {M1}/32 via {CTRL} dev eth1.10")

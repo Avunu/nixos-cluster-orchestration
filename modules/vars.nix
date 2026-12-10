@@ -375,6 +375,8 @@ in
     # secret). Regenerating it is a rotation: commit it, and both this node and every
     # peer must switch before the mesh between them works again
     # (`one-sided-key-change-recovers`). Mark it manual in the rotation policy.
+    # Each link's preshared key, one per pair of nodes (`wg-ctrl-psk-<a>-<b>`), is
+    # declared by modules/mesh-control.nix, which knows the pairs.
     wg-ctrl = {
       files.private = {
         owner = "systemd-network";

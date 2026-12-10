@@ -212,7 +212,44 @@ let
           "age-plugin-tpm"
           "age-plugin-yubikey"
         ]
-        && lib.hasInfix "with-plugins" c.age.ageBin;
+        # One age for either kind of identity (lib/age.nix): the plugin, and systemd-creds.
+        && lib.hasSuffix "-cluster-node-age/bin/age" c.age.ageBin
+        && c.age.ageBin == real.config.age.ageBin;
+    }
+    {
+      # A site holds both kinds and moves one node at a time (README, "Post-quantum").
+      name = "the identity's kind follows the committed recipient: a new node's and an age1pq1 one's is sealed by the TPM, an age-plugin-tpm one's stays";
+      ok =
+        let
+          s = cfg: { inherit (cfg.cluster.secrets) identityKind identityPath; };
+          pq =
+            (real.extendModules {
+              modules = [ { age.rekey.hostPubkey = lib.mkForce agenixFixture.pqRecipient; } ];
+            }).config;
+        in
+        s c == {
+          identityKind = "sealed";
+          identityPath = "/var/lib/cluster-secrets/identity.cred";
+        }
+        && s pq == s c
+        &&
+          s real.config == {
+            identityKind = "tpm";
+            identityPath = "/var/lib/cluster-secrets/identity.txt";
+          }
+        && c.cluster.secrets.export.identityKind == "sealed"
+        && c.cluster.secrets.export.sealedIdentityPath == "/var/lib/cluster-secrets/identity.cred"
+        && real.config.cluster.secrets.export.identityPath == "/var/lib/cluster-secrets/identity.txt";
+    }
+    {
+      # The node's age opens a sealed identity by its name (lib/age.nix).
+      name = "a sealed identity's path ends in .cred";
+      ok =
+        !(evaluates
+          (node1.extendModules {
+            modules = [ { cluster.secrets.sealedIdentityPath = "/var/lib/cluster-secrets/identity.txt"; } ];
+          }).config.cluster.secrets.sealedIdentityPath
+        );
     }
     {
       name = "a node with no recipient yet evaluates, with placeholders that nothing was rekeyed for";

@@ -43,7 +43,7 @@ def plaintext_on_the_operator():
 def install(fingerprint, someone_else=None):
     """`avc boot install target root@<rescue> --host-key-fingerprint <fingerprint>`, less
     its evaluation: the host key pinned, and the site's installer under the pin."""
-    env = f"IH_STORE_PATHS='{DISKO} {TOPLEVEL}' AVC_AGE={AGE} AVC_AGE_PLUGIN_TPM={AGE_PLUGIN_TPM} "
+    env = f"IH_STORE_PATHS='{DISKO} {TOPLEVEL}' AVC_NODE_AGE={NODE_AGE} "
     if someone_else:
         env += f"INSTALL_TEST_SOMEONE_ELSE={shlex.quote(someone_else)} "
     # The installer's own account of itself goes to this machine's console as it happens
@@ -199,25 +199,23 @@ def main():
     for letter in "ab":
         (BASE / f"{letter}.qcow2").chmod(stat.S_IRUSR)
 
-    # What the hook left in the site: the node's recipient, its identity file as
-    # ciphertext the master key opens, and the one secret it reads, rekeyed. Nothing else
-    # is new, and nothing in the clear.
+    # What the hook left in the site: the node's post-quantum recipient and the one secret
+    # it reads, rekeyed to it. Nothing else is new: the identity is sealed by the machine's
+    # TPM and kept nowhere but on the node, not even encrypted to the operators.
     after = peer.succeed(f"cd {SITE} && find secrets -type f | sort").split()
     new = sorted(set(after) - set(before))
     recipient = peer.succeed(f"cat {SITE}/secrets/recipients/target.pub").strip()
-    identity = decrypt_with_master("secrets/identities/target.age")
     rekeyed = [f for f in new if f.startswith("secrets/rekeyed/target/")]
+    stanza = peer.succeed(f"sed -n 2p {SITE}/{rekeyed[0]} | cut -d' ' -f2").strip() if rekeyed else None
     control(
-        "site-holds-the-recipient-the-identity-and-what-was-rekeyed",
-        len(new) == 3
+        "site-holds-the-recipient-and-what-was-rekeyed-and-no-identity",
+        len(new) == 2
         and "secrets/recipients/target.pub" in new
-        and "secrets/identities/target.age" in new
         and len(rekeyed) == 1
         and rekeyed[0].endswith("-shared/canary/value.age")
-        and recipient.startswith("age1")
-        and f"# Recipient: {recipient}" in identity
-        and "AGE-PLUGIN-TPM-" in identity,
-        f"new files {new}; recipient {recipient!r}",
+        and recipient.startswith("age1pq1")
+        and stanza == "mlkem768x25519",
+        f"new files {new}; recipient {recipient!r}; stanza {stanza}",
     )
     # The rekeyed file is the node's alone: the operators' key does not open it.
     rc_master, _ = peer.execute(f"age -d -i /root/master-identity.txt {SITE}/{rekeyed[0]} 2>&1")
@@ -259,15 +257,18 @@ def main():
     gone = target.succeed("ls -d /run/partitioning-secrets /run/cluster-install 2>&1 || true")
     control("installers-memory-is-gone", gone.count("No such file") == 2, gone)
 
-    # The secrets the node reads decrypt with the identity made on its TPM at the install:
-    # the library's agenix, at activation, from the file the hook staged.
+    # The secrets the node reads decrypt with the identity sealed by its TPM in the
+    # installer: the library's agenix, at activation in the first boot of the installed
+    # system, from the credential the hook staged, through the node's own age.
     on_node = target.succeed(f"cat {NODE_IDENTITY_PATH}")
     mode = target.succeed(f"stat -c '%a %U' {NODE_IDENTITY_PATH}").strip()
     value = target.succeed(f"cat {CANARY_PATH}")
+    sealed_for = target.succeed(f"{NODE_IDENTITY_TOOL} recipient {NODE_IDENTITY_PATH}").strip()
     control(
         "secret-decrypts-with-the-provisioned-identity",
-        value == CANARY and on_node.strip() == identity.strip() and mode == "400 root",
-        f"value {value!r}; identity file {mode}; same as the site's: {on_node.strip() == identity.strip()}",
+        value == CANARY and NODE_IDENTITY_PATH.endswith(".cred") and "AGE-SECRET-KEY" not in on_node
+        and sealed_for == recipient and mode == "400 root",
+        f"value {value!r}; {NODE_IDENTITY_PATH} {mode}, sealed for {sealed_for} (the site's {recipient})",
     )
     control("canary-is-what-the-library-declares", CANARY_PATH == "/run/secrets/shared/canary/value", CANARY_PATH)
     power_off()
@@ -289,7 +290,7 @@ def main():
         booted and opened == [] and both_legs_online(status),
         f"stage 2: {booted}, legs opened by a TPM: {opened}\n{status}",
     )
-    # And its secrets stay shut: the identity file is a handle to a key in the other TPM.
+    # And its secrets stay shut: the identity is sealed by the other TPM.
     rc, out = target.execute(f"test -e {CANARY_PATH}")
     failed = target.succeed("journalctl -b -o cat | grep -c 'age: error' || true").strip()
     control("another-tpm-decrypts-no-secret", rc != 0 and int(failed) >= 1, f"canary present: {rc == 0}; age errors: {failed}")

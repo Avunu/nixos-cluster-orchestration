@@ -14,8 +14,10 @@
 #   - every node mounts the ONE JuiceFS volume, whose metadata database has a member
 #     on each; the primary killed, a replica takes over and the mounts carry on
 #     over the WireGuard control mesh: a write on one node is read on another
-#   - the mesh: every node has a handshake with both others, and etcd, Loki,
-#     Prometheus and the exporters are reached at mesh addresses
+#   - the mesh: every node has a handshake with both others, each link with its
+#     pair's preshared key, the same at both ends and different for every pair
+#     (`mesh-psk-on-every-peer`), and etcd, Loki, Prometheus and the exporters are
+#     reached at mesh addresses
 #   - Nomad starts containers (cluster-app-run, the raw_exec runner) on the
 #     nodes it chose, gated on jfs_ready, with host-decrypted secrets and
 #     JuiceFS bind-mounted in; containers on different nodes reach each other
@@ -229,6 +231,13 @@ pkgs.testers.runNixOSTest {
     NODES = [node1, node2, node3]
     NODE1 = CTRL["node1"]
     M1 = MESH["node1"]
+    # Each node's preshared-key file for each peer, and each node's mesh public key.
+    PSK_FILES = ${
+      builtins.toJSON (
+        lib.genAttrs names (n: site.nixosConfigurations.${n}.config.cluster.mesh.presharedKeyFiles)
+      )
+    }
+    WG_PUB = ${builtins.toJSON (lib.genAttrs names (n: harness.wg.${n}.public))}
 
     MUTANT = "${mutant}"
     import re
@@ -275,6 +284,28 @@ pkgs.testers.runNixOSTest {
                     ok = ok and len(times) == 2 and all(t > 0 for t in times)
                 return ok
             retry(handshakes, timeout_seconds=120)
+
+        with subtest("mesh-psk-on-every-peer: each link carries its pair's preshared key, the same at both ends"):
+            psks = {}
+            for n in NODES:
+                for line in n.succeed(f"{wg} show {MESH_IF} preshared-keys").splitlines():
+                    pub, psk = line.split()
+                    psks[(n.name, pub)] = psk
+            problems = []
+            for n in NODES:
+                for other in NODES:
+                    if other is n:
+                        continue
+                    got = psks.get((n.name, WG_PUB[other.name]))
+                    want = n.succeed(f"cat {PSK_FILES[n.name][other.name]}").strip()
+                    back = psks.get((other.name, WG_PUB[n.name]))
+                    if got in (None, "(none)") or got != want or got != back:
+                        problems.append(f"{n.name}->{other.name}: {got!r}, file {want!r}, other end {back!r}")
+            # Three nodes, three pairs, three different keys.
+            distinct = len({psks[(n.name, WG_PUB[o.name])] for n in NODES for o in NODES if o is not n})
+            detail = f"problems={problems} distinct keys={distinct}"
+            print(f"mesh-psk-on-every-peer: {detail}")
+            control("mesh-psk-on-every-peer", problems == [] and distinct == 3, detail)
 
         with subtest("etcd: one cluster of three, on the mesh"):
             for n in NODES:

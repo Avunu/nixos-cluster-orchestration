@@ -202,7 +202,7 @@ let
       lifecycle = false;
       guided = false;
       # The operators' keys are YubiKeys: for an asset a site adds of its own.
-      agePlugins = [ pkgs.age-plugin-yubikey ];
+      agePlugins = [ (import ./age.nix { inherit pkgs; }).age-plugin-yubikey ];
       preInstall = pkgs.writeShellScriptBin "cluster-pre-install" ''
         exec "''${AVC:-avc}" boot stage ${lib.escapeShellArg name}
       '';
@@ -222,9 +222,14 @@ in
   # What `agenix rekey`, `edit` and `view` read: a site's flake exports it as its own
   # `agenix-rekey` output, and `nix run .#agenix -- rekey` (this library's
   # `packages.agenix`, which a site re-exports) finds it there.
+  #
+  # Go age, not agenix-rekey's default rage: rage 0.12 cannot encrypt to a post-quantum
+  # recipient (`age1pq1`, `age1tagpq1`), and avc encrypts with Go age too (lib/age.nix).
+  # `p` is the package set agenix-rekey builds each system's app from.
   agenix-rekey = libraryInputs.agenix-rekey.configure {
     userFlake = self;
     inherit nixosConfigurations;
+    agePackage = p: (import ./age.nix { pkgs = p; }).rekey;
   };
 
   # Every machine's generators as data (modules/secrets.nix, `cluster.secrets.export`),
