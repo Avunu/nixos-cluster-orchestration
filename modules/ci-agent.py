@@ -375,7 +375,10 @@ class Agent:
             "-o", "com.sun:auto-snapshot=false",
             snaps[-1], clone,
         )  # fmt: skip
-        self.in_volume(name, 'test -d "$1" || exit 0; mkdir -p "$(dirname "$2")"; exec juicefs clone "$1" "$2"')
+        # --preserve: without it every file of the copy is root's, mode and all, and the
+        # app, which runs as its own user, cannot open its own files (an Odoo preview's
+        # migration stopped on Permission denied).
+        self.in_volume(name, 'test -d "$1" || exit 0; mkdir -p "$(dirname "$2")"; exec juicefs clone --preserve "$1" "$2"')
 
     def start(self, name: str, t: tuple[str, int] | None = None) -> None:
         with self.lock:
