@@ -176,9 +176,13 @@ in
               # the bots' homes and files. Incus's images and instances, and the database's
               # own files, are rebuilt or restored from the dump.
               localSnapshot = lib.mkDefault true;
+              # Anchored on the state root, or on the snapshot's name where a dataset is the directory: a bare `*/incus` would also leave out any
+              # directory of that name inside a bot's home or files, unseen.
               exclude = [
-                "*/incus"
-                "*/postgresql"
+                "*/clients/*/incus"
+                "*/clients/*/postgresql"
+                "*/cluster-backup-*/incus"
+                "*/cluster-backup-*/postgresql"
               ];
             };
 

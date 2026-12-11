@@ -140,8 +140,9 @@ let
       name = "backup: the database is dumped, the state directory snapshotted, Incus's images and the database's own files left out";
       ok =
         app.backup.localSnapshot
-        && lib.elem "*/incus" app.backup.exclude
-        && lib.elem "*/postgresql" app.backup.exclude
+        && lib.elem "*/clients/*/incus" app.backup.exclude
+        && !(lib.elem "*/incus" app.backup.exclude)
+        && lib.elem "*/clients/*/postgresql" app.backup.exclude
         && c.clusterApps.demo-rakazo.backup.enable;
     }
     {
