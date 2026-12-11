@@ -174,7 +174,14 @@ def post(url, token, context, body):
         url,
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
+        # Its own name, not urllib's default: Cloudflare's Browser Integrity Check refuses
+        # `Python-urllib/*` with its own 403 (error 1010) before the Worker runs, which
+        # the loop below cannot tell from the Worker's 403 for a misconfigured token.
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+            "User-Agent": "cluster-audit",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=20, context=context) as r:
