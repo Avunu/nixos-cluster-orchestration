@@ -708,15 +708,25 @@ def test_rotate_regenerates_what_derives_from_it_and_refuses_what_must_not_chang
     assert store.readiness("node1").ok and calls["agenix"] == 1
 
 
-def test_set_and_reveal_through_the_commands(cluster, site, capsys):
+def test_set_and_reveal_through_the_commands(cluster, site, capsys, monkeypatch):
     ctx, store, calls = cluster
     with ui.scripted(["prompt", "issued-by-hand"]):
         actions.find("secrets", "set").run(ctx, {"var": "token/token"})
     assert site.plain("secrets/shared/token/token.age") == "issued-by-hand"
     assert calls["agenix"] == 1 and calls["shipped"][-1] == ("chore(secrets): set token/token", ["secrets/"])
+    # Into a pipe: the bytes and nothing else, and no question, which would go down the
+    # pipe with them.
+    with ui.scripted([]):
+        actions.find("secrets", "reveal").run(ctx, {"var": "token/token"})
+    assert capsys.readouterr().out == "issued-by-hand"
+    # On a terminal it asks first, and a no prints nothing.
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    with ui.scripted([False]):
+        actions.find("secrets", "reveal").run(ctx, {"var": "token/token"})
+    assert capsys.readouterr().out == ""
     with ui.scripted([True]):
         actions.find("secrets", "reveal").run(ctx, {"var": "token/token"})
-    assert capsys.readouterr().out == "issued-by-hand"  # the bytes, for a pipe
+    assert capsys.readouterr().out == "issued-by-hand\n"
     with pytest.raises(AvcError, match="per machine"):
         actions.find("secrets", "reveal").run(ctx, {"var": "mesh/private"})
     # The disk-bound ones ask for the name back before anything is written.

@@ -45,7 +45,9 @@ export async function sendEmail(env, subject, text) {
       fetch(`${base}/accounts/${env.ACCOUNT_ID}/email/sending/send`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${env.CF_EMAIL_TOKEN}`,
+          // Trimmed: a secret put from a pipe can end in a newline, and a header value
+          // with one throws ("Invalid header value") before anything is sent.
+          Authorization: `Bearer ${(env.CF_EMAIL_TOKEN || "").trim()}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ from: env.ALERT_FROM, to: addr, subject, text }),
@@ -213,7 +215,8 @@ export default {
     if (url.pathname !== "/heartbeat") return new Response("not found", { status: 404 });
     if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
     const auth = request.headers.get("Authorization") || "";
-    if (!env.WATCHDOG_TOKEN || !sameSecret(auth, `Bearer ${env.WATCHDOG_TOKEN}`)) {
+    const token = (env.WATCHDOG_TOKEN || "").trim();
+    if (!token || !sameSecret(auth, `Bearer ${token}`)) {
       return new Response("unauthorized", { status: 401 });
     }
     await heartbeat(env, Date.now());
