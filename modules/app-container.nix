@@ -285,7 +285,7 @@ let
         };
         module = mkOption {
           type = types.deferredModule;
-          description = "Inner NixOS module (from the user's wordpress-nix/frappe-nix/odoo-nix flake).";
+          description = "Inner NixOS module (from the user's wordpress-nix/frappe-nix/odoo-nix/rakazo-nix flake).";
         };
         secrets = mkOption {
           type = types.attrsOf secretRefType;
@@ -348,6 +348,32 @@ let
         additionalCapabilities = mkOption {
           type = types.listOf types.str;
           default = [ ];
+        };
+        incus = {
+          enable = mkOption {
+            type = types.bool;
+            default = false;
+            description = ''
+              Let the app run Incus inside its container, for instances of its own
+              (the rakazo kind's bot computers). Opt-in, because each part widens what
+              the container's root can reach:
+
+              - `/dev/fuse`, allowed (`rwm`) and bound in: Incus's lxcfs needs it.
+              - `CAP_BPF` in the container's bounding set: Incus applies each instance's
+                device limits with a cgroup BPF program, which nspawn's seccomp filter
+                blocks without it.
+              - On EVERY node, since Nomad places the app on any of them: the kernel
+                modules Incus's bridge, NAT and lxcfs need (a container cannot load
+                them), Incus's own sysctls, and `br_netfilter` kept out, which would
+                send an instance's DHCP request through the container's firewall as
+                connection-tracking-invalid.
+
+              It adds no user namespace and no access to /dev/zfs. Root in an app
+              container is effectively root on its node whether or not this is on
+              (README, "Residual risks"), so an app that runs
+              code of its users' belongs on a node of its own: `nomad.constraints`.
+            '';
+          };
         };
         startTimeout = mkOption {
           type = types.str;
@@ -713,6 +739,7 @@ in
   # very option being merged).
   config =
     let
+      anyIncus = lib.any (a: a.incus.enable) (lib.attrValues config.clusterApps);
       frags = mapAttrsToList (
         _n: app:
         clusterLib.mkAppContainer {
@@ -734,6 +761,14 @@ in
       # app's own assertions (currently: every referenced secret is generated).
       assertions =
         clusterLib.net.guaAssertions (lib.attrNames config.clusterApps)
+        ++ lib.optional anyIncus {
+          assertion = !(lib.elem "br_netfilter" config.boot.kernelModules);
+          message =
+            "br_netfilter is loaded on a node that can run an app with incus.enable. Incus's"
+            + " bridge then sends an instance's DHCP request through the app container's firewall,"
+            + " which drops it as invalid, and the instance gets no address. Take it out of"
+            + " boot.kernelModules.";
+        }
         ++ lib.concatMap (f: f.assertions or [ ]) frags
         ++ lib.mapAttrsToList (n: a: {
           assertion = a.homeNode == null;
@@ -776,6 +811,47 @@ in
       # The host firewall (modules/overlay-network.nix) reads this, and nothing else
       # of the apps.
       cluster.appFirewall.apps = appNetworks;
+
+      # What an app that runs Incus (incus.enable) needs of the node it lands on, which a
+      # container cannot load or write itself. Every node, since Nomad places the app on
+      # any. The list is the one in the rakazo-nix docs (production/computers.md), over
+      # NixOS's own Incus module's: it loads br_netfilter, which is kept out here, since
+      # with it the container's firewall drops an instance's DHCP request as invalid.
+      boot = lib.mkIf anyIncus {
+        kernelModules = [
+          "fuse"
+          "veth"
+          "bridge"
+          "nf_conntrack"
+          "nf_nat"
+          "nft_chain_nat"
+          "nft_ct"
+          "nft_masq"
+          "nft_nat"
+          "nft_reject"
+          "nft_reject_inet"
+          "nft_reject_bridge"
+          "nft_meta_bridge"
+          "nf_conntrack_bridge"
+          "xt_comment"
+          "xt_CHECKSUM"
+          "xt_MASQUERADE"
+        ];
+        blacklistedKernelModules = [ "br_netfilter" ];
+        kernel.sysctl = {
+          # NixOS's Incus module's values (nixos/modules/virtualisation/incus.nix).
+          "fs.aio-max-nr" = lib.mkDefault 524288;
+          "fs.inotify.max_queued_events" = lib.mkDefault 1048576;
+          "fs.inotify.max_user_instances" = lib.mkOverride 1050 1048576;
+          "fs.inotify.max_user_watches" = lib.mkOverride 1050 1048576;
+          "kernel.dmesg_restrict" = lib.mkDefault 1;
+          "kernel.keys.maxbytes" = lib.mkDefault 2000000;
+          "kernel.keys.maxkeys" = lib.mkDefault 2000;
+          "net.core.bpf_jit_limit" = lib.mkDefault 1000000000;
+          "net.ipv4.neigh.default.gc_thresh3" = lib.mkDefault 8192;
+          "net.ipv6.neigh.default.gc_thresh3" = lib.mkDefault 8192;
+        };
+      };
 
       containers = mkMerge (map (f: f.containers or { }) frags);
       systemd.services = mkMerge (
