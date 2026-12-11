@@ -55,7 +55,12 @@ elif name == "systemd-run":
     sys.exit(subprocess.run(argv[argv.index("--") + 1:]).returncode)
 elif name == "juicefs":
     if argv[0] == "clone":
-        shutil.copytree(argv[1], argv[2])
+        # As the real one: without --preserve, the copy belongs to whoever ran the clone
+        # (root, on a node), and the app's own user cannot read it.
+        src, dst = [a for a in argv[1:] if not a.startswith("-")]
+        shutil.copytree(src, dst)
+        if "--preserve" not in argv and "-p" not in argv:
+            (pathlib.Path(dst) / ".owned-by-root").write_text("")
     if argv[0] == "rmr":
         shutil.rmtree(argv[1])
 elif name == "systemctl":
@@ -230,7 +235,7 @@ class AgentTest(unittest.TestCase):
             # The app's own dataset, at the newest snapshot replication made of it.
             "zfs clone -o mountpoint=/state-preview/shop-pv1/clients/shop -o readonly=off"
             " -o com.sun:auto-snapshot=false rpool/state/apps/shop@repl-200 rpool/preview/shop-pv1",
-            f"juicefs clone {self.tmp}/jfs/shop/data {self.tmp}/jfs/shop/previews/shop-pv1",
+            f"juicefs clone --preserve {self.tmp}/jfs/shop/data {self.tmp}/jfs/shop/previews/shop-pv1",
             f"nix-env -p {self.tmp}/profiles/shop-pv1/system --set /nix/store/built-aaaaaaaa",
             "systemctl restart container@shop-pv1.service",
             "nixos-container run shop-pv1 -- systemctl is-system-running --wait",
@@ -238,6 +243,8 @@ class AgentTest(unittest.TestCase):
         at = [next(i for i, line in enumerate(ran) if line.startswith(step)) for step in order]
         self.assertEqual(at, sorted(at), ran)
         self.assertEqual((self.tmp / "jfs/shop/previews/shop-pv1/odoo/filestore").read_text(), "production's")
+        # Owners and modes as production's: the app runs as its own user, not root.
+        self.assertFalse((self.tmp / "jfs/shop/previews/shop-pv1/.owned-by-root").exists())
         run = self.tmp / "run/shop-pv1"
         self.assertEqual(
             json.loads((run / "credentials.json").read_text()),
