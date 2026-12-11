@@ -561,7 +561,10 @@ def set_var(ctx: Ctx, var: str) -> None:
 @action("secrets", "reveal", "Reveal a value", Arg("var", "Secret (generator/file, or machine:generator/file)", choices=_var_ids))
 def reveal(ctx: Ctx, var: str) -> None:
     machine, var_id = parse_var(ctx, var)
-    if not ui.confirm(f"Print {var} in clear on this terminal?"):
+    # The question is about a terminal, so it is asked only of one. Into a pipe
+    # (`avc secrets reveal x | wrangler secret put X`) it went down the pipe with the
+    # value: the question and its terminal codes became part of the secret.
+    if sys.stdout.isatty() and not ui.confirm(f"Print {var} in clear on this terminal?"):
         return
     value = secretstore.get_value(ctx.root, machine, var_id)
     # The bytes as they are, so that a pipe gets the key and not the key and a newline.

@@ -22,6 +22,13 @@ let
     class H(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            # Cloudflare's edge: Browser Integrity Check refuses urllib's default
+            # User-Agent with its own 403 (error 1010) before any Worker runs.
+            if self.headers.get("User-Agent", "").startswith("Python-urllib/"):
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b"error code: 1010")
+                return
             rec = {
                 "path": self.path,
                 "auth": self.headers.get("Authorization"),

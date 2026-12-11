@@ -18,6 +18,11 @@ beforeEach(() => {
     ALERT_TO: "a@example.com, b@example.com",
   };
   globalThis.fetch = async (url, init) => {
+    // As the Workers runtime does: a header value with a newline throws before anything
+    // is sent.
+    for (const v of Object.values(init.headers)) {
+      if (/[\r\n]/.test(v)) throw new TypeError("Invalid header value.");
+    }
     sent.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
     return { ok: true, status: 200 };
   };
@@ -64,6 +69,17 @@ test("silence emails every recipient, once per repeat window", async () => {
   assert.equal(sent.length, 2);
   assert.equal(await check(env, t0 + SILENT_AFTER_MS + REPEAT_MS + 2), "alerted");
   assert.equal(sent.length, 4);
+});
+
+test("secrets put from a pipe, with a trailing newline, still work", async () => {
+  env.WATCHDOG_TOKEN = "secret-token\n";
+  env.CF_EMAIL_TOKEN = "cf-token\n";
+  assert.equal((await post("secret-token")).status, 204);
+  const t0 = 1_000_000_000_000;
+  await heartbeat(env, t0);
+  assert.equal(await check(env, t0 + SILENT_AFTER_MS + 1), "alerted");
+  assert.equal(sent.length, 2);
+  for (const s of sent) assert.equal(s.auth, "Bearer cf-token");
 });
 
 test("a heartbeat after silence sends a recovery email and re-arms", async () => {

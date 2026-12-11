@@ -40,10 +40,21 @@ globalThis.fetch = async (url, init) => {
   return { ok: true, status: 200 };
 };
 
+// Cloudflare's edge, in front of the real Worker: Browser Integrity Check answers a
+// request whose User-Agent is urllib's default with its own 403, "error code: 1010",
+// and the Worker never sees it. A sender has to name itself.
+const edgeRefuses = (req) => /^Python-urllib\//.test(req.headers["user-agent"] || "");
+
 async function handle(req, res) {
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const body = Buffer.concat(chunks).toString("utf8");
+  if (edgeRefuses(req)) {
+    record("requests.jsonl", { method: req.method, path: req.url, status: 403, response: "error code: 1010", body });
+    res.writeHead(403, { "Content-Type": "text/plain" });
+    res.end("error code: 1010");
+    return;
+  }
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
   let status = 500;

@@ -106,9 +106,13 @@ let
             return
         with open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "watchdog-token")) as f:
             token = f.read().strip()
+        # Its own name, not urllib's default: Cloudflare's Browser Integrity Check refuses
+        # `Python-urllib/*` (error 1010) before the Worker runs, and the dead-man then
+        # sees a silent cluster.
         req = urllib.request.Request(url, data=b"{}", method="POST", headers={
             "Authorization": "Bearer " + token,
             "Content-Type": "application/json",
+            "User-Agent": "cluster-alerting-bridge",
         })
         urllib.request.urlopen(req, timeout=20).close()
 
