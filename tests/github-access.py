@@ -75,7 +75,7 @@ class AccessTest(unittest.TestCase):
             "PATH": os.environ["PATH"],
             "GITHUB_ACCESS_URL": f"http://127.0.0.1:{self.server.server_port}/agent/token",
             "CREDENTIALS_DIRECTORY": str(self.tmp / "creds"),
-            "RUN_DIR": str(self.run_dir),
+            "GITHUB_ACCESS_DIR": str(self.run_dir),
             "METRICS_DIR": str(self.tmp / "metrics"),
             "GITHUB_ACCESS_PAUSE": "0",
         }
@@ -300,6 +300,15 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(
             self.helper("protocol=https\nhost=github.com\npath=acme/shop.git\n"), "username=x-access-token\npassword=ghs_acme\n"
         )
+
+    def test_a_run_dir_inherited_from_whoever_runs_git_is_not_where_the_tokens_are(self):
+        # git hands the helper its caller's environment. The preview agent's RUN_DIR is
+        # /run/cluster-preview; the tokens are still where the refresh put them.
+        self.refresh(answer(token("acme", "ghs_acme", ["acme/shop"])))
+        elsewhere = self.tmp / "run/cluster-preview"
+        elsewhere.mkdir(parents=True)
+        self.env["RUN_DIR"] = str(elsewhere)
+        self.assertEqual(self.git_fill("https://github.com/acme/shop.git")["password"], "ghs_acme")
 
     def test_the_helper_has_nothing_for_whoever_cannot_read_the_tokens(self):
         # Before the first refresh, and for any user but root: no file to read.

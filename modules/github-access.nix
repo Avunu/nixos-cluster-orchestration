@@ -143,7 +143,7 @@ in
         after = [ "network-online.target" ];
         environment = {
           GITHUB_ACCESS_URL = "${lib.removeSuffix "/" (toString url)}/agent/token";
-          RUN_DIR = runDir;
+          GITHUB_ACCESS_DIR = runDir;
           METRICS_DIR = "/var/lib/prometheus-node-exporter-text";
         };
         serviceConfig = {
