@@ -386,7 +386,7 @@ let
         && slotWp.settings.S3_BUCKET == "wp-demo-site-media"
         && !slotWp.cron.enable
         && slot.localState == { "/var/lib/mysql" = "/state-preview/demo-site-pv1/clients/demo-site/mysql"; }
-        && slot.juicefsPaths == { "/var/lib/wordpress/uploads" = "previews/demo-site-pv1/uploads"; }
+        && slot.juicefsPaths == { "/var/lib/wordpress/uploads" = "previews/node1/demo-site-pv1/uploads"; }
         && slot.preview.origin == "unix:/run/wordpress/wp.sock"
         && slot.preview.healthPath == "/wp-json/"
         && slot.backup.hostPostCommand == null

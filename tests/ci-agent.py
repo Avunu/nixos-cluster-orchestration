@@ -212,6 +212,10 @@ class AgentTest(unittest.TestCase):
         return lines
 
     def test_a_preview_is_built_seeded_started_and_followed(self):
+        # Another node's preview in its own shop-pv1, in the volume every node mounts.
+        theirs = self.tmp / "jfs/shop/previews/node2/shop-pv1/odoo/filestore"
+        theirs.parent.mkdir(parents=True)
+        theirs.write_text("node2's preview")
         self.start()
         self.until(lambda: Worker.reports)
         self.assertEqual(Worker.reports[0]["apps"], [{"app": "shop", "repo": "acme/shop", "slots": 1}])
@@ -235,16 +239,16 @@ class AgentTest(unittest.TestCase):
             # The app's own dataset, at the newest snapshot replication made of it.
             "zfs clone -o mountpoint=/state-preview/shop-pv1/clients/shop -o readonly=off"
             " -o com.sun:auto-snapshot=false rpool/state/apps/shop@repl-200 rpool/preview/shop-pv1",
-            f"juicefs clone --preserve {self.tmp}/jfs/shop/data {self.tmp}/jfs/shop/previews/shop-pv1",
+            f"juicefs clone --preserve {self.tmp}/jfs/shop/data {self.tmp}/jfs/shop/previews/node1/shop-pv1",
             f"nix-env -p {self.tmp}/profiles/shop-pv1/system --set /nix/store/built-aaaaaaaa",
             "systemctl restart container@shop-pv1.service",
             "nixos-container run shop-pv1 -- systemctl is-system-running --wait",
         ]
         at = [next(i for i, line in enumerate(ran) if line.startswith(step)) for step in order]
         self.assertEqual(at, sorted(at), ran)
-        self.assertEqual((self.tmp / "jfs/shop/previews/shop-pv1/odoo/filestore").read_text(), "production's")
+        self.assertEqual((self.tmp / "jfs/shop/previews/node1/shop-pv1/odoo/filestore").read_text(), "production's")
         # Owners and modes as production's: the app runs as its own user, not root.
-        self.assertFalse((self.tmp / "jfs/shop/previews/shop-pv1/.owned-by-root").exists())
+        self.assertFalse((self.tmp / "jfs/shop/previews/node1/shop-pv1/.owned-by-root").exists())
         run = self.tmp / "run/shop-pv1"
         self.assertEqual(
             json.loads((run / "credentials.json").read_text()),
@@ -272,13 +276,13 @@ class AgentTest(unittest.TestCase):
         self.assertFalse([line for line in ran if line.startswith(("zfs clone", "zfs destroy", "juicefs"))], ran)
 
         # /preview reset: the same commit on a fresh copy.
-        (self.tmp / "jfs/shop/previews/shop-pv1/odoo/filestore").write_text("the preview's")
+        (self.tmp / "jfs/shop/previews/node1/shop-pv1/odoo/filestore").write_text("the preview's")
         self.want(preview("feat-x", SHA_B, seed=2))
         self.until(lambda: (p := self.said("shop/feat-x")) and p["seed"] == 2 and p["state"] == "live")
         ran = self.ran(clear=True)
         self.assertIn("zfs destroy rpool/preview/shop-pv1", ran)
         self.assertFalse([line for line in ran if line.startswith("zfs snapshot")], ran)
-        self.assertEqual((self.tmp / "jfs/shop/previews/shop-pv1/odoo/filestore").read_text(), "production's")
+        self.assertEqual((self.tmp / "jfs/shop/previews/node1/shop-pv1/odoo/filestore").read_text(), "production's")
 
         # A second branch finds the app's one slot taken, and says so.
         self.want(preview("feat-x", SHA_B, seed=2), preview("feat-y", SHA_A))
@@ -300,9 +304,11 @@ class AgentTest(unittest.TestCase):
 
         self.want()
         self.until(lambda: Worker.reports[-1]["previews"] == [])
-        self.until(lambda: not (self.tmp / "jfs/shop/previews/shop-pv1").exists() and not run.exists())
+        self.until(lambda: not (self.tmp / "jfs/shop/previews/node1/shop-pv1").exists() and not run.exists())
         self.assertFalse((self.fake / "active-container@shop-pv1.service").exists())
         self.assertEqual((self.fake / "zfs").read_text().split(), ["rpool/preview"])
+        # Seeded, reset and released here, and the other node's copy never touched.
+        self.assertEqual(theirs.read_text(), "node2's preview")
 
     def test_a_failed_build_is_reported_once_and_a_push_tries_again(self):
         (self.fake / "build-fail").touch()

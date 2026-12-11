@@ -327,7 +327,8 @@ class Agent:
 
     def in_volume(self, name: str, script: str) -> None:
         """A shell line with the app's JuiceFS volume mounted: $1 the app's files, $2 the
-        slot's copy of them, inside the same volume. The volume is mounted only while
+        slot's copy of them, inside the same volume, under this node's name: every node
+        offers the same slot names, and every node mounts the volume. The volume is mounted only while
         a unit needs it, so the line runs as one that does. Nothing where the app has
         no files there."""
         volume = CFG["apps"][self.slot_cfg[name]["app"]].get("volume")
@@ -338,7 +339,7 @@ class Agent:
             f"--property=Requires={volume['unit']}", f"--property=After={volume['unit']}",
             f"--setenv=PATH={os.environ.get('PATH', '')}",
             "--", "/bin/sh", "-c", script, "sh",
-            f"{volume['mount']}/data", f"{volume['mount']}/previews/{name}",
+            f"{volume['mount']}/data", f"{volume['mount']}/previews/{CFG['node']}/{name}",
             timeout=3600,
         )  # fmt: skip
 
