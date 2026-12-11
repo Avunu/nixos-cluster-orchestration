@@ -6,7 +6,7 @@ a node asks it, with the bearer token it already has for the pipeline's agent, f
 installation tokens GitHub has narrowed to reading the site's repositories. They last
 an hour, so this runs on a timer and before every pull.
 
-  refresh             ask the Worker, and write under RUN_DIR (a tmpfs), each file whole
+  refresh             ask the Worker, and write under GITHUB_ACCESS_DIR (a tmpfs), each file whole
                       or not at all, root's and nobody else's:
 
                         tokens.json   what was handed out, and until when
@@ -39,7 +39,10 @@ import time
 import urllib.error
 import urllib.request
 
-RUN_DIR = pathlib.Path(os.environ.get("RUN_DIR", "/run/cluster-github"))
+# Its own name, not RUN_DIR: git runs `credential get` with the environment of whoever
+# runs git, and the preview agent, for one, has a RUN_DIR of its own. Read from there,
+# the helper found no tokens and git asked a terminal that is not there for a username.
+RUN_DIR = pathlib.Path(os.environ.get("GITHUB_ACCESS_DIR", "/run/cluster-github"))
 TOKENS = RUN_DIR / "tokens.json"
 NIX_CONF = RUN_DIR / "nix.conf"
 METRICS_DIR = os.environ.get("METRICS_DIR")
