@@ -9,6 +9,7 @@
   topology,
   clusterLib,
   node,
+  nodeName,
   ...
 }:
 let
@@ -512,7 +513,9 @@ let
             type = types.str;
             readOnly = true;
             internal = true;
-            default = if config.preview.of != null then "previews/${name}" else "data";
+            # Under the node's name: every node offers the same slot names, and the
+            # volume is every node's. Two nodes' odoo-ab-pv1 are two previews.
+            default = if config.preview.of != null then "previews/${nodeName}/${name}" else "data";
           };
         };
         network = mkOption {
