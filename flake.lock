@@ -124,6 +124,26 @@
         "type": "github"
       }
     },
+    "cloudflare-email": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797105447,
+        "narHash": "sha256-dfdz0ewmL41lVi90gF9DZoEsTV+BesY6SjcH6ejy7vg=",
+        "owner": "Avunu",
+        "repo": "cloudflare-email",
+        "rev": "d5e2158b1b3bb55cc4a1b1554d268f73e8582d51",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Avunu",
+        "repo": "cloudflare-email",
+        "type": "github"
+      }
+    },
     "crane": {
       "locked": {
         "lastModified": 1790899423,
@@ -2272,6 +2292,7 @@
       "inputs": {
         "agenix": "agenix",
         "agenix-rekey": "agenix-rekey",
+        "cloudflare-email": "cloudflare-email",
         "disko": "disko",
         "flake-parts": "flake-parts",
         "frappe-nix": "frappe-nix",
