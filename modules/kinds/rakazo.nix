@@ -1,0 +1,254 @@
+# modules/kinds/rakazo.nix — clusterApps.<name>.rakazo: a Rakazo server.
+#
+#   rakazo = { hostname; computers = { provider; max; memoryMB; }; settings; package; };
+#
+# A Tier-0 monolith: rakazo-nix's server (api, worker, web, and a local PostgreSQL 18)
+# in one container on whichever node Nomad picks. rakazo-nix builds the server itself
+# from its pinned upstream release, so the app takes no package from a project flake;
+# `package` is only there to replace it (the tests' stand-in).
+#
+# Where it differs from the other kinds:
+#
+#   - The tunnel's origin is the web server's loopback port, not a socket: the server
+#     has no socket mode. `probePath` is the one path that answers without signing in.
+#   - Everything on local disk is one dataset, so the app is one allocation and its state
+#     follows it: PostgreSQL, the server's state directory (DATA_DIR/appdata, which holds
+#     the bots' homes and files, and the pre-migrate database snapshots) and, with
+#     `computers.provider = "incus"`, Incus's own state. No JuiceFS volume: Incus bind
+#     mounts a bot's home into its instance, which the files' FUSE mount cannot do.
+#   - No preview. A preview's database is a clone of the app's, with the connector
+#     tokens and routines it holds, and Rakazo would run them.
+#   - Signups are off: the first account is made with `rakazo first-account-link` or
+#     `rakazo bootstrap-owner` (rakazo-nix docs, production/server.md).
+#   - Its migrations are one-way (no down-migrations), and the module snapshots the
+#     database before each and restores it when one fails. The library's flake input
+#     is kept out of Dependabot's group for that reason (.github/dependabot.yml).
+#
+# Bot computers. `computers.provider = "incus"` runs each bot's computer as an
+# unprivileged Incus container inside the app's own. That needs what the generic
+# `incus.enable` option gives the container and the nodes (modules/app-container.nix),
+# and the kind turns it on. It adds no isolation: root in an app container is effectively
+# root on its node (README, "Residual risks"), so an app that
+# runs its users' code belongs on a node of its own (`nomad.constraints`).
+#
+# What this asks of rakazo-nix: nixosModules.server, with services.rakazo-nix's
+# secretsFile, publicUrl, signups, computers.provider, computers.incus.maxComputers,
+# computer.memory, extraSettings and package.
+{
+  inputs,
+  lib,
+  pkgs,
+  config,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+
+  # The web UI's port (services.rakazo-nix.webPort's default), where cloudflared reaches it.
+  webPort = 5173;
+
+  # What the app itself needs, besides its bots' computers: the api, worker and web
+  # server, PostgreSQL, and a Node build's peak while it migrates.
+  baseMemoryMB = 6144;
+
+  rakazoType = types.submodule {
+    options = {
+      hostname = mkOption {
+        type = types.str;
+        example = "rakazo.example.com";
+        description = "Public hostname, served on the app's tunnel. It is the server's `publicUrl`, https.";
+      };
+      computers = {
+        provider = mkOption {
+          type = types.enum [
+            "none"
+            "incus"
+          ];
+          default = "none";
+          description = ''
+            What runs the bots' computers. `none` runs bots without them. `incus` runs
+            each as an unprivileged Incus container inside the app's container, and turns
+            `incus.enable` on for it. There is no `docker`: a container cannot run it.
+          '';
+        };
+        max = mkOption {
+          type = types.ints.positive;
+          default = 2;
+          description = ''
+            How many bot computers run at once (`computers.incus.maxComputers`), and so
+            how much memory the app is given: `computers.memoryMB` for each, on top of the
+            server's own.
+          '';
+        };
+        memoryMB = mkOption {
+          type = types.ints.positive;
+          default = 2048;
+          description = "Memory limit of one bot computer, and what each adds to the app's `resources.memoryMB`.";
+        };
+      };
+      settings = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        example = {
+          AUTH_PASSWORD_ENABLED = "true";
+        };
+        description = ''
+          Non-secret variables for the server (services.rakazo-nix.extraSettings), in
+          upstream's names. Secrets go in the app's secrets, never here: this is a Nix
+          value and lands in the store.
+        '';
+      };
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        description = ''
+          Replaces the server rakazo-nix builds (its `packages.server`). null = rakazo-nix's
+          own, which is the one its upstream pin and the bot computer image were made for.
+        '';
+      };
+    };
+  };
+
+  # Not the preview slots (which the kind refuses anyway).
+  apps = lib.filterAttrs (_: a: a.rakazo != null && a.preview.of == null) config.clusterApps;
+in
+{
+  options.clusterApps = mkOption {
+    type = types.attrsOf (
+      types.submodule (
+        { name, config, ... }:
+        let
+          o = config.rakazo;
+          pv = config.preview;
+          incus = o.computers.provider == "incus";
+        in
+        {
+          options.rakazo = mkOption {
+            type = types.nullOr rakazoType;
+            default = null;
+            description = "A Rakazo server (modules/kinds/rakazo.nix).";
+          };
+
+          config = lib.mkIf (config.rakazo != null) {
+            tier = lib.mkDefault "monolith";
+
+            module = {
+              imports = [ inputs.rakazo-nix.nixosModules.server ];
+              services.rakazo-nix = {
+                enable = true;
+                # The five names the server reads, as an env file, from the app's secret.
+                secretsFile = "/run/secrets/env";
+                publicUrl = "https://${o.hostname}";
+                signups.enable = false;
+                computers = {
+                  inherit (o.computers) provider;
+                }
+                // lib.optionalAttrs incus {
+                  incus.maxComputers = o.computers.max;
+                };
+                computer.memory = "${toString o.computers.memoryMB}m";
+                extraSettings = o.settings;
+              }
+              // lib.optionalAttrs (o.package != null) { inherit (o) package; };
+            };
+
+            # Local disk, in the app's own dataset: the database, the state directory
+            # (DATA_DIR is its appdata/: homes, files, and the pre-migrate snapshots), and
+            # Incus's state and the certificate its worker uses, which must move together.
+            localState = {
+              "/var/lib/postgresql" = "${pv.stateRoot}/clients/${pv.base}/postgresql";
+              "/var/lib/rakazo" = "${pv.stateRoot}/clients/${pv.base}/rakazo";
+            }
+            // lib.optionalAttrs incus {
+              "/var/lib/incus" = "${pv.stateRoot}/clients/${pv.base}/incus";
+              "/var/lib/rakazo-incus" = "${pv.stateRoot}/clients/${pv.base}/rakazo-incus";
+            };
+
+            secrets.env = {
+              generator = pv.base;
+              file = "env";
+            };
+
+            incus.enable = lib.mkDefault incus;
+
+            backup = {
+              # The database is dumped. What the snapshot adds is the state directory:
+              # the bots' homes and files. Incus's images and instances, and the database's
+              # own files, are rebuilt or restored from the dump.
+              localSnapshot = lib.mkDefault true;
+              # Anchored on the state root, or on the snapshot's name where a dataset is the directory: a bare `*/incus` would also leave out any
+              # directory of that name inside a bot's home or files, unseen.
+              exclude = [
+                "*/clients/*/incus"
+                "*/clients/*/postgresql"
+                "*/cluster-backup-*/incus"
+                "*/cluster-backup-*/postgresql"
+              ];
+            };
+
+            # api, worker, web and PostgreSQL, and a computer's memory for each one that
+            # may run.
+            resources = {
+              cpu = lib.mkDefault 2000;
+              memoryMB = lib.mkDefault (
+                baseMemoryMB + o.computers.memoryMB * (if incus then o.computers.max else 0)
+              );
+            };
+
+            # The worker lets running jobs end for up to 600 s when it stops (upstream can
+            # drain for 45 minutes, and a longer job is handed back as if it had crashed).
+            stopTimeoutSeconds = lib.mkDefault 600;
+            nomad.killTimeoutSeconds = lib.mkDefault 600;
+
+            # Conditions on the leaves, not on `tunnel` (see kinds/odoo.nix).
+            tunnel = {
+              ingress = lib.mkIf (config.tunnel.id != "") {
+                ${o.hostname} = "http://127.0.0.1:${toString webPort}";
+              };
+              probePath = lib.mkDefault "/api/auth/ok";
+            };
+
+            service = {
+              inherit name;
+              port = webPort;
+            };
+          };
+        }
+      )
+    );
+  };
+
+  config = {
+    # share = true: one value for the fleet, so the server keeps its sessions and its
+    # encrypted data wherever it runs. ENCRYPTION_KEY must never change: what the server
+    # encrypted with it (connector tokens, provider keys) would be unreadable.
+    cluster.secrets.generators = lib.mapAttrs (_: _: {
+      share = true;
+      files.env = { };
+      runtimeInputs = [
+        pkgs.coreutils
+        pkgs.openssl
+      ];
+      # Hex throughout, as `rakazo-secrets generate` makes them: URL-safe, which the
+      # database login's password has to be, and ENCRYPTION_KEY is 64 hex characters.
+      script = ''
+        {
+          echo "POSTGRES_APP_PASSWORD=$(openssl rand -hex 16)"
+          for k in BETTER_AUTH_SECRET ENCRYPTION_KEY SCREEN_PROXY_SECRET SANDBOX_SUPERVISOR_TOKEN; do
+            echo "$k=$(openssl rand -hex 32)"
+          done
+        } > "$out/env"
+      '';
+    }) apps;
+
+    assertions =
+      lib.mapAttrsToList (n: a: {
+        assertion = a.preview.slots == 0;
+        message = "clusterApps.${n}: the rakazo kind has no previews (preview.slots must be 0). A preview's database is a clone of the app's, with its connector tokens and routines, and Rakazo would run them.";
+      }) apps
+      ++ lib.mapAttrsToList (n: a: {
+        assertion = a.rakazo.computers.provider == "incus" -> a.incus.enable;
+        message = "clusterApps.${n}: rakazo.computers.provider = \"incus\" needs incus.enable: Incus's lxcfs needs /dev/fuse in the container, and its device limits CAP_BPF.";
+      }) apps;
+  };
+}

@@ -27,6 +27,7 @@ let
     "freeipa"
     "grafana"
     "attic"
+    "rakazo"
   ];
 
   secretRefs =

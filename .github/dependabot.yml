@@ -48,6 +48,11 @@ updates:
     groups:
       nix:
         patterns: ["*"]
+        # rakazo-nix on its own: upstream's migrations are one-way, and every node builds
+        # the server on each bump, so a bump is read and merged by a person, never swept
+        # into the weekly batch. (Nothing in this repository merges a Dependabot pull
+        # request by itself; keep it that way for this input.)
+        exclude-patterns: ["rakazo-nix"]
 
   - package-ecosystem: npm
     directory: /workers/cluster-ci

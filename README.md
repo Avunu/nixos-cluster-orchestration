@@ -773,6 +773,7 @@ Accepted, and written here so they are accepted knowingly.
 - **Metadata leaks:** the bucket shows object sizes and timing; restic's key files show host names and times; metrics and alert emails carry app and host names to Cloudflare; PostgreSQL's WAL, the JuiceFS cache and backup staging hold plaintext on the encrypted disk until the next run.
 - **`juicefs config --secret-key` puts the S3 secret on a command line** on a node for the seconds of its storage test, after a restore or a rotation, and once on each node after its install. JuiceFS 1.4.1 has no other way.
 - **Logs are kept on the nodes only.** Every node's Loki holds the whole cluster's lines, so they survive any node but not all of them. Backing them up would keep client-bearing logs past their retention.
+- **Root in an app container is effectively root on its node.** The containers have no user namespace, so uid 0 inside is uid 0 outside, and two things in the default setup let it use that. Shown in VMs built with this library's container settings (rakazo-nix's `incus-nspawn` test and its review), not on a real node. (1) The container's root can mount a fresh `proc` and `sysfs` that nspawn does not mask: rakazo-nix's `incus-nesting-mounts.service` does that in an nspawn container set up as this library sets them up. What a fresh `proc` lets root reach beyond that was not probed. (2) nixos-containers binds the node's Nix daemon socket into every container, and the daemon trusts uid 0 (`Trusted: 1`): `NIX_REMOTE=daemon nix-build --option sandbox false --option build-users-group ''` run by container root ran a builder as the node's root, which wrote `kernel.core_pattern`. Closing (1) alone would not close (2). Nothing in this library disables the daemon bind or narrows `trusted-users`, and no check proves otherwise. It holds for every app today, `incus.enable` or not; what `incus.enable` adds is code of the app's users running a layer below it. The meaningful containment for such an app is a node of its own ([Rakazo](#rakazo)). `checks.rakazo` pins that the extra device, capability and node settings reach no other app; it does not, and cannot here, test the boundary itself.
 - **`freeipa` keeps every capability** (`additionalCapabilities = [ "all" ]`), so a compromise of that container is host root whatever the firewall does.
 - **Cloudflare sees traffic at the tunnel edge,** and the alert emails' text.
 - **Lanzaboote is pinned to a commit,** not a release.
@@ -923,8 +924,9 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `grafana` | `hostname`, `loginName`, `adminGroup`, `editorGroup`, with `oidc.idp` | Grafana on whichever node Nomad picks, signed in through an identity provider's Authelia, reaching Loki and Prometheus through `network.hostAccess`. |
 | `attic` | `bucket`, `public`, `hostname`, `retentionDays`, `cache`, `hostOctet` | The cluster's binary cache ([The binary cache](#the-binary-cache)): an Attic server on whichever node Nomad picks, its NARs in a bucket of its own, its index in the app's dataset, and on every node the substituter, the push after each switch, and the proxy that finds it. One per cluster. |
 | `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `devRestoreRecipients`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and the dev-restore dump, encrypted to a post-quantum age recipient, from the host. |
+| `rakazo` | `hostname`, `computers.provider`, `computers.max`, `computers.memoryMB`, `settings`, `package` | A [Rakazo](https://github.com/Avunu/rakazo-nix) server ([Rakazo](#rakazo)): rakazo-nix's api, worker and web on the web port, a local PostgreSQL 18, one secret (the env file the server reads), the tunnel to the web port, signups off, no preview, and with `computers.provider = "incus"` each bot's computer as an unprivileged Incus container inside the app's own. |
 
-The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix) and [odoo-nix](https://github.com/Avunu/odoo-nix). Your project flake supplies the `package`. To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
+The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix) and [rakazo-nix](https://github.com/Avunu/rakazo-nix). Your project flake supplies the `package`, except for `rakazo`, which builds its own. To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
 Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a FreeIPA app>"; }` makes any app a client of that provider's Authelia. `enable = false;` keeps a file without deploying it.
 
@@ -1005,6 +1007,56 @@ site-acme = {
 - **Releases.** The nodes build every site with the library's wordpress-nix, whatever the site's own lock says. A wordpress-nix release reaches the library's lock first, then a library release and the site's `cluster` input, whose merge gate builds every site and boots one (`wordpress-site-smoke`), and only then the sites' own locks. `project-inputs-follow` refuses a site input that does not follow the library's payload flake.
 
 The site is not created here: `wordpress-nix site import` loads its converted database after the first start, and every deploy after that migrates it (`wp core update-db`).
+
+### Rakazo
+
+[Rakazo](https://github.com/Avunu/rakazo-nix) is a server (an API, a worker and a web UI) with a PostgreSQL database, and bots that work on computers of their own. rakazo-nix builds it from its pinned upstream release and ships the NixOS module the kind imports, so an app file names no package:
+
+```nix
+# apps/rakazo.nix
+{ ... }:
+{
+  rakazo = {
+    hostname = "rakazo.example.com";
+    computers = {
+      provider = "incus";   # "none" (the default) runs bots without computers
+      max = 2;              # computers at once; each adds computers.memoryMB (2048) to the app
+    };
+  };
+  tunnel.id = "<tunnel uuid>";
+}
+```
+
+- **One allocation.** PostgreSQL's data, the server's state directory (`DATA_DIR` is its `appdata/`: the bots' homes and files, and the database snapshots before each migration), and, with Incus, `/var/lib/incus` and the certificate the server uses to reach it are directories of the app's one dataset. Nothing is on JuiceFS: Incus mounts each bot's home into its computer, which a FUSE mount cannot be.
+- **Ingress.** The tunnel's origin is the web server's loopback port (`http://127.0.0.1:5173`), probed at `/api/auth/ok`. The server's own `cloudflare` option stays off: the app's tunnel is the library's.
+- **Secrets.** `<name>/env` is one env file, bind-mounted at `/run/secrets/env`, with the five names the server reads (`POSTGRES_APP_PASSWORD`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `SCREEN_PROXY_SECRET`, `SANDBOX_SUPERVISOR_TOKEN`), generated as hex and shared, so the server keeps its sessions and what it encrypted (connector tokens) on whichever node it runs. Never rotate it: `ENCRYPTION_KEY` changing makes that data unreadable. A model provider's key is not one of them; the kind has no place for one yet.
+- **No preview, and signups off.** A preview's database is a clone of the app's, with its connector tokens and routines, which Rakazo would run, so `preview.slots` is refused. The first account is made on the node with `rakazo first-account-link` or `rakazo bootstrap-owner`.
+- **Stops.** The worker lets running jobs end for up to 600 s, so `stopTimeoutSeconds` and `nomad.killTimeoutSeconds` are 600. Upstream can drain for 45 minutes: a longer job is handed back as if the worker had crashed.
+- **Sizing.** 6 GiB for the server and PostgreSQL, and `computers.memoryMB` (2 GiB) for each of `computers.max`: `resources.memoryMB` is 10 GiB for the example. The container's `MemoryMax` is that, and the computers are inside it.
+- **Backups.** The database is dumped as for any app. `backup.localSnapshot` is on, so the state directory (the homes and files) is snapshotted too; Incus's state and the database's own files are excluded. A restore of the state directory has not been rehearsed.
+- **Releases.** Upstream's migrations are one-way, and every node builds the server on each bump of the input (the cluster's cache is off). So `rakazo-nix` is out of Dependabot's `nix` group (`.github/dependabot.yml`): a bump is a pull request of its own, read before it merges, and no workflow of this repository merges one by itself. A site that follows the library's `rakazo-nix` (`follows`) gets the bump inside a bump of `cluster`, which its flake-update workflow proposes on its own branch and merges once merge-gate passes: a hold on `rakazo-nix` does nothing there. To read each one first, set the repository variable `FLAKE_UPDATE_MERGE` to `off`, or hold `cluster`; a site with its own `rakazo-nix` input puts that in `.github/flake-update-hold`.
+
+**Bot computers on Incus.** `computers.provider = "incus"` runs [Incus](https://linuxcontainers.org/incus/) inside the app's container, and starts each bot's computer as an unprivileged Incus container of its own (rakazo-nix's docs, `production/computers.md`, say how the module sets Incus up). Incus needs things a container cannot give itself, so the kind turns on the generic `incus.enable` of the app, which is opt-in for every other app:
+
+| Where | What `incus.enable` adds | Why |
+| --- | --- | --- |
+| The container | `/dev/fuse`, allowed (`rwm`) and bound in | lxcfs; without it instances do not start |
+| The container | `CAP_BPF` | Incus applies each instance's device limits with a cgroup BPF program, which nspawn's seccomp filter blocks |
+| Every node | The kernel modules `fuse`, `veth`, `bridge`, `nf_conntrack`, `nf_nat` and the `nft_*` and `xt_*` ones Incus's bridge and NAT use | A container cannot load modules; Nomad may place the app anywhere |
+| Every node | Incus's sysctls (NixOS's Incus module's list: `fs.aio-max-nr`, `fs.inotify.*`, `kernel.keys.*`, the neighbour table sizes, `net.core.bpf_jit_limit`, `kernel.dmesg_restrict`) | Many instances; `mkDefault`, so a node's own value wins |
+| Every node | `br_netfilter` refused (an assertion) | With it loaded, the container's firewall drops an instance's DHCP request as invalid |
+
+It gives no user namespace and no `/dev/zfs`, and the instances' own isolation is the unprivileged Incus container and the kernel: AppArmor does not confine instances inside a container. The guest side (the proc and sysfs mounts Incus's nesting needs, nftables, UDP 53 and 67 on the bot bridge, `ipv6.address = none`) is the rakazo-nix module's. What no one has run: the module's own VM tests (rakazo-nix's `incus-nspawn`) put the stack and Incus in an nspawn container set up as above and start a computer in it; a real node, and a node reboot or move with Incus's state on the dataset, are not covered.
+
+A bot's code runs in an instance, in a container, whose root is effectively the node's root ([Residual risks](#residual-risks)). Put such an app on a node of its own with a constraint:
+
+```nix
+nomad.constraints = [
+  { LTarget = "\${node.unique.name}"; Operand = "="; RTarget = "node4"; }
+];
+```
+
+That keeps this app on `node4` (and gives up its failover: its state is still replicated to every node, but Nomad places it nowhere else). It does not keep any other app off that node: for that, every other app needs the opposite constraint (`Operand = "!="`). The library has no node taint or reservation, and no `affinity`, which Nomad has and the job spec here does not render.
 
 ### Adding an app
 
@@ -1704,6 +1756,7 @@ nix build --no-link "$(nix eval --raw .#checks.x86_64-linux.<name>.drvPath)^*"
 | `freeipa` | FreeIPA's wiring, and Authelia's own `validate-config` over its generated config. |
 | `wordpress-site-smoke` | One stock Bedrock site, built by wordpress-nix and placed by Nomad on the fixture node1 in a VM: served through its socket (home, REST API, login, the `/wp-admin` redirect), no PHP under uploads, a code tree PHP cannot write, no permission error in its journal, a `--db-only` restore, and a preview slot in staging with no cron, no S3 key, no mail and its home and asset URLs from the request. The cluster template re-exports it for the merge gate. |
 | `wordpress` | The wordpress kind's wiring: one container with its own MariaDB, Bedrock's environment, the secrets and whose they are, the host-only backup keys, every hostname on a tunnel in the site's account, the probes, the profile's reservation, the nightly host copies, and a preview slot without the S3 key, cron or production's home. |
+| `rakazo` | The rakazo kind's wiring on the fixture node1 (demo-rakazo, over a stand-in server): rakazo-nix's module with the env file, the web port as the tunnel's origin and its probe path, one dataset for the database, the state directory and Incus's state, signups off, sizing, 600 s stops, no preview, and the generator's five hex names. And `incus.enable`: `/dev/fuse` and `CAP_BPF` for the one container that asked and for no other, the kernel modules and sysctls on the nodes, `br_netfilter` refused, and a constraint that pins an app to a named node. |
 | `alert-rules` | Every alert rule fires when it should and stays quiet when it should not (promtool); the log rules parse as Loki's ruler parses them (lokitool). |
 | `alerting` | An alert travels Prometheus, Alertmanager and the bridge to a stub of the Cloudflare API, in a VM. |
 | `cluster-watchdog` | The dead-man's logic, and the audit Worker's schemas, tokens and emails. |
