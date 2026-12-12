@@ -131,11 +131,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797105447,
+        "lastModified": 1797112871,
         "narHash": "sha256-dfdz0ewmL41lVi90gF9DZoEsTV+BesY6SjcH6ejy7vg=",
         "owner": "Avunu",
         "repo": "cloudflare-email",
-        "rev": "d5e2158b1b3bb55cc4a1b1554d268f73e8582d51",
+        "rev": "4de18e8546bd207673a3be900a389b3a0c72b76f",
         "type": "github"
       },
       "original": {
