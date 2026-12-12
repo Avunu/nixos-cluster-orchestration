@@ -12,6 +12,9 @@
 #   - the others receive it, unmounted and read-only, and then only what changed;
 #   - a start on another node while the first is up stops the app there, takes its last
 #     write, and loses nothing: a move;
+#   - the node it moved from, with metadata written after the release (access times, as
+#     an unmount or a reboot leaves), is not an orphan and receives incrementally; with
+#     a file changed after the release, it is one;
 #   - with the holder dead, a start elsewhere waits out the fence, then takes the newest
 #     copy ANY reachable node has, not merely its own;
 #   - the dead node, back, has its copy set aside whole (the write only it had is in the
@@ -162,8 +165,17 @@ pkgs.testers.runNixOSTest {
     def head(m, ds=DS):
         return m.succeed(f"zfs list -H -t snapshot -d 1 -o guid -s createtxg {ds} | tail -1").strip()
 
-    def prop(m, key, ds=DS):
-        return m.succeed(f"zfs get -H -o value {key} {ds}").strip()
+    def prop(m, key, flags="", ds=DS):
+        return m.succeed(f"zfs get -H {flags} -o value {key} {ds}").strip()
+
+    def touch_metadata(m, change="true"):
+        """A released copy mounted read-write elsewhere and read (access times), then
+        put back as release left it; `change` runs while it is mounted."""
+        m.succeed(
+            f"zfs set readonly=off {DS} && zfs mount {DS}"
+            f" && cat /state/clients/demo/data/* > /dev/null && {change}"
+            f" && zfs unmount {DS} && zfs set readonly=on {DS} && sync"
+        )
 
     def write(m, name):
         m.succeed(f"echo {name} > /state/clients/demo/data/{name} && sync")
@@ -225,11 +237,42 @@ pkgs.testers.runNixOSTest {
         # Stopped and released: a has nothing a reboot could take down with it.
         assert a.succeed("cluster-state held").strip() == ""
         assert b.succeed("cluster-state held").strip() == "demo"
-        # a is a replica now, from the snapshot it handed over.
+        # What a reboot after the drain, or anything reading the copy, leaves behind:
+        # access times, written after the release snapshot. No file changed.
+        released = a.succeed(f"zfs list -H -t snapshot -d 1 -o name -s createtxg {DS} | tail -1").strip()
+        touch_metadata(a)
+        assert int(prop(a, "written", "-p")) > 0
+        a.succeed(f"zfs mount {DS} && zfs diff -H {released} {DS} > /tmp/diff 2>&1; zfs unmount {DS}")
+        assert a.succeed("cat /tmp/diff").strip() == "", a.succeed("cat /tmp/diff")
+        # a is a replica now, from the snapshot it handed over, and not by a whole stream.
         write(b, "on-b")
         replicate(b, a, c)
         assert head(a) == head(b) == head(c)
         assert prop(a, "cluster:holder") == "-"
+        assert a.succeed("cluster-state orphans").strip() == ""
+        a.succeed(f"zfs list -H -t snapshot -o name {released}")
+        a.fail("journalctl -u cluster-state-replicate.service | grep -q 'set aside'")
+
+    with subtest("the node it moved from, with a file changed after the release, has its copy set aside"):
+        # To c and back: c is the node it moved from, and b runs it, as the rest of the
+        # test has it. (Not b set aside: a copy set aside is received again as the
+        # newest snapshot alone, and the replicas, finding their history gone once that
+        # node runs the app, would be set aside in turn.)
+        c.succeed("systemctl start container@demo.service")
+        b.succeed("systemctl start container@demo.service")
+        assert prop(c, "cluster:holder") == "released"
+        write(b, "back-on-b")
+        replicate(b)
+        touch_metadata(c, change="echo after-release > /state/clients/demo/data/after-release")
+        replicate(c, a)
+        assert head(a) == head(b) == head(c)
+        assert prop(c, "cluster:holder") == "-"
+        orphans = c.succeed("cluster-state orphans").strip().splitlines()
+        assert len(orphans) == 1 and orphans[0].startswith("tank/state/orphans/demo-"), orphans
+        orphan = orphans[0].split()[0]
+        c.succeed(f"zfs set mountpoint=/orphan {orphan} && zfs mount {orphan} && grep -qx after-release /orphan/data/after-release")
+        # Kept: the preview's clone hangs off one of its snapshots.
+        c.succeed(f"zfs unmount {orphan}")
         assert a.succeed("cluster-state orphans").strip() == ""
 
     with subtest("the state backup is one replica's job, and the node running the app is not asked to read"):
