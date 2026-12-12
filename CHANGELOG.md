@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.0.1](https://github.com/Avunu/nixos-cluster-orchestration/compare/v2.0.0...v2.0.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **audit,watchdog:** get events and emails through to the watchdog Worker ([#64](https://github.com/Avunu/nixos-cluster-orchestration/issues/64)) ([2a68afa](https://github.com/Avunu/nixos-cluster-orchestration/commit/2a68afab0a8883aa81426b67cdfdce52e3d9c68b))
+* **ci-agent:** a preview's copy of the app's files keeps their owners ([#67](https://github.com/Avunu/nixos-cluster-orchestration/issues/67)) ([d471843](https://github.com/Avunu/nixos-cluster-orchestration/commit/d471843408e2a8ebaf7d8ba16cb212a9d777c733))
+* **github-access:** the credential helper reads its own directory, not RUN_DIR ([#65](https://github.com/Avunu/nixos-cluster-orchestration/issues/65)) ([28c28f8](https://github.com/Avunu/nixos-cluster-orchestration/commit/28c28f8862bcb4b05edea3d480b1e3abeebc9667))
+* **previews:** each node's preview copies under its own name in the volume ([#69](https://github.com/Avunu/nixos-cluster-orchestration/issues/69)) ([8842a5b](https://github.com/Avunu/nixos-cluster-orchestration/commit/8842a5b55be7ebc6bb13617fac635e22506a5b0e))
+
 ## [2.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.2.0...v2.0.0) (2026-12-10)
 
 
