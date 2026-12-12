@@ -14,7 +14,7 @@
 # its parameters, but not deployed (e.g. while its tunnel does not exist).
 #
 # What an app IS comes from its kind, a typed namespace on the entry --
-# `odoo`, `frappe`, `freeipa`, `grafana`, `attic`, `wordpress` (modules/kinds/) -- which
+# `odoo`, `frappe`, `freeipa`, `grafana`, `attic`, `wordpress`, `rakazo` (modules/kinds/) -- which
 # fills in the container, paths, sockets, secrets, backups and ingress. A file
 # only carries what differs between apps; every generic clusterApps option
 # (modules/app-container.nix) stays available beside the kind.

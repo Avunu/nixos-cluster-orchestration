@@ -1,10 +1,10 @@
 # lib/project-inputs.nix — a site's project inputs held to the library's payload flakes.
 #
 # A project flake (a Bedrock site, a Frappe bench, an Odoo project) is built on the
-# nodes with the NixOS module of the library's own wordpress-nix, frappe-nix or
-# odoo-nix. It must be built with the same one, and on the same nixpkgs, or the node
-# closures carry a PHP, a MariaDB and a nixpkgs per project, and the module and the
-# package disagree on their contract:
+# nodes with the NixOS module of the library's own wordpress-nix, frappe-nix,
+# odoo-nix or rakazo-nix. It must be built with the same one, and on the same nixpkgs,
+# or the node closures carry a PHP, a MariaDB and a nixpkgs per project, and the module
+# and the package disagree on their contract:
 #
 #   site-acme = {
 #     url = "git+https://github.com/OWNER/site-acme.git?ref=main";
@@ -23,6 +23,7 @@ rec {
     "wordpress-nix"
     "frappe-nix"
     "odoo-nix"
+    "rakazo-nix"
   ];
 
   # What is wrong with a parsed flake.lock, as sentences; [ ] = nothing.

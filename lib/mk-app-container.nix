@@ -311,7 +311,18 @@ let
     };
   };
 
-  bindMounts = secretMounts // jfsMounts // localMounts // previewMounts // app.extraBindMounts;
+  # incus.enable: lxcfs needs /dev/fuse, in the container and allowed by its device
+  # cgroup (nspawn's DeviceAllow). The kernel modules and sysctls are the node's
+  # (modules/app-container.nix).
+  incusMounts = optionalAttrs app.incus.enable {
+    "/dev/fuse" = {
+      hostPath = "/dev/fuse";
+      isReadOnly = false;
+    };
+  };
+
+  bindMounts =
+    secretMounts // jfsMounts // localMounts // previewMounts // incusMounts // app.extraBindMounts;
 
   # Bind-mount sources must exist before nspawn starts. tmpfiles can't order
   # after the JuiceFS service mount, so create them in ExecStartPre instead.
@@ -634,7 +645,13 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     # Private IPv4 side (DHCP from this node's br-app, masqueraded): nspawn's own
     # veth, vb-<name>, or for an app in a peerAccess flow, vp-<iid> (peerIf above).
     hostBridge = if peerPort then null else "br-app";
-    additionalCapabilities = app.additionalCapabilities;
+    # Incus applies each instance's device limits with a cgroup BPF program, which
+    # nspawn's seccomp filter blocks without CAP_BPF.
+    additionalCapabilities = app.additionalCapabilities ++ optional app.incus.enable "CAP_BPF";
+    allowedDevices = optional app.incus.enable {
+      node = "/dev/fuse";
+      modifier = "rwm";
+    };
     inherit bindMounts;
     # As the guest sees it: its own profile, /nix/var/nix/profiles/per-container/<name>
     # on the host, which the agent points at the closure it built. So a deploy of the

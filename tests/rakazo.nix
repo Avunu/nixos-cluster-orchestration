@@ -1,0 +1,272 @@
+# Eval-level checks for modules/kinds/rakazo.nix and the `incus.enable` option it turns
+# on (modules/app-container.nix, lib/mk-app-container.nix), against the fixture node1
+# configuration (the demo-rakazo instance, over a stand-in server). What the server does
+# at run time is rakazo-nix's to prove (its incus-nspawn VM test runs the stack and Incus
+# inside a container set up as `incus.enable` sets it up); what can regress here unnoticed
+# is the wiring, and that the one container that widens its device and capability set is
+# the one that asked.
+#
+# Run: nix build .#checks.<system>.rakazo
+{
+  pkgs,
+  lib,
+  nodeSystem,
+}:
+let
+  c = nodeSystem.config;
+  app = c.clusterApps.demo-rakazo;
+  container = c.containers.demo-rakazo;
+  guest = container.config;
+  rk = guest.services.rakazo-nix;
+  gens = c.cluster.secrets.generators;
+
+  extended = modules: (nodeSystem.extendModules { inherit modules; }).config;
+
+  # The same app without bot computers, and with them but without incus.enable.
+  noComputers = extended [
+    { clusterApps.demo-rakazo.rakazo.computers.provider = lib.mkForce "none"; }
+  ];
+  noIncusEnable = extended [ { clusterApps.demo-rakazo.incus.enable = lib.mkForce false; } ];
+  withSlots = extended [ { clusterApps.demo-rakazo.preview.slots = 1; } ];
+  # The dedicated node: Nomad's own attribute for the node's name.
+  pinned = extended [
+    {
+      clusterApps.demo-rakazo.nomad.constraints = [
+        {
+          LTarget = "\${node.unique.name}";
+          Operand = "=";
+          RTarget = "node2";
+        }
+      ];
+    }
+  ];
+
+  messages = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
+  refuses = cfg: needle: lib.any (lib.hasInfix needle) (messages cfg);
+  job = cfg: lib.head cfg.system.build.nomadJobSpecs.demo-rakazo.Job.TaskGroups;
+
+  # Every container but the one that asked has what nspawn gives it.
+  others = lib.filterAttrs (n: _: n != "demo-rakazo") c.containers;
+
+  checks = [
+    {
+      name = "rakazo-nix's server module, enabled, with the env file the app's secret is, and signups off";
+      ok =
+        rk.enable
+        && rk.secretsFile == "/run/secrets/env"
+        && rk.publicUrl == "https://rakazo.example.com"
+        && !rk.signups.enable
+        && rk.package == app.rakazo.package
+        && guest.boot.isContainer
+        && !rk.cloudflare.enable;
+    }
+    {
+      name = "the tunnel's origin is the web port, probed on the path that answers without signing in";
+      ok =
+        app.tunnel.ingress == {
+          "rakazo.example.com" = "http://127.0.0.1:5173";
+        }
+        && app.tunnel.probePath == "/api/auth/ok"
+        && app.service.port == 5173
+        && app.tier == "monolith";
+    }
+    {
+      name = "the database, the state directory and Incus's state are one dataset, so one allocation; nothing is on JuiceFS";
+      ok =
+        app.localState == {
+          "/var/lib/postgresql" = "/state/clients/demo-rakazo/postgresql";
+          "/var/lib/rakazo" = "/state/clients/demo-rakazo/rakazo";
+          "/var/lib/incus" = "/state/clients/demo-rakazo/incus";
+          "/var/lib/rakazo-incus" = "/state/clients/demo-rakazo/rakazo-incus";
+        }
+        && app.juicefsPaths == { }
+        && !(lib.any (m: lib.hasPrefix "/mnt/jfs" (m.hostPath or "")) (lib.attrValues container.bindMounts))
+        && (job c).Count == 1
+        # DATA_DIR is under the mounted state directory, so the homes Incus mounts into
+        # an instance are on that dataset and not on the container's root.
+        && lib.hasPrefix "/var/lib/rakazo/" "${rk.stateDir}/appdata"
+        && !(lib.hasPrefix "/var/lib/rakazo-incus" "${rk.stateDir}/appdata");
+    }
+    {
+      name = "without bot computers the app carries no Incus state";
+      ok =
+        noComputers.clusterApps.demo-rakazo.localState == {
+          "/var/lib/postgresql" = "/state/clients/demo-rakazo/postgresql";
+          "/var/lib/rakazo" = "/state/clients/demo-rakazo/rakazo";
+        }
+        && !noComputers.clusterApps.demo-rakazo.incus.enable
+        && noComputers.containers.demo-rakazo.config.services.rakazo-nix.computers.provider == "none";
+    }
+    {
+      name = "the Incus provider, with the concurrency and the per-computer memory the app is sized for";
+      ok =
+        rk.computers.provider == "incus"
+        && rk.computers.incus.maxComputers == 2
+        && rk.computer.memory == "2048m"
+        && app.resources.memoryMB == 6144 + 2 * 2048
+        && noComputers.clusterApps.demo-rakazo.resources.memoryMB == 6144;
+    }
+    {
+      name = "a worker's 600 s drain is waited for, by the container's stop and by Nomad's kill";
+      ok =
+        app.stopTimeoutSeconds == 600
+        && app.nomad.killTimeoutSeconds == 600
+        && c.systemd.services."container@demo-rakazo".serviceConfig.TimeoutStopSec == 600
+        && guest.systemd.services.rakazo-worker.serviceConfig.TimeoutStopSec == "600s";
+    }
+    {
+      # Five names, as `rakazo-secrets validate` wants them; it gets the file by its path.
+      name = "one secret, an env file the host owns, shared so the server keeps its key wherever it runs";
+      ok =
+        gens.demo-rakazo.share
+        && gens.demo-rakazo.files.env.owner == "root"
+        && gens.demo-rakazo.files.env.mode == "0400"
+        &&
+          app.secrets.env == {
+            generator = "demo-rakazo";
+            file = "env";
+          }
+        && container.bindMounts."/run/secrets/env".isReadOnly;
+    }
+    {
+      name = "no preview: no slot, no origin, and a slot is refused";
+      ok =
+        app.preview.slots == 0
+        && app.preview.origin == null
+        && refuses withSlots "the rakazo kind has no previews"
+        && !(refuses c "the rakazo kind has no previews");
+    }
+    {
+      name = "backup: the database is dumped, the state directory snapshotted, Incus's images and the database's own files left out";
+      ok =
+        app.backup.localSnapshot
+        && lib.elem "*/clients/*/incus" app.backup.exclude
+        && !(lib.elem "*/incus" app.backup.exclude)
+        && lib.elem "*/clients/*/postgresql" app.backup.exclude
+        && c.clusterApps.demo-rakazo.backup.enable;
+    }
+    {
+      name = "incus.enable gives the container /dev/fuse (allowed and bound) and CAP_BPF, and no more";
+      ok =
+        container.allowedDevices == [
+          {
+            node = "/dev/fuse";
+            modifier = "rwm";
+          }
+        ]
+        && container.bindMounts."/dev/fuse".hostPath == "/dev/fuse"
+        && container.bindMounts."/dev/fuse".mountPoint == "/dev/fuse"
+        && !container.bindMounts."/dev/fuse".isReadOnly
+        && container.additionalCapabilities == [ "CAP_BPF" ]
+        && !(container.bindMounts ? "/dev/zfs")
+        && !(lib.elem "CAP_SYS_ADMIN" container.additionalCapabilities)
+        && !(lib.elem "all" container.additionalCapabilities)
+        && container.privateNetwork;
+    }
+    {
+      name = "an app that did not ask for incus.enable keeps nspawn's defaults, whatever its neighbour has";
+      ok =
+        others != { }
+        && lib.all (
+          ct:
+          ct.allowedDevices == [ ]
+          && !(ct.bindMounts ? "/dev/fuse")
+          && !(lib.elem "CAP_BPF" ct.additionalCapabilities)
+        ) (lib.attrValues others);
+    }
+    {
+      name = "incus.enable is a choice: without it the same app has none of it, and the kind refuses Incus without it";
+      ok =
+        let
+          ct = noIncusEnable.containers.demo-rakazo;
+        in
+        ct.allowedDevices == [ ]
+        && !(ct.bindMounts ? "/dev/fuse")
+        && ct.additionalCapabilities == [ ]
+        && refuses noIncusEnable "rakazo.computers.provider = \"incus\" needs incus.enable";
+    }
+    {
+      name = "nodes load what Incus needs and a container cannot, and not br_netfilter";
+      ok =
+        lib.all (m: lib.elem m c.boot.kernelModules) [
+          "fuse"
+          "veth"
+          "bridge"
+          "nft_masq"
+          "nft_chain_nat"
+          "nf_nat"
+          "nf_conntrack"
+        ]
+        && !(lib.elem "br_netfilter" c.boot.kernelModules)
+        && lib.elem "br_netfilter" c.boot.blacklistedKernelModules
+        # NixOS's own default (524288) already beats Incus's weaker override.
+        && c.boot.kernel.sysctl."fs.inotify.max_user_instances" >= 524288
+        && c.boot.kernel.sysctl."kernel.keys.maxkeys" == 2000
+        && c.boot.kernel.sysctl."net.ipv4.ip_forward" == 1
+        && c.boot.kernel.sysctl."fs.aio-max-nr" == 524288;
+    }
+    {
+      name = "a node where no app has incus.enable gets none of it";
+      ok =
+        !(lib.elem "nft_masq" noIncusEnable.boot.kernelModules)
+        && !(lib.elem "nft_masq" noComputers.boot.kernelModules)
+        && !(noIncusEnable.boot.kernel.sysctl ? "fs.aio-max-nr")
+        && !(noIncusEnable.boot.kernel.sysctl ? "kernel.keys.maxkeys");
+    }
+    {
+      name = "br_netfilter in boot.kernelModules is refused where an app has incus.enable";
+      ok =
+        refuses (extended [
+          { boot.kernelModules = [ "br_netfilter" ]; }
+        ]) "br_netfilter is loaded on a node"
+        && !(refuses c "br_netfilter is loaded on a node");
+    }
+    {
+      # The answer to "can the library keep an app to one node": yes, to a named one, and
+      # nothing keeps the other apps off it.
+      name = "a constraint pins the app to a node by name, and only the app that has it";
+      ok =
+        (job pinned).Constraints == [
+          {
+            LTarget = "\${node.unique.name}";
+            Operand = "=";
+            RTarget = "node2";
+          }
+        ]
+        && (job c).Constraints == [ ]
+        && lib.all (
+          n:
+          (lib.head c.system.build.nomadJobSpecs.${n}.Job.TaskGroups).Constraints != (job pinned).Constraints
+        ) (lib.attrNames (lib.removeAttrs c.system.build.nomadJobSpecs [ "demo-rakazo" ]));
+    }
+  ];
+
+  failed = lib.filter (x: !x.ok) checks;
+
+  # The generator as `avc secrets provision` runs it: the five names the server reads,
+  # a 64-hex ENCRYPTION_KEY, a URL-safe database password, and values that differ.
+  gen = gens.demo-rakazo.finalScript;
+in
+pkgs.runCommand "rakazo-checks" { } (
+  if failed == [ ] then
+    ''
+      ${lib.concatMapStringsSep "\n" (x: ''echo "ok: ${x.name}"'') checks}
+
+      mkdir gen && out=$PWD/gen ${gen}
+      f=gen/env
+      test "$(wc -l < $f)" = 5
+      for k in POSTGRES_APP_PASSWORD BETTER_AUTH_SECRET ENCRYPTION_KEY SCREEN_PROXY_SECRET SANDBOX_SUPERVISOR_TOKEN; do
+        grep -q "^$k=[0-9a-f]\{32,\}$" $f || { echo "FAILED: $k is missing or not hex in the env file" >&2; exit 1; }
+      done
+      grep -q '^ENCRYPTION_KEY=[0-9a-f]\{64\}$' $f
+      test "$(cut -d= -f2 $f | sort -u | wc -l)" = 5
+      echo "ok: the generator makes the five names, hex, each different, ENCRYPTION_KEY of 64 characters"
+      touch $out
+    ''
+  else
+    ''
+      echo "FAILED:" >&2
+      ${lib.concatMapStringsSep "\n" (x: ''echo "  - ${x.name}" >&2'') failed}
+      exit 1
+    ''
+)

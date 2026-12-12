@@ -64,6 +64,17 @@
       url = "github:Avunu/odoo-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # rakazo-nix provides the services.rakazo-nix NixOS module (nixosModules.server) and
+    # builds the Rakazo server itself, so the rakazo kind takes no package from a project.
+    #
+    # Not in Dependabot's `nix` group (.github/dependabot.yml): upstream's migrations are
+    # one-way and every node builds the server on each bump, so a bump is a pull request
+    # of its own, read and merged by a person.
+    rakazo-nix = {
+      url = "github:Avunu/rakazo-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+    };
   };
 
   outputs =
@@ -123,6 +134,7 @@
         odoo = ./modules/kinds/odoo.nix;
         frappe = ./modules/kinds/frappe.nix;
         wordpress = ./modules/kinds/wordpress.nix;
+        rakazo = ./modules/kinds/rakazo.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;
         # Job registration, on every Nomad server.
         nomadRegister = ./modules/nomad-register.nix;
@@ -565,6 +577,17 @@
               inherit pkgs;
               lib = nixpkgs.lib;
               topology = fixtureTopology;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The rakazo kind's wiring on the fixture node1, and what incus.enable gives the
+          # container, the nodes, and nothing else.
+          checks.rakazo = detach (
+            _:
+            import ./tests/rakazo.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;
             }
           );
