@@ -299,12 +299,17 @@ rec {
     "0001"
   ];
 
+  # The elements that occur more than once in a list, once each. (Not
+  # `subtractLists (unique xs) xs`, which removes every occurrence and so is always
+  # empty: guaAssertions read it that way, and refused no collision.)
+  duplicates = xs: lib.unique (lib.filter (x: lib.count (y: y == x) xs > 1) xs);
+
   # Collision and reserved-address checks over one node's app set.
   guaAssertions =
     appNames:
     let
       iids = map gua6Iid appNames;
-      dupes = lib.subtractLists (lib.unique iids) iids;
+      dupes = duplicates iids;
       clashing = lib.filter (n: builtins.elem (gua6Iid n) gua6Reserved) appNames;
     in
     [
