@@ -13,6 +13,7 @@
 let
   net = clusterLib.net;
   pki = clusterLib.nomadPki;
+  trust = pki.trustOf vars;
   vars = config.cluster.secrets.generators;
   cliTls = pki.cliTlsFor vars;
 
@@ -240,7 +241,7 @@ in
     reloadTriggers =
       ciphertextHash "nomad-tls" "agent.crt"
       ++ ciphertextHash "nomad-tls" "agent.key"
-      ++ ciphertextHash "nomad-ca" "ca.crt";
+      ++ ciphertextHash trust.gen trust.file;
   };
 
   services.nomad = {
@@ -390,7 +391,9 @@ in
       tls = {
         http = true;
         rpc = true;
-        ca_file = vars.nomad-ca.files."ca.crt".path;
+        # The CA, or both CAs while one replaces the other (lib/nomad-pki.nix,
+        # `security.nomadCaRollover`): Nomad trusts every certificate in the file.
+        ca_file = vars.${trust.gen}.files.${trust.file}.path;
         cert_file = vars.nomad-tls.files."agent.crt".path;
         key_file = vars.nomad-tls.files."agent.key".path;
         verify_server_hostname = true;

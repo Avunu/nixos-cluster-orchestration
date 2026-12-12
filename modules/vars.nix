@@ -22,6 +22,7 @@
 # what a node holds is what a thief gets from it and a worker must hold only its own
 # roles; and `wg-ctrl`, because a mesh key is what a node is known by.
 {
+  config,
   lib,
   pkgs,
   node,
@@ -33,8 +34,33 @@ let
   pki = clusterLib.nomadPki;
   isServer = clusterLib.net.hasTag "nomad-server" node;
   loginRoles = pki.loginRoles node;
+  caRollover = pki.caRollover topology;
+  issuer = pki.issuerOf topology;
+  # A rollover's last step copies the new CA over `nomad-ca` and drops the stage. If
+  # the stage is dropped and the copy not made, every node would go back to trusting
+  # the old CA alone, while its peers present certificates from the new one.
+  layout = import ../lib/secrets-layout.nix;
+  nextCaLeft = layout.source config.cluster.secrets.directory "shared/nomad-ca-next" "ca.crt";
+  caNow = config.cluster.secrets.generators.nomad-ca.files."ca.crt".source;
+  promoted =
+    !builtins.pathExists nextCaLeft
+    || (
+      builtins.pathExists caNow
+      && builtins.hashFile "sha256" nextCaLeft == builtins.hashFile "sha256" caNow
+    );
 in
 {
+  assertions = [
+    {
+      assertion = caRollover == null || builtins.elem caRollover pki.rolloverStages;
+      message = "topology.security.nomadCaRollover is ${builtins.toJSON caRollover}: it is null, \"trust\" or \"issue\" (lib/nomad-pki.nix).";
+    }
+    {
+      assertion = caRollover != null || promoted;
+      message = "security.nomadCaRollover is off, and secrets/shared/nomad-ca-next/ is still there but not copied over secrets/shared/nomad-ca/: copy its ca.key.age and ca.crt.age over nomad-ca's (README, \"Upgrading a running cluster\"), or remove the directory if that rollover never reached \"issue\".";
+    }
+  ];
+
   cluster.secrets.generators = {
     # The operator's Cloudflare API token for what wrangler's OAuth cannot do
     # (Access apps, DNS records, minting R2 tokens), read by a site-provisioning
@@ -227,14 +253,46 @@ in
       '';
     };
 
+    # The CA a rollover moves to (lib/nomad-pki.nix, `security.nomadCaRollover`),
+    # declared only while one is on. A generator of its own, not a new `nomad-ca`:
+    # a regenerated `nomad-ca` reissues every certificate in the same commit, and the
+    # nodes, switching one by one, would not trust each other's in between.
+    # `trust.crt` is what every peer verifies against meanwhile: the old CA first
+    # (Nomad's NomadTlsCaExpiring gauge reads the first one), then this one. Neither
+    # half of the CA is deployed; the trust file is.
+    nomad-ca-next = lib.mkIf (caRollover != null) {
+      share = true;
+      dependencies = [ "nomad-ca" ];
+      files."ca.key" = {
+        secret = true;
+        deploy = false;
+      };
+      files."ca.crt".deploy = false;
+      files."trust.crt" = { };
+      runtimeInputs = [
+        pkgs.openssl
+        pkgs.coreutils
+      ];
+      script = ''
+        ${pki.functions}
+        make_ca "$out/ca.key" "$out/ca.crt" ${toString pki.caDays}
+        cat "$in/nomad-ca/ca.crt" "$out/ca.crt" > "$out/trust.crt"
+      '';
+    };
+
     # Per machine, NOT shared: a worker must hold only client.global.nomad (see
     # lib/nomad-pki.nix). `agent` is what the Nomad agent serves and presents;
     # `cli` is what local API consumers present (verify_https_client).
     #
     # No pkgs.nomad here: openssl does the same job, and whoever generates needs no
     # unfree package for it.
+    #
+    # Issued by `nomad-ca`, or by `nomad-ca-next` in a rollover's "issue" stage. The
+    # issuer is in `validation` only when it is not `nomad-ca`, so a cluster that
+    # never rolls over keeps the hash its certificates were made with, and entering
+    # "issue" reissues every machine's.
     nomad-tls = {
-      dependencies = [ "nomad-ca" ];
+      dependencies = [ issuer ];
       files."agent.key" = { };
       files."agent.crt" = { };
       files."cli.key" = { };
@@ -245,7 +303,8 @@ in
         ip = node.controlIp;
         inherit isServer;
         rotation = topology.security.nomadTlsRotation or 0;
-      };
+      }
+      // lib.optionalAttrs (issuer != "nomad-ca") { inherit issuer; };
       runtimeInputs = [
         pkgs.openssl
         pkgs.coreutils
@@ -253,8 +312,8 @@ in
       script = ''
         ${pki.functions}
         pki_out=$out
-        pki_ca_crt=$in/nomad-ca/ca.crt
-        pki_ca_key=$in/nomad-ca/ca.key
+        pki_ca_crt=$in/${issuer}/ca.crt
+        pki_ca_key=$in/${issuer}/ca.key
         pki_days=${toString pki.certDays}
         issue agent ${pki.agentName isServer} ${
           lib.escapeShellArg (

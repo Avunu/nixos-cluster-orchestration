@@ -248,7 +248,7 @@ in
         # Nomad's own gauges (command/agent/tls_metrics.go in 1.11), scraped from
         # /v1/metrics. An expired agent certificate is a full outage, not a warning: every
         # node goes `down` within about 90 s (tests/control-plane-failure.nix). The fix is
-        # security.nomadTlsRotation (agent certificates) or a new nomad-ca (all of them).
+        # security.nomadTlsRotation (agent certificates) or a CA rollover (all of them).
         (rule {
           alert = "NomadTlsCertExpiring";
           expr = "nomad_agent_tls_cert_expiration_seconds < ${days 30}";
@@ -261,7 +261,7 @@ in
           expr = "nomad_agent_tls_ca_expiration_seconds < ${days 90}";
           severity = "critical";
           summary = "the Nomad CA expires in {{ $value | humanizeDuration }}";
-          description = "Regenerating nomad-ca reissues every machine's certificate at once (a hard cut): plan it.";
+          description = "Move to a new CA with topology.security.nomadCaRollover, in stages (the library's README, Upgrading a running cluster). Regenerating nomad-ca instead reissues every machine's certificate at once: a hard cut.";
         })
       ];
     }

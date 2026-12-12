@@ -52,13 +52,22 @@ class Verdict:
 # Manual whatever a site's secrets/policy.toml says, so that a policy copied from the
 # template before these existed does not call them safe. A mesh link's preshared key
 # (modules/mesh-control.nix): the pair is down from the switch of the first of its two
-# nodes until the other has switched too.
+# nodes until the other has switched too. The CA a Nomad CA rollover moves to
+# (modules/vars.nix): once nodes trust it, a new one is trusted by no node that has not
+# switched, and in the "issue" stage it reissues every certificate with it.
 BUILTIN = (
     Rule(
         match="wg-ctrl-psk-*",
         manual=True,
         reason="The preshared key of the mesh link between two nodes: the pair is down from the first of them "
         "to switch until the other has switched too. Rotate one pair at a time, then `avc deploy now`.",
+    ),
+    Rule(
+        match="nomad-ca-next",
+        manual=True,
+        reason="The CA a Nomad CA rollover moves to (security.nomadCaRollover). A new one is trusted only by "
+        "the nodes that have switched to it, and in the \"issue\" stage every certificate is reissued with it: "
+        "a hard cut. To start over, set the stage back to \"trust\" first, deploy, and only then regenerate it.",
     ),
 )
 

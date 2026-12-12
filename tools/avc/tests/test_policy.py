@@ -75,6 +75,13 @@ def test_a_mesh_links_preshared_key_is_manual_without_a_rule(pol, index):
     assert pol.verdict("wg-ctrl", index).allowed
 
 
+def test_the_rollover_ca_is_manual_without_a_rule(pol, index):
+    assert not any(r.match == "nomad-ca-next" for r in pol.rules)
+    v = pol.verdict("nomad-ca-next", index)
+    assert not v.allowed and v.manual
+    assert policy.Policy(rules=()).verdict("nomad-ca-next", index).manual
+
+
 def test_defaults(pol):
     assert pol.max_age_days == 90
 
@@ -89,3 +96,4 @@ def test_the_repository_policy_parses_and_blocks_what_must_never_rotate(repo_roo
     assert pol.verdict("wp-blog-api", index).via == "site r2-rotate"
     assert pol.verdict("github-token", index).allowed
     assert pol.verdict("wg-ctrl-psk-node1-node2", index).manual
+    assert pol.verdict("nomad-ca-next", index).manual
