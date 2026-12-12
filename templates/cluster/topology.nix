@@ -40,6 +40,15 @@
   # Addresses inside containers, reached only through their tunnel.
   privateServices = "10.21.0.0/24";
 
+  # Public IPv4 blocks routed to the vRack, for apps that must reach an API from an
+  # address registered with it (clusterApps.<n>.network.egressIPv4): whichever node runs
+  # such an app holds its address. As the provider gave the block; OVH's gateway is its
+  # penultimate address. `vlan`: null when it arrives untagged on the trunk.
+  # egressBlocks.vrack = {
+  #   cidr = "203.0.113.0/29";
+  #   gateway = "203.0.113.6";
+  # };
+
   # WireGuard control mesh: every service but Nomad runs over it. A node takes
   # <subnet base>.<index>. Must not overlap anything above.
   mesh = {

@@ -575,6 +575,13 @@ in
         assertion = lib.all (n: n.appDhcpPoolOffset > a.hostOctet) (lib.attrValues topology.nodes);
         message = "clusterApps.${appName}: attic.hostOctet ${toString a.hostOctet} is inside a node's DHCP pool (nodes.<n>.appDhcpPoolOffset).";
       }
+      {
+        # The cache's fixed address is its own; network.hostOctet is for every other app.
+        assertion =
+          hostApps.${appName}.network.hostOctet == null
+          && !(lib.any (x: x.network.hostOctet == a.hostOctet) (lib.attrValues hostApps));
+        message = "clusterApps: attic.hostOctet ${toString a.hostOctet} is also an app's network.hostOctet, or ${appName} sets network.hostOctet besides attic.hostOctet; any two apps may share a node.";
+      }
     ];
 
     cluster.mesh.extraPorts = [ net.cacheMeshPort ];

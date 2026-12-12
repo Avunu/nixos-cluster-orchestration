@@ -89,7 +89,366 @@ let
 
   hostAccessApps = lib.filter (n: apps.${n}.hostAccess != [ ]) appNames;
   peerSources = lib.filter (n: apps.${n}.peerAccess != [ ]) appNames;
-  markedApps = lib.unique (hostAccessApps ++ peerSources);
+  markedApps = lib.unique (hostAccessApps ++ peerSources ++ egressApps);
+
+  # ── Reserved egress addresses (design note in lib/net.nix) ─────────────────
+  # A public block the provider routes to the vRack, not to a server, so any node
+  # can hold any of its addresses. Each app with network.egressIPv4 gets, on EVERY
+  # node, because Nomad may put it on any:
+  #   - its bridge mark (bridgeGuard), the identity a container can't forge;
+  #   - three policy rules (networkd, static): its marked packets look up main
+  #     WITHOUT main's default route (suppress_prefixlength 0), so its traffic to the
+  #     cluster still takes main's specific routes, then the app's own table; and
+  #     anything the host itself sends from the address looks up that table too;
+  #   - a forward accept and an SNAT to the address, out of its holder link.
+  # And on the node that runs it, only while it runs (cluster-egress@<app>): the
+  # holder link with the address, and the table's default route via the block's
+  # gateway. Elsewhere the table is empty, a lookup in an empty table falls through
+  # to the next rule, and the app's packets take main's default and the masquerade
+  # like any app's: fail-open, so a node that can't take the address costs the app
+  # the API that wants it, and not the rest of its internet.
+  blocks = topology.egressBlocks or { };
+  blockNames = lib.attrNames blocks;
+  egressApps = lib.filter (n: (apps.${n}.egressIPv4 or null) != null) appNames;
+  addrOf = n: apps.${n}.egressIPv4;
+  addrValid = n: net.ip4Valid (addrOf n);
+  blockValid = b: net.cidr4Valid (blocks.${b}.cidr or null) && net.ip4Valid (blocks.${b}.gateway or null);
+  goodBlocks = lib.filter blockValid blockNames;
+  # The block an app's address is in, or null. Only over valid blocks and addresses,
+  # so a typo is an assertion's message and not an evaluation error.
+  blockOf =
+    n:
+    if addrValid n then lib.findFirst (b: net.cidrContains blocks.${b}.cidr (addrOf n)) null goodBlocks else null;
+  egressParentOf = b: net.egressParent node blocks.${b};
+  egressVlans = lib.unique (
+    lib.filter (v: v != null) (map (b: blocks.${b}.vlan or null) blockNames)
+  );
+  egressVlanIfs = map (net.vlanChild vrack) egressVlans;
+  # Only the apps whose address is in a block: the assertions refuse the rest, and
+  # nothing is rendered for them.
+  placedEgressApps = lib.filter (n: blockOf n != null) egressApps;
+  egressIdx = n: lib.lists.findFirstIndex (x: x == n) 0 placedEgressApps;
+  egressPriority = n: net.egressRulePriority + 3 * egressIdx n;
+  egressRules = lib.concatMap (
+    n:
+    let
+      p = egressPriority n;
+      mark = net.appMark apps n;
+      table = net.egressTable n;
+    in
+    [
+      {
+        FirewallMark = mark;
+        Table = "main";
+        SuppressPrefixLength = 0;
+        Priority = p;
+      }
+      {
+        FirewallMark = mark;
+        Table = table;
+        Priority = p + 1;
+      }
+      {
+        From = "${addrOf n}/32";
+        Table = table;
+        Priority = p + 2;
+      }
+    ]
+  ) placedEgressApps;
+  egressForwardAccepts = lines (
+    map (
+      n:
+      ''iifname "br-app" oifname "${net.egressIf n}" meta mark ${markOf n} ip daddr != { ${setOf notInternet4} } accept''
+    ) placedEgressApps
+  );
+  egressSnats = lines (
+    map (
+      n: ''oifname "${net.egressIf n}" meta mark ${markOf n} snat ip to ${addrOf n}''
+    ) placedEgressApps
+  );
+
+  # ── Inbound ports on a reserved address (network.ingressPorts) ─────────────
+  # The one hole inward, for what a tunnel can't carry. Rendered on every node and
+  # keyed on the holder link, which exists only where the address is held, while the
+  # app runs there: so the rules come and go with cluster-egress@<app> without being
+  # loaded or unloaded, and match nothing on any other node. On the holder:
+  #   - inet nat prerouting: the listed ports of the address, DNATed to the
+  #     container's fixed address (network.hostOctet) in this node's app subnet;
+  #   - inet forward: from the holder link to br-app, only those, only DNATed,
+  #     marked for the bridge;
+  #   - bridge output: a marked packet reaches only the app's own port. And bridge
+  #     prerouting: no other port sends from, or answers ARP for, its fixed address.
+  #     A container holds CAP_NET_ADMIN and could take that address; it would get
+  #     nothing addressed to it.
+  # The replies need nothing more: they carry the app's bridge mark, so its table
+  # routes them out of the holder link, and conntrack undoes the DNAT, so they leave
+  # from the address (the SNAT is for new connections only).
+  staticApps = lib.filter (n: (apps.${n}.hostOctet or null) != null) appNames;
+  staticIp = n: net.appHostIp node apps.${n}.hostOctet;
+  ingressApps = lib.filter (
+    n: (apps.${n}.ingressPorts or [ ]) != [ ] && builtins.elem n staticApps
+  ) placedEgressApps;
+  ingressIn = hex net.ingressInMark;
+  ingressPortSet = n: setOf (map toString (lib.unique apps.${n}.ingressPorts));
+  ingressDnats = lines (
+    map (
+      n:
+      ''iifname "${net.egressIf n}" ip daddr ${addrOf n} tcp dport { ${ingressPortSet n} } dnat ip to ${staticIp n}''
+    ) ingressApps
+  );
+  ingressForwardAccepts = lines (
+    map (
+      n:
+      ''iifname "${net.egressIf n}" oifname "br-app" ip daddr ${staticIp n} tcp dport { ${ingressPortSet n} } ct status dnat meta mark set ${ingressIn} accept''
+    ) ingressApps
+  );
+  ingressDelivers = lines (
+    map (
+      n:
+      ''meta mark ${ingressIn} oifname "${portOf n}" ether type ip ip daddr ${staticIp n} tcp dport { ${ingressPortSet n} } accept''
+    ) ingressApps
+  );
+  staticGuards = lines (
+    lib.concatMap (n: [
+      ''meta ibrname "br-app" iifname != "${portOf n}" arp saddr ip ${staticIp n} drop''
+      ''meta ibrname "br-app" iifname != "${portOf n}" ip saddr ${staticIp n} drop''
+    ]) staticApps
+  );
+
+  # What cluster-egress@<app> runs. Claim: unless this node already holds the address
+  # (a restart), ask the block's segment whether anyone does (ARP duplicate address
+  # detection) and wait while someone answers: the node the app last ran on, if it
+  # hasn't let go yet. A node that is down answers nothing; one that is up stops
+  # holding the address when its container stops. Then the holder link, the address,
+  # the table's default route, and an unsolicited ARP, so the gateway sends the
+  # address's traffic here at once rather than to the last holder's port until its
+  # cache expires (`egress-follows-the-app` in checks.app-egress). Release: the link
+  # goes, and the route with it.
+  egressClaimScript =
+    n:
+    let
+      b = blockOf n;
+    in
+    ''
+      link=${net.egressIf n}
+      parent=${egressParentOf b}
+      addr=${addrOf n}
+      gw=${blocks.${b}.gateway}
+      table=${toString (net.egressTable n)}
+      tries=''${CLUSTER_EGRESS_DAD_TRIES:-20}
+
+      held() { ip -4 -o addr show dev "$link" 2>/dev/null | grep -qF " $addr/32"; }
+
+      if ! held; then
+        ip link del "$link" 2>/dev/null || true
+        free=
+        for i in $(seq "$tries"); do
+          # 0: nobody answered. 1: someone holds it. 2: arping itself failed.
+          rc=0
+          arping -D -q -c 2 -w 3 -I "$parent" "$addr" || rc=$?
+          if [ "$rc" = 0 ]; then
+            free=1
+            break
+          fi
+          echo "cluster-egress: $addr is still answered for on $parent (arping $rc, try $i of $tries)" >&2
+          sleep 3
+        done
+        if [ -z "$free" ]; then
+          echo "cluster-egress: giving up on $addr: ${n} egresses from this node's own address until it is free" >&2
+          exit 1
+        fi
+        ip link add "$link" link "$parent" type ipvlan mode l2
+        # Never an IPv6 address of its own on the vRack, and routed: the replies to
+        # the app arrive on this link and are forwarded to br-app, past a loose
+        # reverse-path check (the route back to the internet is br-wan's).
+        echo 1 > "/proc/sys/net/ipv6/conf/$link/disable_ipv6"
+        echo 1 > "/proc/sys/net/ipv4/conf/$link/forwarding"
+        echo 2 > "/proc/sys/net/ipv4/conf/$link/rp_filter"
+        ip link set dev "$link" mtu 1500 up
+        ip -4 addr add "$addr/32" dev "$link"
+      fi
+      ip -4 route replace default via "$gw" dev "$link" onlink mtu 1500 table "$table"
+      arping -U -q -c 3 -I "$link" "$addr" || echo "cluster-egress: the unsolicited ARP for $addr failed" >&2
+      arping -q -c 2 -w 3 -I "$link" "$gw" \
+        || echo "cluster-egress: the block's gateway $gw does not answer on $parent" >&2
+      echo "cluster-egress: ${n} egresses from $addr here"
+    '';
+  peerApps = net.peerAppNames apps;
+  vlanIds = lib.mapAttrsToList (_: v: v.id) vl;
+  egressAssertions =
+    lib.concatMap (
+      b:
+      let
+        bl = blocks.${b};
+        where = "topology.egressBlocks.${b}";
+      in
+      [
+        {
+          assertion = blockValid b;
+          message =
+            "${where}: needs `cidr`, an IPv4 block such as \"203.0.113.0/29\", and `gateway`,"
+            + " an IPv4 address in it, as the provider gave them.";
+        }
+        {
+          assertion =
+            (bl.vlan or null) == null
+            || (builtins.isInt bl.vlan && bl.vlan >= 1 && bl.vlan <= 4094 && !(builtins.elem bl.vlan vlanIds));
+          message =
+            "${where}: `vlan` is null (the block's traffic arrives untagged on the vRack trunk)"
+            + " or a VLAN id from 1 to 4094 that no `vlans` entry uses.";
+        }
+      ]
+      ++ lib.optionals (blockValid b) (
+        let
+          r = net.cidrRange bl.cidr;
+          gw = net.ip4ToInt bl.gateway;
+        in
+        [
+          {
+            assertion = net.ip4ToInt (lib.head (lib.splitString "/" bl.cidr)) == lib.head r;
+            message = "${where}: ${bl.cidr} is not a network address; the block is ${net.int4ToIp (lib.head r)}/${toString (net.cidrPrefix bl.cidr)}.";
+          }
+          {
+            assertion = net.cidrPrefix bl.cidr <= 30;
+            message =
+              "${where}: ${bl.cidr} is smaller than a /30, so it has no usable address beside its"
+              + " network, gateway and broadcast addresses.";
+          }
+          {
+            assertion = gw > lib.head r && gw < lib.last r;
+            message =
+              "${where}: gateway ${bl.gateway} must be inside ${bl.cidr}, and neither its network nor"
+              + " its broadcast address (OVH's is the penultimate address).";
+          }
+        ]
+      )
+    ) blockNames
+    ++ [
+      {
+        assertion = lib.all (
+          i:
+          lib.all (j: !(net.cidrsOverlap blocks.${i}.cidr blocks.${j}.cidr)) (
+            lib.filter (j: j > i) goodBlocks
+          )
+        ) goodBlocks;
+        message = "topology.egressBlocks: two blocks overlap.";
+      }
+    ]
+    ++ lib.concatMap (
+      n:
+      let
+        where = "clusterApps.${n}: network.egressIPv4";
+        b = blockOf n;
+        x = net.ip4ToInt (addrOf n);
+        r = net.cidrRange blocks.${b}.cidr;
+      in
+      [
+        {
+          assertion = addrValid n;
+          message = "${where} \"${toString (addrOf n)}\" is not an IPv4 address.";
+        }
+        {
+          assertion = !(addrValid n) || b != null;
+          message =
+            "${where} ${toString (addrOf n)} is in none of topology.egressBlocks ("
+            + lib.concatMapStringsSep ", " (b: blocks.${b}.cidr) goodBlocks
+            + "). Only a block the provider routes to the vRack can follow the app between nodes.";
+        }
+        {
+          assertion =
+            b == null || (x != lib.head r && x != lib.last r && x != net.ip4ToInt blocks.${b}.gateway);
+          message =
+            "${where} ${toString (addrOf n)} is the network, broadcast or gateway address of"
+            + " topology.egressBlocks.${toString b}, not one an app can hold.";
+        }
+        {
+          # Its identity on the host is its bridge port, as for hostAccess.
+          assertion = builtins.elem n peerApps || lib.stringLength n <= 12;
+          message =
+            "clusterApps.${n}: network.egressIPv4 needs a name of at most 12 characters"
+            + " (this one has ${toString (lib.stringLength n)}). The host marks the app's packets by"
+            + " its veth, vb-<name>, and nspawn shortens a longer one unpredictably, so its traffic"
+            + " would never be sent from the address. Rename the app.";
+        }
+      ]
+    ) egressApps
+    ++ (
+      let
+        addrs = map addrOf egressApps;
+        dupes = net.duplicates addrs;
+      in
+      [
+        {
+          assertion = dupes == [ ];
+          message =
+            "clusterApps: network.egressIPv4 "
+            + lib.concatStringsSep ", " dupes
+            + " is given to more than one app ("
+            + lib.concatStringsSep ", " (lib.filter (n: builtins.elem (addrOf n) dupes) egressApps)
+            + "). An address names one app to whoever registered it.";
+        }
+      ]
+    );
+
+  ingressAssertions =
+    lib.concatMap (
+      n:
+      let
+        a = apps.${n};
+        ports = a.ingressPorts or [ ];
+        h = a.hostOctet or null;
+        where = "clusterApps.${n}:";
+      in
+      lib.optionals (ports != [ ]) [
+        {
+          assertion = (a.egressIPv4 or null) != null;
+          message = "${where} network.ingressPorts needs network.egressIPv4: the ports are opened on that address, the only one that follows the app between nodes.";
+        }
+        {
+          assertion = h != null;
+          message = "${where} network.ingressPorts needs network.hostOctet, the container's fixed address the ports are forwarded to (a DHCP lease is not known in advance).";
+        }
+        {
+          assertion = !(builtins.elem 25 ports);
+          message = "${where} network.ingressPorts never includes 25: a cluster takes no mail from other servers on a node's address. MX belongs to the relay in front of it (Cloudflare Email Routing).";
+        }
+      ]
+      ++ lib.optionals (h != null) [
+        {
+          assertion = lib.all (o: o.appDhcpPoolOffset > h && h != lib.toInt (lib.last (lib.splitString "." o.appBridgeIp))) (lib.attrValues topology.nodes);
+          message = "${where} network.hostOctet ${toString h} is inside a node's DHCP pool (nodes.<n>.appDhcpPoolOffset) or is its bridge's own address.";
+        }
+        {
+          assertion = builtins.elem n peerApps || lib.stringLength n <= 12;
+          message =
+            "${where} network.hostOctet needs a name of at most 12 characters"
+            + " (this one has ${toString (lib.stringLength n)}): only the app's veth, vb-<name>, may send from"
+            + " its fixed address, and nspawn shortens a longer one unpredictably. Rename the app.";
+        }
+      ]
+    ) appNames
+    ++ (
+      let
+        octets = map (n: apps.${n}.hostOctet) staticApps;
+        dupes = net.duplicates octets;
+      in
+      [
+        {
+          assertion = dupes == [ ];
+          message =
+            "clusterApps: network.hostOctet "
+            + lib.concatMapStringsSep ", " toString dupes
+            + " is given to more than one app ("
+            + lib.concatStringsSep ", " (lib.filter (n: builtins.elem apps.${n}.hostOctet dupes) staticApps)
+            + "), and any two may share a node.";
+        }
+      ]
+    );
+
+  egressReleaseScript = n: ''
+    ip -4 route del default table ${toString (net.egressTable n)} 2>/dev/null || true
+    ip link del ${net.egressIf n} 2>/dev/null || true
+  '';
   # (source, target, port), once each.
   peerFlows = lib.unique (
     lib.concatMap (
@@ -117,7 +476,9 @@ let
     "169.254.0.0/16"
     "100.64.0.0/10"
   ]
-  ++ allPublic4;
+  ++ allPublic4
+  # The reserved egress addresses are this cluster's own too.
+  ++ map (b: blocks.${b}.cidr) goodBlocks;
 
   # Bridge prerouting: the mark that names a declared app's frames.
   marks = lines (map (n: ''iifname "${portOf n}" meta mark set ${markOf n}'') markedApps);
@@ -199,6 +560,8 @@ let
         meta ibrname "br-app" ether type ip udp sport 67 drop
         meta ibrname "br-app" arp saddr ip ${node.appBridgeIp} drop
         meta ibrname "br-app" ip saddr ${node.appBridgeIp} drop
+        # Nor sends from, or answers for, an app's fixed address but that app's port.
+    ${staticGuards}
         # br-wan has one port, the WAN NIC; the containers' WAN links are ipvlan slaves,
         # not ports. A frame from any other port is dropped here, before the bridge
         # learns its source MAC. A container started before the ipvlan link came in
@@ -223,6 +586,9 @@ let
         type filter hook output priority 0; policy accept;
     ${peerInDelivers}
         meta mark ${peerIn} drop
+        # A connection forwarded in to an app's ingressPorts: that app's port only.
+    ${ingressDelivers}
+        meta mark ${ingressIn} drop
       }
     }
   '';
@@ -364,6 +730,11 @@ let
         # ipvlan slave of br-wan, in the container's namespace, and is not routed by
         # the host.
         iifname "br-app" oifname "br-wan" ip daddr != { ${setOf notInternet4} } accept
+        # An app with a reserved egress address, to the internet from it, while this
+        # node holds it (its table routes it out of its holder link only then).
+    ${egressForwardAccepts}
+        # The internet, to an app's ingressPorts on its reserved address (DNATed).
+    ${ingressForwardAccepts}
         # Cross-node container traffic over the app-VLAN transit: declared peerAccess
         # only, to container subnets only.
     ${crossNodeAccepts}
@@ -384,6 +755,12 @@ let
     }
 
     table inet nat {
+      chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        # An app's ingressPorts on its reserved address, to its fixed address.
+    ${ingressDnats}
+      }
+
       chain postrouting {
         type nat hook postrouting priority srcnat; policy accept;
         # IPv4 only, and only for the private container subnet: IPv6 egress leaves
@@ -392,6 +769,8 @@ let
         # IPv4 stays because it is still needed for v4-only destinations —
         # github.com and wordpress.org publish no AAAA.
         ip saddr ${node.appSubnet} oifname "br-wan" masquerade
+        # A reserved egress address: the app's own, never the node's.
+    ${egressSnats}
       }
     }
   '';
@@ -409,7 +788,8 @@ in
     description = "TCP ports this node accepts on the mesh interface, besides lib/net.nix meshPortsFor.";
   };
 
-  config = {
+  config = lib.mkMerge [
+  {
     # A peerAccess flow between two nodes is routed over the app VLAN as it is: not
     # through wg-ctrl, so nothing encrypts it but what the app does itself. The
     # provider's vRack sees it, and can keep it.
@@ -435,7 +815,9 @@ in
         assertion = net.appMarkBase + builtins.length appNames < net.peerInMark;
         message = "clusterApps: more apps than the host firewall's marks can name (lib/net.nix appMark).";
       }
-    ];
+    ]
+    ++ egressAssertions
+    ++ ingressAssertions;
 
     systemd.network = {
       enable = true;
@@ -488,7 +870,21 @@ in
           };
           vlanConfig.Id = vl.storage.id;
         };
-      };
+      }
+      # A reserved egress block that arrives tagged: its VLAN, at the internet's 1500.
+      // lib.listToAttrs (
+        map (
+          v:
+          lib.nameValuePair "25-${net.vlanChild vrack v}" {
+            netdevConfig = {
+              Name = net.vlanChild vrack v;
+              Kind = "vlan";
+              MTUBytes = "1500";
+            };
+            vlanConfig.Id = v;
+          }
+        ) egressVlans
+      );
 
       networks = {
         # WAN NIC — a bridge port only; all addressing lives on br-wan.
@@ -547,7 +943,13 @@ in
             ctrlIf
             appIf
             stgIf
-          ];
+          ]
+          ++ egressVlanIfs;
+          # The reserved egress addresses' rules (egressRules above). Policy rules
+          # belong to no link; networkd adds them with this one and, managing foreign
+          # rules, would delete any it didn't make, so they are here and not in
+          # cluster-egress@<app>.
+          routingPolicyRules = egressRules;
           linkConfig = {
             RequiredForOnline = "no";
             MTUBytes = toString trunkMtu;
@@ -610,6 +1012,23 @@ in
           linkConfig.RequiredForOnline = "no";
         };
 
+        # A tagged reserved egress block's VLAN: no address of its own. The holder link
+        # of the app running here is an ipvlan slave of it (cluster-egress@<app>).
+      }
+      // lib.listToAttrs (
+        map (
+          i:
+          lib.nameValuePair "25-${i}" {
+            matchConfig.Name = i;
+            networkConfig.LinkLocalAddressing = "no";
+            linkConfig = {
+              RequiredForOnline = "no";
+              MTUBytes = "1500";
+            };
+          }
+        ) egressVlanIfs
+      )
+      // {
         # nspawn veth host-ends -> enslave to br-app.
         "50-veth" = {
           matchConfig.Name = "ve-*";
@@ -726,5 +1145,66 @@ in
     system.build.clusterNftablesBridgeGuard = bridgeGuard;
     # wan-reserve's script, for the mutants that take one of its lines out.
     system.build.clusterWanReserveScript = wanReserveScript;
-  };
+  }
+
+  # The reserved egress addresses' holders (egressClaimScript above).
+  {
+    systemd.services =
+      lib.listToAttrs (
+        map (
+          n:
+          lib.nameValuePair "cluster-egress@${n}" {
+            description = "Hold ${addrOf n}, ${n}'s reserved egress address, while it runs here";
+            # Started with the container and stopped with it, wherever Nomad starts it.
+            # Not before it: the app starts at once and egresses from the node's own
+            # address for the seconds the claim takes (or for as long as another node
+            # still answers for the address), rather than waiting on it.
+            wantedBy = [ "container@${n}.service" ];
+            partOf = [ "container@${n}.service" ];
+            after = [
+              "container@${n}.service"
+              "systemd-networkd.service"
+            ];
+            path = [
+              pkgs.iproute2
+              pkgs.iputils
+              pkgs.gnugrep
+              pkgs.coreutils
+            ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              # 20 tries of about 6 s: the time a node that still holds it has to let go.
+              TimeoutStartSec = 300;
+              ExecStop = pkgs.writeShellScript "cluster-egress-release-${n}" (egressReleaseScript n);
+            };
+            script = egressClaimScript n;
+          }
+        ) placedEgressApps
+      )
+      // lib.optionalAttrs (placedEgressApps != [ ]) {
+        # A container that was already running when its app got an address, or a new
+        # one (a deploy changed it), takes it now and not at its next start. Restarted
+        # by any deploy that changes the apps' addresses, since they are in its script.
+        cluster-egress-sync = {
+          description = "Hold the reserved egress address of every app already running here";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "systemd-networkd.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          path = [ config.systemd.package ];
+          script = lines (
+            map (n: ''
+              # ${n}: ${addrOf n}
+              if systemctl is-active --quiet container@${n}.service; then
+                systemctl start --no-block cluster-egress@${n}.service
+              fi
+            '') placedEgressApps
+          );
+        };
+      };
+  }
+  ];
 }
