@@ -126,8 +126,14 @@ def diff_stat(root: Path, paths: list[str]) -> str:
 
 
 def commit(root: Path, paths: list[str], message: str) -> str:
-    # `add -A -- paths` stages deletions as well as edits for exactly these paths.
-    proc.run(["git", "add", "-A", "--", *paths], cwd=root)
+    # `add -A -- paths` stages deletions as well as edits for exactly these paths. A path
+    # that is in neither the tree nor the index (a deletion already staged, as a rekey
+    # leaves the old rekeyed files) is a pathspec `add` refuses, so it is left to
+    # `commit`, which takes a staged deletion.
+    known = set(proc.run(["git", "ls-files", "-z", "--", *paths], cwd=root, check=False).stdout.split("\0"))
+    to_add = [p for p in paths if (root / p).exists() or p in known]
+    if to_add:
+        proc.run(["git", "add", "-A", "--", *to_add], cwd=root)
     proc.run(["git", "commit", "--quiet", "-m", message, "--", *paths], cwd=root)
     return head(root)
 

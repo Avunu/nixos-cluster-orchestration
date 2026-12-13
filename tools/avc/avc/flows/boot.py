@@ -483,7 +483,17 @@ class Installer:
 
     def __init__(self, target: str, ssh_opts: list[str], control: Path) -> None:
         self.target = install_target(target)
-        self.opts = [*ssh_opts, "-o", "ControlMaster=auto", "-o", f"ControlPath={control}", "-o", "ControlPersist=120"]
+        # Without the node's BatchMode=yes: the one connection may need the operator's key,
+        # and a FIDO key with a PIN asks for it (BatchMode refuses the prompt, and the first
+        # command, the TPM check, then failed as if the node had no TPM).
+        opts: list[str] = []
+        for o in ssh_opts:
+            if o == "BatchMode=yes":
+                if opts and opts[-1] == "-o":
+                    opts.pop()
+                continue
+            opts.append(o)
+        self.opts = [*opts, "-o", "ControlMaster=auto", "-o", f"ControlPath={control}", "-o", "ControlPersist=120"]
 
     def run(self, command: str, input: str | None = None, check: bool = True, timeout: float | None = 300) -> subprocess.CompletedProcess[str]:
         return proc.run(["ssh", *self.opts, self.target, command], input=input, check=check, timeout=timeout)
@@ -586,7 +596,10 @@ def node_identity(installer: Installer, store: secretstore.Store, node: str, pq:
         nothing to rekey);
       - else a new post-quantum identity, sealed by this TPM."""
     tools = _tools()
-    if installer.run(WAIT_FOR_TPM, check=False).returncode != 0:
+    r = installer.run(WAIT_FOR_TPM, check=False)
+    if r.returncode == 255:
+        raise AvcError(f"could not reach {installer.target} over SSH:\n{(r.stderr or r.stdout).strip()}")
+    if r.returncode != 0:
         raise AvcError(f"{installer.target} has no TPM (/dev/tpmrm0): enable it in the firmware. Nothing on its disks was changed.")
     with ui.spin("copying the node's age to the machine"):
         installer.copy([tools])
