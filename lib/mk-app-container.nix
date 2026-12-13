@@ -530,7 +530,8 @@ let
       # inbound is wanted — cloudflared dials out — and in socket mode the app binds
       # no port at all, so this is defence in depth over a bare surface.
       # The exception: an app's ingressPorts, which its holder node forwards to its
-      # fixed address on br-app (modules/overlay-network.nix), and nowhere else.
+      # fixed address or its ULA on br-app (modules/overlay-network.nix), and
+      # nowhere else.
       firewall = {
         enable = true;
         interfaces.${wanIf} = {
@@ -543,31 +544,42 @@ let
 
     systemd.network.enable = true;
     systemd.network.networks = {
-      "10-eth0" = {
-        matchConfig.Name = "eth0"; # container init renames host0 -> eth0
-      }
-      // (
-        if app.network.hostOctet == null then
-          {
-            networkConfig.DHCP = "ipv4";
-            dhcpV4Config = {
-              UseDNS = true;
-              UseRoutes = true;
-            };
-          }
-        else
-          # network.hostOctet: a fixed address in this node's app subnet in place of
-          # the lease (what ingressPorts are forwarded to), and DNS from the bridge
-          # gateway since no lease supplies it. As the binary cache's own.
-          {
-            networkConfig = {
-              DHCP = "no";
-              DNS = [ node.appBridgeIp ];
-            };
-            address = [ "${net.appHostIp node app.network.hostOctet}/24" ];
-            routes = [ { Gateway = node.appBridgeIp; } ];
-          }
-      );
+      "10-eth0" = lib.mkMerge [
+        {
+          matchConfig.Name = "eth0"; # container init renames host0 -> eth0
+        }
+        # network.egressIPv6: the app's ULA on br-app, and its IPv6 default route through
+        # the host, which sends it from the reserved address while it holds that, and
+        # from the node's own otherwise (modules/overlay-network.nix). Ahead of the WAN
+        # link's default route (its metric, below).
+        (lib.mkIf (app.network.egressIPv6 != null) {
+          address = [ "${net.appUla6 node n}/64" ];
+          routes = [ { Gateway = net.appUla6Gw node; } ];
+          networkConfig.IPv6AcceptRA = false;
+        })
+        (
+          if app.network.hostOctet == null then
+            {
+              networkConfig.DHCP = "ipv4";
+              dhcpV4Config = {
+                UseDNS = true;
+                UseRoutes = true;
+              };
+            }
+          else
+            # network.hostOctet: a fixed address in this node's app subnet in place of
+            # the lease (what ingressPorts are forwarded to), and DNS from the bridge
+            # gateway since no lease supplies it. As the binary cache's own.
+            {
+              networkConfig = {
+                DHCP = "no";
+                DNS = [ node.appBridgeIp ];
+              };
+              address = [ "${net.appHostIp node app.network.hostOctet}/24" ];
+              routes = [ { Gateway = node.appBridgeIp; } ];
+            }
+        )
+      ];
       # WAN side: static GUA, and the provider's gateway reached on-link because it
       # sits outside the node's prefix (OVH's is fe80::1).
       "20-${wanIf}" = {
@@ -581,10 +593,15 @@ let
           "${wanLinkLocal}/64"
         ];
         routes = [
-          {
-            Gateway = node.publicGw6;
-            GatewayOnLink = true;
-          }
+          (
+            {
+              Gateway = node.publicGw6;
+              GatewayOnLink = true;
+            }
+            # Behind eth0's default route (networkd's 1024) for an app with a reserved
+            # IPv6 address, whose IPv6 the host routes.
+            // lib.optionalAttrs (app.network.egressIPv6 != null) { Metric = 2048; }
+          )
         ];
         # The gateway's MAC, pinned: a permanent neighbour entry, which no neighbour
         # advert changes. Every container on the node shares this link, and a

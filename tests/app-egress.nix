@@ -1,13 +1,14 @@
-# VM test: an app's reserved egress address (clusterApps.<n>.network.egressIPv4),
-# with the REAL modules/overlay-network.nix on two nodes and a stand-in for the
-# provider's side of the vRack.
+# VM test: an app's reserved egress addresses (clusterApps.<n>.network.egressIPv4
+# and egressIPv6), with the REAL modules/overlay-network.nix on two nodes and a
+# stand-in for the provider's side of the vRack.
 #
 #   e1, e2   nodes of one site. Their trunk (vrack0) carries the three VLANs tagged and
-#            the egress block untagged, as OVH's vRack delivers a public block.
-#   gw       the provider: the WAN gateway (192.0.2.254) on the WAN segment, the
-#            block's gateway (203.0.113.6 of 203.0.113.0/29) on the vRack segment,
-#            and "the internet": 198.51.100.1, which answers every TCP connection on
-#            port 80 with the address it came from.
+#            the egress blocks untagged, as OVH's vRack delivers a public block.
+#   gw       the provider: the WAN gateways (192.0.2.254, 2001:db8:0:ff::1) on the
+#            WAN segment, the blocks' gateways (203.0.113.6 of 203.0.113.0/29,
+#            2001:db8:e::1 of 2001:db8:e::/64) on the vRack segment, and "the
+#            internet": 198.51.100.1 and 2001:db8:ff::1, which answer every TCP
+#            connection on port 80 with the address it came from.
 #
 # The apps are stand-ins as in checks.jumbo-mtu: a network namespace whose veth is
 # named as the app's bridge port (vb-<name>), on br-app, declared to the real ruleset
@@ -43,8 +44,15 @@
 #   egress-eval                 the refusals (evaluation), a tagged block's VLAN, the
 #                               rules, and a preview slot without the address or ports
 #
+# ctr has an IPv6 address as well (2001:db8:e::5), and each subtest checks it beside
+# the IPv4 one as egress6-* and ingress6-*: the host masquerades its IPv6 behind the
+# node's own until a node holds it, the kernel's duplicate address detection refuses
+# it while another node does, and its unsolicited advert moves it at once. In
+# ingress6-not-stolen, web takes ctr's ULA and solicits the host from it.
+#
 # Mutants (flake.nix): `no-egress-snat` (the app's packets leave the holder link from
 # its private address, which nothing routes back: egress-claimed fails);
+# `no-egress6-snat` (the same for IPv6, from its ULA: egress6-claimed fails);
 # `no-ingress-forward` (the forward accept for ingressPorts is gone: ingress-reachable
 # fails).
 #
@@ -102,13 +110,22 @@ let
     cidr = "203.0.113.0/29";
     gateway = "203.0.113.6";
   };
+  # The IPv6 block: the part of it on the vRack segment, as OVH bridges the first /64
+  # of a /56, with its gateway at ::1.
+  block6 = {
+    cidr = "2001:db8:e::/64";
+    gateway = "2001:db8:e::1";
+  };
   topology = {
     datacenter = "dc1";
     inherit vlans;
     privateServices = "10.21.0.0/24";
     mesh.subnet = "10.25.0.0/24";
     stateVersion = "25.11";
-    egressBlocks.test = block;
+    egressBlocks = {
+      test = block;
+      test6 = block6;
+    };
     nodes = {
       e1 = mkNodeData 1;
       e2 = mkNodeData 2;
@@ -116,14 +133,18 @@ let
   };
 
   internet = "198.51.100.1";
+  internet6 = "2001:db8:ff::1";
   addr = {
     ctr = "203.0.113.1";
     two = "203.0.113.2";
   };
-  # What every node declares: two apps with reserved addresses, one without.
+  addr6.ctr = "2001:db8:e::5";
+  # What every node declares: two apps with reserved addresses, one without. ctr has
+  # an IPv6 one as well, and its ingressPorts are open on both.
   apps = {
     ctr = {
       egressIPv4 = addr.ctr;
+      egressIPv6 = addr6.ctr;
       ingressPorts = [ 993 ];
       hostOctet = 5;
     };
@@ -158,7 +179,7 @@ let
         };
       })
       # Two tries, not twenty: the refusal is under test, not its patience.
-      // lib.genAttrs [ "cluster-egress@ctr" "cluster-egress@two" ] (_: {
+      // lib.genAttrs [ "cluster-egress@ctr" "cluster-egress@two" "cluster-egress6@ctr" ] (_: {
         environment.CLUSTER_EGRESS_DAD_TRIES = "2";
       });
 
@@ -218,10 +239,13 @@ let
       ok = lib.any (lib.hasInfix needle) f;
       detail = f;
     };
-  withBlock = b: topology // { egressBlocks.test = b; };
+  withBlock = b: topology // { egressBlocks = topology.egressBlocks // { test = b; }; };
+  withBlock6 = b: topology // { egressBlocks = topology.egressBlocks // { test6 = b; }; };
   tagged = egressEval { topo = withBlock (block // { vlan = 40; }); };
   untagged = egressEval { };
-  rules = untagged.config.systemd.network.networks."15-vrack".routingPolicyRules;
+  allRules = untagged.config.systemd.network.networks."15-vrack".routingPolicyRules;
+  rules = lib.filter (r: !(r ? Family)) allRules;
+  rules6 = lib.filter (r: (r.Family or null) == "ipv6") allRules;
 
   # A preview slot of an app with an address: modules/apps.nix over an apps directory,
   # with clusterApps as plain data (the real option type needs the whole cluster).
@@ -233,6 +257,7 @@ let
         clusterSite.appsDir = pkgs.writeTextDir "demo.nix" ''
           { ... }: {
             network.egressIPv4 = "${addr.ctr}";
+            network.egressIPv6 = "${addr6.ctr}";
             network.ingressPorts = [ 993 ];
             network.hostOctet = 5;
             network.hostAccess = [ 3100 ];
@@ -369,6 +394,104 @@ let
           && !(untagged.config.systemd.services ? "cluster-egress@web");
         detail = rules;
       };
+      "three IPv6 rules for the app with an IPv6 address, in that family" = {
+        ok =
+          builtins.length rules6 == 3
+          && builtins.elem {
+            Family = "ipv6";
+            From = "${addr6.ctr}/128";
+            Table = net.egressTable "ctr";
+            Priority = net.egressRulePriority + 2;
+          } rules6
+          && untagged.config.systemd.services ? "cluster-egress6@ctr"
+          && !(untagged.config.systemd.services ? "cluster-egress6@two")
+          && lib.hasInfix "parent=vrack0\n" untagged.config.systemd.services."cluster-egress6@ctr".script
+          && builtins.elem "${net.appUla6Gw topology.nodes.e1}/64" untagged.config.systemd.network.networks."40-br-app".address;
+        detail = {
+          inherit rules6;
+          brApp = untagged.config.systemd.network.networks."40-br-app".address;
+        };
+      };
+      "no IPv6 on br-app when no app has an IPv6 address" =
+        let
+          sys = egressEval {
+            appSet = apps // {
+              ctr = removeAttrs apps.ctr [ "egressIPv6" ];
+            };
+          };
+        in
+        {
+          ok =
+            failed sys == [ ]
+            && sys.config.systemd.network.networks."40-br-app".address == [ (net.appBridgeCidr topology.nodes.e1) ]
+            && !(sys.config.boot.kernel.sysctl ? "net.ipv6.conf.all.forwarding");
+          detail = sys.config.systemd.network.networks."40-br-app".address;
+        };
+      "an IPv6 block off its network address" = refusedFor {
+        topo = withBlock6 (block6 // { cidr = "2001:db8:e::1/64"; });
+      } "is not a network address";
+      "an IPv6 block wider than one segment" = refusedFor {
+        topo = withBlock6 (block6 // { cidr = "2001:db8:e::/56"; });
+      } "must be from a /64 to a /126";
+      "an IPv6 gateway outside the block" = refusedFor {
+        topo = withBlock6 (block6 // { gateway = "2001:db8:f::1"; });
+      } "must be inside";
+      "an IPv6 gateway of the other family" = refusedFor {
+        topo = withBlock6 (block6 // { gateway = "203.0.113.6"; });
+      } "needs `cidr`";
+      "an IPv6 address in no block" = refusedFor {
+        appSet = apps // {
+          ctr = apps.ctr // {
+            egressIPv6 = "2001:db8:f::5";
+          };
+        };
+      } "is in none of the IPv6 topology.egressBlocks";
+      "the IPv6 block's gateway as an address" = refusedFor {
+        appSet = apps // {
+          ctr = apps.ctr // {
+            egressIPv6 = "2001:db8:e:0::0001";
+          };
+        };
+      } "own address (Subnet-Router anycast) or the gateway";
+      "the IPv6 block's own address" = refusedFor {
+        appSet = apps // {
+          ctr = apps.ctr // {
+            egressIPv6 = "2001:db8:e::";
+          };
+        };
+      } "own address (Subnet-Router anycast) or the gateway";
+      "not an IPv6 address at all" = refusedFor {
+        appSet = apps // {
+          ctr = apps.ctr // {
+            egressIPv6 = "203.0.113.1";
+          };
+        };
+      } "is not an IPv6 address";
+      "one IPv6 address for two apps, spelt two ways" = refusedFor {
+        appSet = apps // {
+          two.egressIPv6 = "2001:DB8:E:0:0:0:0:05";
+        };
+      } "network.egressIPv6 is given to more than one app";
+      "an IPv6 address on a name nspawn would shorten" = refusedFor {
+        appSet = {
+          thirteen-char.egressIPv6 = addr6.ctr;
+        };
+      } "network.egressIPv6 needs a name of at most 12";
+      "ingressPorts on an IPv6 address alone need no fixed IPv4 address" =
+        let
+          f = failed (egressEval {
+            appSet = apps // {
+              ctr = {
+                egressIPv6 = addr6.ctr;
+                ingressPorts = [ 993 ];
+              };
+            };
+          });
+        in
+        {
+          ok = f == [ ];
+          detail = f;
+        };
       "ingressPorts without an egress address" = refusedFor {
         appSet = apps // {
           web = {
@@ -410,7 +533,9 @@ let
         ok =
           (slotEval.demo.network.egressIPv4 or null) == addr.ctr
           && slotEval.demo.network.ingressPorts == [ 993 ]
+          && (slotEval.demo.network.egressIPv6 or null) == addr6.ctr
           && !(slotEval.demo-pv1.network ? egressIPv4)
+          && !(slotEval.demo-pv1.network ? egressIPv6)
           && !(slotEval.demo-pv1.network ? ingressPorts)
           && !(slotEval.demo-pv1.network ? hostOctet)
           && slotEval.demo-pv1.network.hostAccess == [ 3100 ];
@@ -454,16 +579,40 @@ pkgs.testers.runNixOSTest {
                 prefixLength = 24;
               }
             ];
+            # The nodes' IPv6 gateway, off their prefixes as OVH's is, and their
+            # prefixes on-link here.
+            gwwan.ipv6.addresses = [
+              {
+                address = "2001:db8:0:ff::1";
+                prefixLength = 64;
+              }
+            ];
+            gwwan.ipv6.routes = map (i: {
+              address = "2001:db8:0:${toString i}::";
+              prefixLength = 64;
+            }) [ 1 2 ];
             gwvrack.ipv4.addresses = [
               {
                 address = block.gateway;
                 prefixLength = 29;
               }
             ];
+            gwvrack.ipv6.addresses = [
+              {
+                address = block6.gateway;
+                prefixLength = 64;
+              }
+            ];
             lo.ipv4.addresses = [
               {
                 address = internet;
                 prefixLength = 32;
+              }
+            ];
+            lo.ipv6.addresses = [
+              {
+                address = internet6;
+                prefixLength = 128;
               }
             ];
           };
@@ -474,6 +623,16 @@ pkgs.testers.runNixOSTest {
           after = [ "network.target" ];
           serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP-LISTEN:80,bind=${internet},reuseaddr,fork SYSTEM:'echo $SOCAT_PEERADDR'";
         };
+        systemd.services.whoami6 = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = {
+            ExecStart = "${pkgs.socat}/bin/socat TCP6-LISTEN:80,bind=[${internet6}],reuseaddr,fork SYSTEM:'echo $SOCAT_PEERADDR'";
+            # Until lo has the address.
+            Restart = "on-failure";
+            RestartSec = 1;
+          };
+        };
         environment.systemPackages = [
           pkgs.iproute2
           pkgs.socat
@@ -482,6 +641,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import ipaddress
     import json
 
     MUTANT = "${mutant}"
@@ -495,6 +655,12 @@ pkgs.testers.runNixOSTest {
     MARKS = json.loads('${builtins.toJSON (lib.genAttrs (lib.attrNames apps) markOf)}')
     LINK = json.loads('${builtins.toJSON (lib.genAttrs (lib.attrNames addr) net.egressIf)}')
     EVAL = json.loads(r"""${builtins.toJSON evalChecks}""")
+    INTERNET6 = "${internet6}"
+    ADDR6 = "${addr6.ctr}"
+    NODE_IP6 = {"e1": "2001:db8:0:1::1", "e2": "2001:db8:0:2::1"}
+    ULA = json.loads('${builtins.toJSON (lib.mapAttrs (_: nd: net.appUla6 nd "ctr") topology.nodes)}')
+    ULA_GW = json.loads('${builtins.toJSON (lib.mapAttrs (_: nd: net.appUla6Gw nd) topology.nodes)}')
+    LINK6 = "${net.egress6If "ctr"}"
 
     def container(n, app):
         """A stand-in for app's container on n: a namespace on br-app through vb-<app>."""
@@ -508,11 +674,17 @@ pkgs.testers.runNixOSTest {
             f" && ip -n {app} route add default via 10.20.{i}.1"
         )
         n.wait_until_succeeds(f"ip netns exec {app} ping -c1 -W2 10.20.{i}.1", timeout=60)
+        if app == "ctr":
+            # Its ULA and IPv6 default route through the host, as lib/mk-app-container.nix
+            # gives an app with network.egressIPv6.
+            n.succeed(f"ip -n ctr addr add {ULA[n.name]}/64 dev eth0 nodad"
+                      f" && ip -n ctr -6 route add default via {ULA_GW[n.name]}")
+            n.wait_until_succeeds(f"ip netns exec ctr ping -6 -c1 -W2 {ULA_GW[n.name]}", timeout=60)
 
     def listen(n, app, port, says):
         """app's container answers every connection on port with `says`."""
         n.succeed(f"systemd-run --unit listen-{app}-{port} ip netns exec {app}"
-                  f" ${pkgs.socat}/bin/socat TCP-LISTEN:{port},reuseaddr,fork SYSTEM:'echo {says}'")
+                  f" ${pkgs.socat}/bin/socat TCP6-LISTEN:{port},ipv6only=0,reuseaddr,fork SYSTEM:'echo {says}'")
         n.wait_until_succeeds(f"ip netns exec {app} ss -Htln | grep -q ':{port} '", timeout=30)
 
     def dial(port):
@@ -527,12 +699,32 @@ pkgs.testers.runNixOSTest {
         rc, out = n.execute(f"{pre}timeout 10 socat -u TCP:{INTERNET}:80,connect-timeout=5{b} - 2>&1")
         return out.strip() if rc == 0 else f"(failed: {out.strip()})"
 
+    def norm6(out):
+        """socat writes the peer's address in full: 2001:0db8:0000:... ."""
+        try:
+            return str(ipaddress.ip_address(out.strip().strip("[]")))
+        except ValueError:
+            return out.strip()
+
+    def dial6(port):
+        """What the internet gets from ctr's IPv6 address on port."""
+        rc, out = gw.execute(f"timeout 10 socat -u TCP6:[{ADDR6}]:{port},bind=[{INTERNET6}],connect-timeout=5 - 2>&1")
+        return out.strip() if rc == 0 else f"(failed: {out.strip()})"
+
+    def seen6(n, app=None, bind=None):
+        """The address `the internet` sees an IPv6 connection from."""
+        pre = f"ip netns exec {app} " if app else ""
+        b = f",bind=[{bind}]" if bind else ""
+        rc, out = n.execute(f"{pre}timeout 10 socat -u TCP6:[{INTERNET6}]:80,connect-timeout=5{b} - 2>&1")
+        return norm6(out) if rc == 0 else f"(failed: {out.strip()})"
+
     def state(n, unit):
         return n.execute(f"systemctl show -p ActiveState --value {unit}")[1].strip()
 
     def main():
         start_all()
         gw.wait_for_unit("whoami.service")
+        gw.wait_until_succeeds(f"ss -Htln | grep -qF '[{INTERNET6}]:80'", timeout=60)
         for n in (e1, e2):
             n.wait_for_unit("multi-user.target")
             n.wait_until_succeeds(f"ip rule | grep -q 'fwmark {hex(MARKS['ctr'])}'", timeout=60)
@@ -547,6 +739,9 @@ pkgs.testers.runNixOSTest {
             got = {n.name: seen(n, "ctr") for n in (e1, e2)}
             print(f"egress-falls-open: {got}; rules on e1:\n{e1.succeed('ip rule')}")
             control("egress-falls-open", got == NODE_IP, f"want {NODE_IP}, got {got}")
+            got6 = {n.name: seen6(n, "ctr") for n in (e1, e2)}
+            print(f"egress6-falls-open: {got6}")
+            control("egress6-falls-open", got6 == NODE_IP6, f"want {NODE_IP6}, got {got6}")
 
         with subtest("egress-claimed: the app's container takes its address on e1"):
             e1.succeed("systemctl start container@ctr.service")
@@ -570,6 +765,14 @@ pkgs.testers.runNixOSTest {
                     and f"dev {LINK['ctr']}" in to_internet
                     and "via 10.20.0.2 dev vrack0.20" in to_cluster,
                     detail)
+            e1.wait_until_succeeds("systemctl is-active cluster-egress6@ctr.service", timeout=60)
+            ctr6, web6, host6 = seen6(e1, "ctr"), seen6(e1, "web"), seen6(e1, bind=ADDR6)
+            log6 = e1.succeed("journalctl -u cluster-egress6@ctr.service --no-pager")
+            detail6 = f"ctr {ctr6}, the host from ctr's IPv6 address {host6}, web {web6!r}"
+            print(f"egress6-claimed: {detail6}\n{log6}")
+            # web has no IPv6 at all here: the stand-in gets none, and the host routes none
+            # for an app without network.egressIPv6.
+            control("egress6-claimed", ctr6 == ADDR6 and host6 == ADDR6 and web6.startswith("(failed"), detail6)
 
         with subtest("ingress-reachable: the internet reaches ctr's listed port on its address, and no other"):
             listed, unlisted = dial(993), dial(994)
@@ -580,6 +783,13 @@ pkgs.testers.runNixOSTest {
             control("ingress-reachable",
                     listed == "ctr-on-e1" and unlisted.startswith("(failed") and INTERNET in peers,
                     detail)
+            listed6, unlisted6 = dial6(993), dial6(994)
+            peers6 = e1.succeed("ip netns exec ctr ss -Htna '( sport = :993 )'").strip()
+            detail6 = f"993: {listed6!r}, 994: {unlisted6!r}; ctr's side: {peers6!r}"
+            print(f"ingress6-reachable: {detail6}")
+            control("ingress6-reachable",
+                    listed6 == "ctr-on-e1" and unlisted6.startswith("(failed") and INTERNET6 in peers6,
+                    detail6)
 
         with subtest("ingress-not-stolen: web takes ctr's fixed address, connections still reach ctr"):
             fixed = f"10.20.1.{HOST['ctr']}"
@@ -589,10 +799,22 @@ pkgs.testers.runNixOSTest {
             e1.execute(f"ip neigh flush dev br-app to {fixed}")
             got = [dial(993) for _ in range(3)]
             neigh = e1.succeed(f"ip neigh show dev br-app to {fixed}").strip()
-            e1.succeed(f"systemctl stop listen-web-993 && ip -n web addr del {fixed}/32 dev eth0")
+            # And ctr's ULA: web takes it, and solicits the host's from it, which carries
+            # web's MAC as the ULA's and would make the host's neighbour entry web's.
+            ula = ULA["e1"]
+            e1.succeed(f"ip -n web addr add {ula}/64 dev eth0 nodad")
+            e1.execute(f"ip neigh flush dev br-app to {ula}")
+            e1.execute(f"ip netns exec web ping -6 -c 2 -W 1 -I {ula} {ULA_GW['e1']}")
+            got6 = [dial6(993) for _ in range(3)]
+            neigh6 = e1.succeed(f"ip -6 neigh show dev br-app to {ula}").strip()
+            e1.succeed(f"systemctl stop listen-web-993 && ip -n web addr del {fixed}/32 dev eth0"
+                       f" && ip -n web addr del {ula}/64 dev eth0")
             detail = f"answers {got}, the host's neighbour entry {neigh!r}"
             print(f"ingress-not-stolen: {detail}")
             control("ingress-not-stolen", got == ["ctr-on-e1"] * 3, detail)
+            detail6 = f"answers {got6}, the host's neighbour entry {neigh6!r}"
+            print(f"ingress6-not-stolen: {detail6}")
+            control("ingress6-not-stolen", got6 == ["ctr-on-e1"] * 3, detail6)
 
         with subtest("egress-refused-while-held: e2 can't take an address e1 still holds"):
             e2.succeed("systemctl start container@ctr.service")
@@ -610,13 +832,27 @@ pkgs.testers.runNixOSTest {
                     unit == "failed" and "still answered for" in log and container_up == "active"
                     and on_e2 == NODE_IP["e2"] and on_e1 == ADDR["ctr"],
                     detail)
+            e2.wait_until_succeeds(
+                "systemctl show -p ActiveState --value cluster-egress6@ctr.service | grep -qx -e active -e failed",
+                timeout=120)
+            unit6 = state(e2, "cluster-egress6@ctr.service")
+            log6 = e2.succeed("journalctl -u cluster-egress6@ctr.service --no-pager")
+            on_e2_6, on_e1_6 = seen6(e2, "ctr"), seen6(e1, "ctr")
+            detail6 = f"e2's claim {unit6}; e2's copy {on_e2_6}, e1's {on_e1_6}"
+            print(f"egress6-refused-while-held: {detail6}\n{log6}")
+            control("egress6-refused-while-held",
+                    unit6 == "failed" and "still answered for" in log6
+                    and on_e2_6 == NODE_IP6["e2"] and on_e1_6 == ADDR6,
+                    detail6)
 
         with subtest("egress-follows-the-app: e1's container stops, e2's takes the address"):
             e1.succeed("systemctl stop container@ctr.service")
             released = state(e1, "cluster-egress@ctr.service")
             link_gone = e1.execute(f"ip link show {LINK['ctr']}")[0] != 0
             on_e1 = seen(e1, "ctr")
-            e2.succeed("systemctl reset-failed cluster-egress@ctr.service && systemctl restart container@ctr.service")
+            link6_gone = e1.execute(f"ip link show {LINK6}")[0] != 0
+            e2.succeed("systemctl reset-failed cluster-egress@ctr.service cluster-egress6@ctr.service"
+                       " && systemctl restart container@ctr.service")
             e2.wait_until_succeeds("systemctl is-active cluster-egress@ctr.service", timeout=60)
             # At once: the gateway last sent this address's traffic to e1's port.
             on_e2 = seen(e2, "ctr")
@@ -632,6 +868,17 @@ pkgs.testers.runNixOSTest {
             moved = dial(993)
             print(f"ingress-follows-the-app: 993 after the move: {moved!r}")
             control("ingress-follows-the-app", moved == "ctr-on-e2", f"993 after the move: {moved!r}")
+            e2.wait_until_succeeds("systemctl is-active cluster-egress6@ctr.service", timeout=60)
+            # At once, again: the kernel's unsolicited advert after its duplicate check.
+            on_e2_6 = seen6(e2, "ctr")
+            gw_neigh6 = gw.succeed(f"ip -6 neigh show {ADDR6}").strip()
+            detail6 = (f"e1's holder link gone: {link6_gone}; e2's copy {on_e2_6};"
+                       f" the gateway's neighbour entry {gw_neigh6!r}, e2's MAC {e2_mac}")
+            print(f"egress6-follows-the-app: {detail6}")
+            control("egress6-follows-the-app", link6_gone and on_e2_6 == ADDR6 and e2_mac in gw_neigh6, detail6)
+            moved6 = dial6(993)
+            print(f"ingress6-follows-the-app: 993 after the move: {moved6!r}")
+            control("ingress6-follows-the-app", moved6 == "ctr-on-e2", f"993 after the move: {moved6!r}")
 
         with subtest("egress-sync: a running container whose claim isn't takes it"):
             e1.succeed("systemctl stop cluster-egress@two.service")
@@ -655,6 +902,10 @@ pkgs.testers.runNixOSTest {
             detail = f"e1's copy after e2 died: {on_e1}"
             print(f"egress-survives-node-death: {detail}")
             control("egress-survives-node-death", on_e1 == ADDR["ctr"], detail)
+            e1.wait_until_succeeds("systemctl is-active cluster-egress6@ctr.service", timeout=60)
+            on_e1_6 = seen6(e1, "ctr")
+            print(f"egress6-survives-node-death: e1's copy after e2 died: {on_e1_6}")
+            control("egress6-survives-node-death", on_e1_6 == ADDR6, f"e1's copy after e2 died: {on_e1_6}")
 
         with subtest("egress-eval: refusals, a tagged block, the rules, and a preview slot"):
             for name, cases in EVAL.items():

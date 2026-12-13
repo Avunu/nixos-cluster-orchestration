@@ -38,8 +38,8 @@ let
   # of (`preview.of`). What a slot must not share with the app is left out: its
   # tunnel and hostname (a preview's are made per branch), its backups
   # (a copy of production is not worth keeping), its sign-in as
-  # an OIDC client, and its reserved egress address (network.egressIPv4), with the
-  # inbound ports on it and the fixed address they reach (ingressPorts, hostOctet).
+  # an OIDC client, and its reserved addresses (network.egressIPv4, egressIPv6), with
+  # the inbound ports on them and the fixed address they reach (ingressPorts, hostOctet).
   previewSlots =
     name: e:
     lib.listToAttrs (
@@ -70,6 +70,7 @@ let
           // lib.optionalAttrs (e ? network) {
             network = removeAttrs e.network [
               "egressIPv4"
+              "egressIPv6"
               "ingressPorts"
               "hostOctet"
             ];
