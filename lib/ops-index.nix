@@ -28,6 +28,7 @@ let
     "grafana"
     "attic"
     "rakazo"
+    "stalwart"
   ];
 
   secretRefs =

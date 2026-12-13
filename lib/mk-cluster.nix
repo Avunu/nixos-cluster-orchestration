@@ -25,7 +25,8 @@
 {
   lib,
   # This library's own flake inputs: nixpkgs, agenix, agenix-rekey, disko, and the
-  # payload flakes the kinds import (wordpress-nix, frappe-nix, odoo-nix, rakazo-nix).
+  # payload flakes the kinds import (wordpress-nix, frappe-nix, odoo-nix, rakazo-nix,
+  # cloudflare-email).
   libraryInputs,
   clusterLib,
   clusterModules,

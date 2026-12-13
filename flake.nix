@@ -75,6 +75,12 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
     };
+    # Avunu/cloudflare-email provides nixosModules.lmtp, cloudflare-email-lmtp: the stalwart
+    # kind's inbound URL for the Cloudflare email relay, which delivers to Stalwart over LMTP.
+    cloudflare-email = {
+      url = "github:Avunu/cloudflare-email";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -135,6 +141,7 @@
         frappe = ./modules/kinds/frappe.nix;
         wordpress = ./modules/kinds/wordpress.nix;
         rakazo = ./modules/kinds/rakazo.nix;
+        stalwart = ./modules/kinds/stalwart.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;
         # Job registration, on every Nomad server.
         nomadRegister = ./modules/nomad-register.nix;
@@ -589,6 +596,26 @@
               inherit pkgs;
               lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The stalwart kind's wiring on the fixture node1.
+          checks.stalwart = detach (
+            _:
+            import ./tests/stalwart.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The stalwart kind's guest on a real Stalwart 1.x: the plan applied and accepted,
+          # and a relay push delivered over LMTP into a mailbox.
+          checks.stalwart-vm = detach (
+            _:
+            import ./tests/stalwart-vm.nix {
+              inherit pkgs;
+              cloudflareEmail = inputs.cloudflare-email;
             }
           );
 

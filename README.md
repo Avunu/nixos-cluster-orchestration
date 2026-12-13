@@ -925,8 +925,9 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `attic` | `bucket`, `public`, `hostname`, `retentionDays`, `cache`, `hostOctet` | The cluster's binary cache ([The binary cache](#the-binary-cache)): an Attic server on whichever node Nomad picks, its NARs in a bucket of its own, its index in the app's dataset, and on every node the substituter, the push after each switch, and the proxy that finds it. One per cluster. |
 | `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `devRestoreRecipients`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and the dev-restore dump, encrypted to a post-quantum age recipient, from the host. |
 | `rakazo` | `hostname`, `computers.provider`, `computers.max`, `computers.memoryMB`, `settings`, `package` | A [Rakazo](https://github.com/Avunu/rakazo-nix) server ([Rakazo](#rakazo)): rakazo-nix's api, worker and web on the web port, a local PostgreSQL 18, one secret (the env file the server reads), the tunnel to the web port, signups off, no preview, and with `computers.provider = "incus"` each bot's computer as an unprivileged Incus container inside the app's own. |
+| `stalwart` | `hostname`, `domains`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, the web UI and JMAP on the tunnel, no preview. |
 
-The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix) and [rakazo-nix](https://github.com/Avunu/rakazo-nix). Your project flake supplies the `package`, except for `rakazo`, which builds its own. To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
+The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix) and [rakazo-nix](https://github.com/Avunu/rakazo-nix). Your project flake supplies the `package`, except for `rakazo`, which builds its own, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
 Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a FreeIPA app>"; }` makes any app a client of that provider's Authelia. `enable = false;` keeps a file without deploying it.
 
@@ -1057,6 +1058,43 @@ nomad.constraints = [
 ```
 
 That keeps this app on `node4` (and gives up its failover: its state is still replicated to every node, but Nomad places it nowhere else). It does not keep any other app off that node: for that, every other app needs the opposite constraint (`Operand = "!="`). The library has no node taint or reservation, and no `affinity`, which Nomad has and the job spec here does not render.
+
+### Mail
+
+The `stalwart` kind is a mail server that, like every app, opens no port: mail comes in and goes out through Cloudflare.
+
+```nix
+# apps/mail.nix
+{ ... }:
+{
+  stalwart = {
+    hostname = "mail.example.com";
+    domains = [ "example.com" ];
+    plan = [
+      {
+        "@type" = "upsert";
+        object = "Account";
+        matchOn = [ "name" "domainId" ];
+        value.alice = {
+          "@type" = "User";
+          name = "alice";
+          domainId = "#domain0";
+          credentials."0" = { "@type" = "Password"; secret = "$6$..."; };
+        };
+      }
+    ];
+  };
+  tunnel.id = "...";
+}
+```
+
+- **In.** The domains' MX is Cloudflare Email Routing, routed to the [Cloudflare email relay](https://docs.avunu.net/cloudflare-email-relay/). The relay stores each message and pushes it, signed, to `https://<hostname>/inbound/<relay-key>`. In the container, [cloudflare-email-lmtp](https://docs.avunu.net/cloudflare-email-relay/docs/adapters/mail-servers/) checks the signature and hands the message to Stalwart over LMTP on loopback. Give the relay's tenant `"platform": "lmtp"`, the app's domains, that inbound URL, and the app's `relay-secret` as its secret: `avc secrets reveal <app>/relay-key` and `avc secrets reveal <app>/relay-secret` print them.
+- **Out.** Mail for any domain that is not local goes to `smtp.mx.cloudflare.net:465` with the API token the app's `<app>-email` generator asks for (Email Sending: Edit). Cloudflare signs it, so Stalwart signs nothing. Each domain has to be onboarded for Email Sending, and Cloudflare's daily quota and 50 recipients per message apply.
+- **Clients.** The web UI, JMAP, CalDAV and CardDAV are on the tunnel at `hostname`. IMAP and SMTP submission are not, because a tunnel carries HTTP only. `plan` can add listeners for them, but they stay unreachable until the cluster can give an app an inbound port ([#70](https://github.com/Avunu/nixos-cluster-orchestration/issues/70)).
+- **Settings.** Stalwart 1.x keeps its settings in its own database. Before each start the guest brings the server up in recovery mode on loopback, runs `stalwart-cli apply` with the plan, and restarts it normally. The plan holds the kind's own operations (the domains, the LMTP and HTTP listeners, the routes, no DKIM signing, no SMTP AUTH on the loopback LMTP listener, the web UI from the bundle nixpkgs pairs with the package rather than GitHub's latest) followed by `plan`. `upsert` matches objects by name, so applying a plan twice changes nothing, and nothing is ever deleted: to remove an object, add a `destroy` to the plan. Anything in `plan` ends up in the Nix store, so give account passwords as crypt hashes. The server reads its secrets from files each time it uses them. `admin` with the app's `admin-password` is the break-glass administrator, and the account the plan is applied with.
+- **State.** The RocksDB (mail, accounts, settings) and the receiver's record of what it delivered live in the app's dataset, and are snapshotted. A node's death loses at most the replication interval. Anything the relay pushed in that interval is still in its bucket, and the relay's ops API can push it again.
+
+`checks.stalwart` checks the wiring. `checks.stalwart-vm` runs the guest on a real Stalwart: the plan is applied and accepted, re-applying it creates nothing, and a relay push through the tunnel's socket lands in a mailbox.
 
 ### Adding an app
 
@@ -1757,6 +1795,8 @@ nix build --no-link "$(nix eval --raw .#checks.x86_64-linux.<name>.drvPath)^*"
 | `wordpress-site-smoke` | One stock Bedrock site, built by wordpress-nix and placed by Nomad on the fixture node1 in a VM: served through its socket (home, REST API, login, the `/wp-admin` redirect), no PHP under uploads, a code tree PHP cannot write, no permission error in its journal, a `--db-only` restore, and a preview slot in staging with no cron, no S3 key, no mail and its home and asset URLs from the request. The cluster template re-exports it for the merge gate. |
 | `wordpress` | The wordpress kind's wiring: one container with its own MariaDB, Bedrock's environment, the secrets and whose they are, the host-only backup keys, every hostname on a tunnel in the site's account, the probes, the profile's reservation, the nightly host copies, and a preview slot without the S3 key, cron or production's home. |
 | `rakazo` | The rakazo kind's wiring on the fixture node1 (demo-rakazo, over a stand-in server): rakazo-nix's module with the env file, the web port as the tunnel's origin and its probe path, one dataset for the database, the state directory and Incus's state, signups off, sizing, 600 s stops, no preview, and the generator's five hex names. And `incus.enable`: `/dev/fuse` and `CAP_BPF` for the one container that asked and for no other, the kernel modules and sysctls on the nodes, `br_netfilter` refused, and a constraint that pins an app to a named node. |
+| `stalwart` | The stalwart kind's wiring on the fixture node1 (demo-mail): Stalwart 1.x from a plan with nixpkgs' 0.15 module off, the nginx socket as the tunnel's origin and `/healthz/live` its probe, `/inbound/` to cloudflare-email-lmtp and the rest to Stalwart, the receiver on the app's domains and the LMTP listener, one dataset, three generated secrets and the asked-for token, the plan (domains without DKIM, loopback listeners, the relay route to Cloudflare in the shape the package takes, the app's account last), no secret in the plan, no preview, and the generator's hex values. |
+| `stalwart-vm` | The stalwart kind's guest on a real Stalwart 1.x in a VM: the plan applied in recovery mode and accepted, the server on its loopback listeners, the relay route stored, the web UI served from the store, re-applying the plan creating nothing, a restart re-applying it, and a signed relay push through the tunnel's socket delivered over LMTP into a mailbox, read back over JMAP. |
 | `alert-rules` | Every alert rule fires when it should and stays quiet when it should not (promtool); the log rules parse as Loki's ruler parses them (lokitool). |
 | `alerting` | An alert travels Prometheus, Alertmanager and the bridge to a stub of the Cloudflare API, in a VM. |
 | `cluster-watchdog` | The dead-man's logic, and the audit Worker's schemas, tokens and emails. |
