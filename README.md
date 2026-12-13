@@ -2,7 +2,7 @@
 
 A NixOS module library for running application containers on a small cluster of bare-metal machines: `systemd-nspawn` containers, started and stopped by HashiCorp Nomad, sharing state through an encrypted JuiceFS volume, each reaching the internet through its own outbound Cloudflare Tunnel. Every node's disks are encrypted and unlock unattended only into the node's own signed boot.
 
-There is no Kubernetes, image registry or load balancer. Each node compiles its own closure locally from a flake, Nomad only turns pre-built dormant containers on and off, and no inbound port is opened for any application.
+There is no Kubernetes, image registry or load balancer. Each node compiles its own closure locally from a flake, Nomad only turns pre-built dormant containers on and off, and no inbound port is opened for any application but the few one declares on its reserved address ([Inbound ports on a reserved address](#inbound-ports-on-a-reserved-address)).
 
 This repository holds no site's details. You keep your topology, apps and encrypted secrets in your own private flake, which calls [`lib.mkCluster`](#the-interface).
 
@@ -129,6 +129,40 @@ network.peerAccess = [ { app = "shared-db"; port = 3306; } ];   # another app, o
 - The `grafana` kind declares its own `hostAccess`. The other kinds keep their database in their own container and declare nothing.
 
 Refused traffic is logged, rate-limited, with the prefixes `container-to-host-drop` and `container-forward-drop`.
+
+### A reserved egress address
+
+Some APIs answer only addresses registered with them in advance (a bank's, for payments). An app leaves for the internet from its node's address, and Nomad moves it between nodes, so no address of the cluster's is stable for it. `network.egressIPv4` gives the app one that is: an address of a public block the provider routes to the vRack rather than to a server, held by whichever node runs the app.
+
+```nix
+# topology.nix: the block, as the provider gave it (OVH: an IP block added to the vRack)
+egressBlocks.vrack = { cidr = "203.0.113.0/29"; gateway = "203.0.113.6"; };
+
+# apps/<name>.nix
+network.egressIPv4 = "203.0.113.1";
+```
+
+- **The block.** At OVH, the smallest block a vRack takes is a /30, and its first, penultimate and last addresses are the network, gateway and broadcast addresses: a /30 has one address an app can hold, a /29 five. `vlan` is null (the default) when the block's traffic arrives untagged on the trunk, as OVH's guide sets it up; set it to the VLAN id if the block is on a tagged VLAN instead, and the node makes that VLAN on the trunk.
+- **On every node** (`modules/overlay-network.nix`): the app's packets are marked by its bridge port, as for `hostAccess`, and three policy rules send them past main's default route to a routing table of the app's own; its traffic to the cluster still takes main's routes. An SNAT rewrites them to the address on their way out of the block's interface.
+- **On the node that runs it**, `cluster-egress@<name>` starts with its container and stops with it. It asks the block's segment whether anyone holds the address (ARP duplicate address detection), waits while someone does (20 tries, about two minutes, for the node the app last ran on to let go), then holds it on `eg-<iid>`, an ipvlan link on the block's interface that networkd does not manage, adds the table's default route via the block's gateway, and sends an unsolicited ARP so the gateway sends the address's traffic to the new node at once. A node that died holding the address answers nothing, so the next node takes it.
+- **Fail-open.** Where nothing holds the address, the app's table is empty, the rule falls through, and its packets take the node's default route and masquerade as any app's do. A node that can't take the address (another still answers for it) fails the unit, so `UnitFailed` fires, and costs the app the API that wants the address, not the rest of its internet. A deploy that gives a running app its address takes it at once (`cluster-egress-sync`).
+- **IPv4 only.** The app's IPv6 still leaves from its GUA, which depends on the node, and an API published on both families is reached over IPv6 first wherever the app has it. Make the app reach such an API over IPv4 (in its own HTTP client), rather than turning off its IPv6: its tunnel's connector dials Cloudflare over IPv6 (`tunnel.edgeIPVersion`).
+- Preview slots don't take the address; one address names one app to whoever registered it. The address must be in a block, not the block's network, gateway or broadcast address, and no other app's, and the app's name at most 12 characters unless it is in a `peerAccess` flow (all asserted). `checks.app-egress` covers the claim, the refusal while another node holds the address, the move, and a holder that dies.
+
+#### Inbound ports on a reserved address
+
+What a Cloudflare tunnel can't carry, such as a mail server's IMAP (993) and submission (465, 587) for its clients, can be opened on the app's reserved address, the only address that follows it between nodes. This is the one exception to "nothing inbound", and every part of it is asserted.
+
+```nix
+# apps/<name>.nix
+network.egressIPv4 = "203.0.113.1";
+network.ingressPorts = [ 993 465 ];  # TCP only
+network.hostOctet = 5;               # the container's fixed address: 10.20.<node>.5
+```
+
+- **The container's fixed address.** `hostOctet` replaces the container's DHCP lease with a fixed address in the app subnet of whichever node runs it, which is where the ports are forwarded to. It must be below every node's DHCP pool (`appDhcpPoolOffset`) and belong to no other app, including the binary cache's `attic.hostOctet`. The bridge lets only the app's own port send from that address or answer ARP for it, so another container that takes the address receives nothing addressed to it.
+- **On the node holding the address**, while it holds it: a DNAT of the listed ports of the address to the fixed address, a forward accept for exactly those ports, and a bridge rule that delivers such a connection only to the app's own port. The container's firewall opens the same ports on its br-app side. The rules are rendered on every node but match on the holder link, so they take effect and lapse with `cluster-egress@<name>`. The replies need nothing more: they carry the app's bridge mark, so they leave by the app's table, and conntrack undoes the DNAT, so they come from the address.
+- **Never port 25, and no fallback.** MX stays with the relay in front of the cluster (Cloudflare Email Routing). Where no node holds the address, connections to it time out: unlike egress, inbound has nothing to fall back to. IPv4 only, and preview slots get neither the ports nor the fixed address.
 
 ### The control plane
 
@@ -788,6 +822,7 @@ The topology is pure data. [`templates/cluster/topology.nix`](templates/cluster/
 | `region` | The site's region, for reference. |
 | `internalDomain` | Internal DNS domain. |
 | `vlans.{control,app,storage}` | `{ id; subnet; mtu; }`, tagged on each node's trunk NIC. The app VLAN's addressing is fixed by `modules/overlay-network.nix`: nodes take `10.20.0.<index>`, containers a `10.20.<index>.0/24`. One `mtu` per VLAN for the whole site; see the jumbo frame test in the [checklist](#real-hardware-checklist). |
+| `egressBlocks.<name>` | Optional: `{ cidr; gateway; vlan; }`, a public IPv4 block the provider routes to the vRack, which every node can hold an address of, for apps with `network.egressIPv4` ([A reserved egress address](#a-reserved-egress-address)). `gateway` is the provider's (OVH's is the block's penultimate address); `vlan` is null when the block arrives untagged on the trunk, or its VLAN id. At least a /30; blocks must not overlap. |
 | `privateServices` | CIDR for addresses inside containers, reached only through their tunnel, such as FreeIPA's Kerberos and LDAP. Asserted not to overlap the VLANs or app subnets. |
 | `mesh.subnet` | Required. A /24 for the WireGuard control mesh; a node takes `<subnet base>.<index>`. |
 | `mesh.port` | UDP port on the control VLAN. Default 51820. |
@@ -1780,6 +1815,7 @@ nix build --no-link "$(nix eval --raw .#checks.x86_64-linux.<name>.drvPath)^*"
 | `control-plane-attack` | A machine on the control VLAN with each credential an attacker could hold: what mTLS and the gossip key refuse, and the documented limit; what a stolen `submit-job` token can and cannot do through `raw_exec`; what a machine on the VLANs reaches without a mesh key, and with a node's private key stolen but not its link's preshared key. |
 | `control-plane-failure` | The control plane's own failures: the mesh cut, a key rotated on one side, a link's preshared key changed on one side, a node booted without its mesh key, every Nomad certificate expired, and recovery from each; and an app's own job run on the worker, which is no Nomad server, by the runner it has itself, through a guest reboot that Nomad does not see and a container killed, which Nomad restarts and systemd does not; the runner's exit status for a start refused, cancelled while queued, and failed in what it needs; and the fence stopping a container still starting with no allocation, and the state a failed one left held, and clearing a failed one only while Nomad runs the app elsewhere. |
 | `jumbo-mtu` | MTU 9000 on the VLANs and 8920 on the mesh, on a link that carries it and on one that silently doesn't (`VrackJumboBroken`). |
+| `app-egress` | An app's reserved egress address on two nodes and a stand-in for the provider's side of the vRack: fail-open while no node holds it, held by the node that runs the app (another app there still leaving from the node's address, the app's traffic to the cluster still on main's routes), refused while another node still answers for it, moved with the app and taken over from a holder that died, with the gateway sent to the new holder at once; an app's listed inbound port reached from the internet on the holder and on the next holder after a move, an unlisted one closed, and another container that takes the app's fixed address getting none of it; the refusals, a tagged block's VLAN, and a preview slot without the address or ports (mutants `no-egress-snat`, `no-ingress-forward`). |
 | `container-isolation` | Container to host and container to container: default-deny, the holes an app declares by bridge port, spoofed identities refused; on the WAN link, IPv6 through a gateway that answers only the node's MAC, the host's addresses held back from the ipvlan port with the host's own traffic intact, the host deaf to its containers there, and each container's gateway pinned against a sibling's forged adverts. |
 | `voter-growth` | One Nomad voter to three: the first voter's switch, a worker promoted, a fresh voter, etcd formed once three nodes carry it, the metadata database growing from the one server's to three members with its data, and the `bootstrap_expect` trap. |
 | `jfs-encrypted` | The JuiceFS volume is encrypted; a plaintext one is refused at format and at mount; restore works with the key, only with the key, and from the offline kit alone; stale dumps, interrupted loads, S3 key rotation. |

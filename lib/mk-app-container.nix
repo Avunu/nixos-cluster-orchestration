@@ -529,12 +529,15 @@ let
       # stack sees it. So the container must filter its inbound for itself. Nothing
       # inbound is wanted — cloudflared dials out — and in socket mode the app binds
       # no port at all, so this is defence in depth over a bare surface.
+      # The exception: an app's ingressPorts, which its holder node forwards to its
+      # fixed address on br-app (modules/overlay-network.nix), and nowhere else.
       firewall = {
         enable = true;
         interfaces.${wanIf} = {
           allowedTCPPorts = [ ];
           allowedUDPPorts = [ ];
         };
+        interfaces.eth0.allowedTCPPorts = app.network.ingressPorts;
       };
     };
 
@@ -542,12 +545,29 @@ let
     systemd.network.networks = {
       "10-eth0" = {
         matchConfig.Name = "eth0"; # container init renames host0 -> eth0
-        networkConfig.DHCP = "ipv4";
-        dhcpV4Config = {
-          UseDNS = true;
-          UseRoutes = true;
-        };
-      };
+      }
+      // (
+        if app.network.hostOctet == null then
+          {
+            networkConfig.DHCP = "ipv4";
+            dhcpV4Config = {
+              UseDNS = true;
+              UseRoutes = true;
+            };
+          }
+        else
+          # network.hostOctet: a fixed address in this node's app subnet in place of
+          # the lease (what ingressPorts are forwarded to), and DNS from the bridge
+          # gateway since no lease supplies it. As the binary cache's own.
+          {
+            networkConfig = {
+              DHCP = "no";
+              DNS = [ node.appBridgeIp ];
+            };
+            address = [ "${net.appHostIp node app.network.hostOctet}/24" ];
+            routes = [ { Gateway = node.appBridgeIp; } ];
+          }
+      );
       # WAN side: static GUA, and the provider's gateway reached on-link because it
       # sits outside the node's prefix (OVH's is fe80::1).
       "20-${wanIf}" = {

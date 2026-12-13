@@ -63,5 +63,63 @@ types.submodule {
         TLS between the apps. The evaluation warns about each flow.
       '';
     };
+    egressIPv4 = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "203.0.113.1";
+      description = ''
+        A public IPv4 address this app reaches the internet from, on whichever node
+        it runs: for an API that only answers addresses registered with it in
+        advance. It must be a usable address of one of `topology.egressBlocks`
+        (not the block's network, gateway or broadcast address), and no other app's.
+
+        The node running the app holds the address on the block's interface for as
+        long as the app runs there (`cluster-egress@<name>`), and the app's IPv4 to
+        the internet is sent from it; nothing changes for its traffic to the
+        cluster. If no node can take the address (another still answers for it),
+        the unit fails, `UnitFailed` fires, and the app egresses from its node's
+        own address as any other app does, which the API will refuse.
+
+        IPv4 only. The app's IPv6 still leaves from its own GUA, which depends on
+        the node, so the app has to reach such an API over IPv4. Preview slots
+        don't take the address. Like `hostAccess`, the app's name must be at most
+        12 characters unless it is in a `peerAccess` flow (asserted).
+      '';
+    };
+    ingressPorts = mkOption {
+      type = types.listOf types.port;
+      default = [ ];
+      example = [
+        993
+        465
+      ];
+      description = ''
+        TCP ports on the app's `egressIPv4` that the internet may connect to, for
+        what a Cloudflare tunnel can't carry (a mail server's IMAP and submission).
+        The one exception to "no inbound port for any app", and asserted: it needs
+        `egressIPv4` and `hostOctet`, and never port 25 (MX belongs to the mail
+        relay in front of the cluster, not to a node's address).
+
+        The node holding the address forwards these ports to the container's
+        fixed address, and its firewall opens them on its br-app side; the
+        connection's replies leave from the address. Where no node holds the
+        address, a connection to it is refused or times out: there is no fallback,
+        unlike egress. IPv4 only: the app's GUA depends on its node. Preview slots
+        get nothing.
+      '';
+    };
+    hostOctet = mkOption {
+      type = types.nullOr (types.ints.between 2 254);
+      default = null;
+      example = 5;
+      description = ''
+        A fixed address for the container in the app subnet of whichever node runs
+        it (that subnet's network part, then this), in place of its DHCP lease:
+        what `ingressPorts` forwards to. Below every node's DHCP pool
+        (`appDhcpPoolOffset`), and no other app's, the binary cache's
+        `attic.hostOctet` included (asserted). Only the app's own bridge port may
+        send from it or answer for it.
+      '';
+    };
   };
 }

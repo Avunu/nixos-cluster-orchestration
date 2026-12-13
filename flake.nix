@@ -314,6 +314,18 @@
               // args
             );
 
+          # An app's reserved egress address, with the real network module on two nodes and
+          # a stand-in for the provider's side of the vRack (tests/app-egress.nix).
+          appEgress =
+            args:
+            import ./tests/app-egress.nix (
+              {
+                inherit pkgs;
+                lib = nixpkgs.lib;
+              }
+              // args
+            );
+
           # The real modules at MTU 9000, on a link that carries it and on one that doesn't
           # (tests/jumbo-mtu.nix).
           jumboMtu =
@@ -957,6 +969,10 @@
           # MTU 9000 on the vRack and 8920 on the mesh (D25), on a link that carries it and
           # on one that silently doesn't.
           checks.jumbo-mtu = detach (_: jumboMtu { });
+
+          # An app's reserved egress address: held by the node that runs it, taken over
+          # by the next one, refused while another holds it, and fail-open without it.
+          checks.app-egress = detach (_: appEgress { });
 
           # Container to host and container to container: default-deny, with the holes an
           # app declares named by its bridge port (design WS9, Appendix E).
@@ -1762,6 +1778,49 @@
                   { lib, ... }:
                   {
                     boot.kernel.sysctl."net.ipv4.tcp_mtu_probing" = lib.mkForce 0;
+                  };
+              }
+            );
+
+            # No SNAT to a reserved egress address: the app's packets leave its holder
+            # link from its private address, and nothing routes the replies back.
+            no-egress-snat = detach (
+              _:
+              appEgress {
+                mutant = "egress-claimed";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    networking.nftables.ruleset =
+                      let
+                        text = config.system.build.clusterNftablesRuleset;
+                        edited = lib.concatStringsSep "\n" (
+                          lib.filter (l: !(lib.hasInfix "snat ip to" l)) (lib.splitString "\n" text)
+                        );
+                      in
+                      assert edited != text;
+                      lib.mkForce edited;
+                  };
+              }
+            );
+            # The forward accept for ingressPorts is gone: the DNATed connection is
+            # dropped in forward, so the internet never reaches the listed port.
+            no-ingress-forward = detach (
+              _:
+              appEgress {
+                mutant = "ingress-reachable";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    networking.nftables.ruleset =
+                      let
+                        text = config.system.build.clusterNftablesRuleset;
+                        edited = lib.concatStringsSep "\n" (
+                          lib.filter (l: !(lib.hasInfix "ct status dnat" l)) (lib.splitString "\n" text)
+                        );
+                      in
+                      assert edited != text;
+                      lib.mkForce edited;
                   };
               }
             );

@@ -291,6 +291,11 @@ rec {
   # bridge: the bridge's output chain lets it reach only that port's declared target.
   # Above every app mark (asserted in modules/overlay-network.nix).
   peerInMark = 65536;
+  # A connection forwarded in to an app's ingressPorts (DNAT on its egress holder
+  # link): the bridge's output chain lets it reach only that app's own port.
+  ingressInMark = 65537;
+  # Host number h in a node's app subnet (a /24, as appBridgeCidr says).
+  appHostIp = node: h: lib.concatStringsSep "." (lib.take 3 (lib.splitString "." node.appBridgeIp) ++ [ (toString h) ]);
 
   # ::0 is the Subnet-Router anycast address (RFC 4291 2.6.1) and ::1 is the
   # host itself, so neither may be handed to a container.
@@ -299,12 +304,17 @@ rec {
     "0001"
   ];
 
+  # The elements that occur more than once in a list, once each. (Not
+  # `subtractLists (unique xs) xs`, which removes every occurrence and so is always
+  # empty: guaAssertions read it that way, and refused no collision.)
+  duplicates = xs: lib.unique (lib.filter (x: lib.count (y: y == x) xs > 1) xs);
+
   # Collision and reserved-address checks over one node's app set.
   guaAssertions =
     appNames:
     let
       iids = map gua6Iid appNames;
-      dupes = lib.subtractLists (lib.unique iids) iids;
+      dupes = duplicates iids;
       clashing = lib.filter (n: builtins.elem (gua6Iid n) gua6Reserved) appNames;
     in
     [
@@ -352,4 +362,63 @@ rec {
       rb = cidrRange b;
     in
     lib.head ra <= lib.last rb && lib.head rb <= lib.last ra;
+  # Whether a string is a dotted-quad IPv4 address (no leading zeros, every octet
+  # 0 to 255), and a CIDR one with a prefix from 0 to 32. What the egress
+  # assertions check before any arithmetic above, which would throw on garbage.
+  ip4Valid =
+    s:
+    builtins.isString s
+    && (
+      let
+        m = builtins.match "(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})" s;
+      in
+      m != null && lib.all (o: lib.toInt o <= 255) m
+    );
+  cidr4Valid =
+    s:
+    builtins.isString s
+    && (
+      let
+        parts = lib.splitString "/" s;
+        m = builtins.match "(0|[1-9][0-9]?)" (lib.last parts);
+      in
+      builtins.length parts == 2
+      && ip4Valid (lib.head parts)
+      && m != null
+      && lib.toInt (lib.last parts) <= 32
+    );
+  int4ToIp =
+    x:
+    concatStringsSep "." (
+      map (s: toString (lib.mod (x / s) 256)) [
+        16777216
+        65536
+        256
+        1
+      ]
+    );
+
+  # ── Reserved egress addresses (clusterApps.<n>.network.egressIPv4) ───────
+  # An app with one leaves for the internet over IPv4 from that address, wherever
+  # Nomad puts it: an address from a public block the provider routes to the vRack
+  # (topology.egressBlocks), held by whichever node runs the app
+  # (modules/overlay-network.nix).
+  #
+  # The host's link that holds the address while the app runs here: an ipvlan slave
+  # of the block's interface, which networkd doesn't manage, so a networkd restart
+  # leaves it and its routes alone. Named by the app's interface identifier, so it is
+  # always 7 characters, and unique per app (guaAssertions).
+  egressIf = name: "eg-${gua6Iid name}";
+  # The routing table its default route goes in: the app's own, from the same
+  # identifier, so it never moves when another app is added (an index would), and
+  # clear of the kernel's reserved tables (253 to 255).
+  egressTable = name: 70000 + lib.fromHexString (gua6Iid name);
+  # The first of the policy rules, three per app (modules/overlay-network.nix).
+  # Below main's 32766, and clear of anything else on the host, which has none.
+  egressRulePriority = 7000;
+  # A block's interface: the trunk itself when its traffic arrives untagged, or a
+  # VLAN on it.
+  egressParent =
+    node: block:
+    if (block.vlan or null) == null then node.vrackInterface else vlanChild node.vrackInterface block.vlan;
 }

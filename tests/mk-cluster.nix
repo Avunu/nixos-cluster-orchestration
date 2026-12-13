@@ -151,6 +151,24 @@ let
 
   checks = [
     {
+      # app25 and app389 hash to the same 16-bit identifier, b34f.
+      name = "two apps whose derived IPv6 identifiers collide are refused, and two that don't are not";
+      ok =
+        let
+          net = import ../lib/net.nix { inherit lib; };
+          failing = names: lib.filter (x: !x.assertion) (net.guaAssertions names);
+        in
+        net.gua6Iid "app25" == net.gua6Iid "app389"
+        && lib.any (x: lib.hasInfix "collide (b34f)" x.message) (failing [
+          "app25"
+          "app389"
+        ])
+        && failing [
+          "app25"
+          "app26"
+        ] == [ ];
+    }
+    {
       name = "every node runs the whole of it: no service is one tagged node's";
       ok =
         c.systemd.services ? juicefs-format

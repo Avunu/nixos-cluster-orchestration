@@ -37,8 +37,9 @@ let
   # mounts, limits and firewall, each named for the app whose data it gets a copy
   # of (`preview.of`). What a slot must not share with the app is left out: its
   # tunnel and hostname (a preview's are made per branch), its backups
-  # (a copy of production is not worth keeping), and its sign-in as
-  # an OIDC client.
+  # (a copy of production is not worth keeping), its sign-in as
+  # an OIDC client, and its reserved egress address (network.egressIPv4), with the
+  # inbound ports on it and the fixed address they reach (ingressPorts, hostOctet).
   previewSlots =
     name: e:
     lib.listToAttrs (
@@ -61,6 +62,17 @@ let
           # connector dials the edge on, which is the node's to decide, not the branch's.
           // lib.optionalAttrs ((e.tunnel or { }) ? edgeIPVersion) {
             tunnel.edgeIPVersion = e.tunnel.edgeIPVersion;
+          }
+          # Nor the app's reserved egress address: one address names one app to the API
+          # that registered it, and a copy of production must not act as production
+          # there. A slot egresses from its node's address, which such an API refuses, takes
+          # a DHCP lease, and accepts nothing inbound.
+          // lib.optionalAttrs (e ? network) {
+            network = removeAttrs e.network [
+              "egressIPv4"
+              "ingressPorts"
+              "hostOctet"
+            ];
           }
         )
       ) (e.preview.slots or 0)
