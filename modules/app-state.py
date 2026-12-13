@@ -291,6 +291,33 @@ def orphan(app: str, why: str) -> None:
     log(f"{app}: this node's copy is set aside as {name}: {why}. It holds writes no other node has; see `cluster-state orphans`.")
 
 
+# Past a clean release, more than this in `written` is not asked about: it is set aside.
+# The metadata a release leaves behind is a few KiB; what is above this is a write to
+# keep, or `zfs diff` would take long to say so.
+QUIET_BYTES = 1 << 20
+
+
+def unchanged_since(d: str, snap: str) -> bool:
+    """Whether no file in a released copy has changed since `snap`, its newest snapshot.
+
+    `zfs diff` lists every file created, removed, renamed or with a new ctime, which any
+    write to its contents or attributes sets; a change of access time alone is not one.
+    It reads paths through the mount, so the copy is mounted read-only for it: as such it
+    neither writes nor replays an intent log. Only a copy found unmounted: one still
+    mounted since its release may yet be written to. Anything unexpected is a no, and
+    the copy is set aside as before.
+    """
+    if int(prop(d, "written")) >= QUIET_BYTES or prop(d, "mounted") == "yes":
+        return False
+    if zfs("mount", "-o", "ro", d, check=False).returncode != 0:
+        return False
+    try:
+        p = zfs("diff", "-H", f"{d}@{snap}", d, check=False)
+    finally:
+        unmounted = zfs("unmount", d, check=False).returncode == 0
+    return unmounted and p.returncode == 0 and not p.stdout.strip() and not p.stderr.strip()
+
+
 def ahead(mine: list[list] | None, theirs: list[list]) -> bool:
     """Whether a peer's copy has history this node's has not, and newer than it."""
     if not theirs:
@@ -328,6 +355,15 @@ def pull(app: str, peer: str, theirs: list[list]) -> bool:
                 if past:
                     zfs("rollback", "-r", f"{d}@{mine[common][0]}")
                 since = mine[common][0]
+        elif own and holder == RELEASED and common == len(mine) - 1 and unchanged_since(d, mine[common][0]):
+            # A clean handover: this node's newest snapshot is the one it released the app
+            # at, and the peer went on from that very snapshot. What `written` counts past
+            # it is metadata that reached the disk after the release (an unmount, access
+            # times), not a write of the app's: nothing to keep, so the stream goes on
+            # from that snapshot, incrementally, instead of setting the copy aside and
+            # receiving the whole of it again.
+            zfs("rollback", f"{d}@{mine[common][0]}")
+            since = mine[common][0]
         elif own:
             orphan(app, f"{peer} has run the app since, from an earlier snapshot")
         else:

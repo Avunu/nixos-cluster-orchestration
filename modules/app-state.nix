@@ -23,6 +23,9 @@
 #     comes back, its copy has history the app's new one does not; it is renamed to
 #     <state>/orphans/<app>-<time>, whole, and a new replica is received. Nothing deletes
 #     an orphan (`cluster-state orphans`, `drop-orphan`); StateOrphaned says there is one.
+#     A copy released cleanly is not one: past the snapshot the app's new holder went on
+#     from, it may have metadata an unmount or a reboot wrote (`written` > 0), but no
+#     file `zfs diff` would name, and that is rolled back instead.
 #   - Each node thins its own copy's snapshots, by its own clock: every one for
 #     `keep.recentMinutes`, then one an hour, then one a day. A replica never drops
 #     history because the node running the app did, so that node, taken over, cannot
