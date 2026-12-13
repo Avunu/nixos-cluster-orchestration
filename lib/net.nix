@@ -398,6 +398,74 @@ rec {
       ]
     );
 
+  # IPv6 arithmetic ------------------------------------------------------------
+  # An address as its eight 16-bit groups, or null when it isn't one: hex groups of
+  # one to four digits, at most one `::`. No embedded IPv4 and no zone, which no
+  # address plan here needs. What the IPv6 egress assertions check before comparing.
+  ip6Groups =
+    s:
+    let
+      halves = lib.splitString "::" s;
+      groupsOf = str: if str == "" then [ ] else lib.splitString ":" str;
+      left = groupsOf (lib.head halves);
+      right = if builtins.length halves == 2 then groupsOf (lib.last halves) else [ ];
+      given = left ++ right;
+      n = builtins.length given;
+      hexOk = g: builtins.match "[0-9a-fA-F]{1,4}" g != null;
+      full =
+        if builtins.length halves == 1 then
+          (if n == 8 then given else null)
+        else if n <= 7 then
+          left ++ lib.genList (_: "0") (8 - n) ++ right
+        else
+          null;
+    in
+    if !(builtins.isString s) then
+      null
+    else if builtins.length halves > 2 || full == null || !(lib.all hexOk given) then
+      null
+    else
+      map lib.fromHexString full;
+  ip6Valid = s: builtins.isString s && ip6Groups s != null;
+  cidr6Valid =
+    s:
+    builtins.isString s
+    && (
+      let
+        parts = lib.splitString "/" s;
+        m = builtins.match "(0|[1-9][0-9]{0,2})" (lib.last parts);
+      in
+      builtins.length parts == 2
+      && ip6Valid (lib.head parts)
+      && m != null
+      && lib.toInt (lib.last parts) <= 128
+    );
+  # An address's groups with every bit past the first p cleared.
+  ip6Masked =
+    p: g:
+    lib.genList (
+      i:
+      let
+        bits = lib.max 0 (lib.min 16 (p - 16 * i));
+        unit = lib.foldl' (acc: _: acc * 2) 1 (lib.range 1 (16 - bits));
+      in
+      builtins.elemAt g i / unit * unit
+    ) 8;
+  cidr6Groups = cidr: ip6Groups (lib.head (lib.splitString "/" cidr));
+  cidr6Contains =
+    cidr: ip:
+    ip6Masked (cidrPrefix cidr) (cidr6Groups cidr) == ip6Masked (cidrPrefix cidr) (ip6Groups ip);
+  # Whether every bit past the prefix is zero, as a block's own address is.
+  cidr6IsNetwork = cidr: ip6Masked (cidrPrefix cidr) (cidr6Groups cidr) == cidr6Groups cidr;
+  cidrs6Overlap =
+    a: b:
+    let
+      p = lib.min (cidrPrefix a) (cidrPrefix b);
+    in
+    ip6Masked p (cidr6Groups a) == ip6Masked p (cidr6Groups b);
+  # A block of either family: an IPv6 one has colons.
+  isCidr6 = cidr: builtins.isString cidr && lib.hasInfix ":" cidr;
+
   # ── Reserved egress addresses (clusterApps.<n>.network.egressIPv4) ───────
   # An app with one leaves for the internet over IPv4 from that address, wherever
   # Nomad puts it: an address from a public block the provider routes to the vRack
@@ -421,4 +489,28 @@ rec {
   egressParent =
     node: block:
     if (block.vlan or null) == null then node.vrackInterface else vlanChild node.vrackInterface block.vlan;
+
+  # ── Reserved IPv6 addresses (clusterApps.<n>.network.egressIPv6) ──────────
+  # The same for IPv6: an address from an IPv6 block on the vRack segment, held by
+  # whichever node runs the app, on a holder link of its own, since the two
+  # addresses are claimed and released apart. Its routes go in the same table number
+  # as the IPv4 address's: each family has its own tables.
+  egress6If = name: "e6-${gua6Iid name}";
+  # The container's address on br-app, through which the host routes the IPv6 of an
+  # app with one of these (its WAN link's GUA depends on the node). A ULA /64 per
+  # node, taken from that node's app bridge address as its app subnet is: 10.20.1.1
+  # gives fd00:a14:1:0::/64. It never leaves the node: the host translates it to the
+  # reserved address, or masquerades it behind its own. The interface identifier is
+  # the app's (gua6Iid), so it is unique on the node and never ::0 or ::1
+  # (guaAssertions). ::1 is the host's.
+  appUla6Prefix =
+    node:
+    let
+      o = map lib.toInt (lib.splitString "." node.appBridgeIp);
+      hex = x: lib.toLower (lib.toHexString x);
+    in
+    "fd00:${hex (builtins.elemAt o 0 * 256 + builtins.elemAt o 1)}:${hex (builtins.elemAt o 2)}:0";
+  appUla6Cidr = node: "${appUla6Prefix node}::/64";
+  appUla6Gw = node: "${appUla6Prefix node}::1";
+  appUla6 = node: name: "${appUla6Prefix node}::${gua6Iid name}";
 }

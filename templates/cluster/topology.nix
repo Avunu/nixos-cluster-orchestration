@@ -48,6 +48,12 @@
   #   cidr = "203.0.113.0/29";
   #   gateway = "203.0.113.6";
   # };
+  # An IPv6 block, for an app's AAAA address (clusterApps.<n>.network.egressIPv6), is
+  # the part of it on the vRack segment: of OVH's /56, the first /64, gateway ::1.
+  # egressBlocks.vrack6 = {
+  #   cidr = "2001:db8:e::/64";
+  #   gateway = "2001:db8:e::1";
+  # };
 
   # WireGuard control mesh: every service but Nomad runs over it. A node takes
   # <subnet base>.<index>. Must not overlap anything above.

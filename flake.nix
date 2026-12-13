@@ -1803,6 +1803,49 @@
                   };
               }
             );
+            # The same for a reserved IPv6 address: the app's packets leave from its ULA.
+            no-egress6-snat = detach (
+              _:
+              appEgress {
+                mutant = "egress6-claimed";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    networking.nftables.ruleset =
+                      let
+                        text = config.system.build.clusterNftablesRuleset;
+                        edited = lib.concatStringsSep "\n" (
+                          lib.filter (l: !(lib.hasInfix "snat ip6 to" l)) (lib.splitString "\n" text)
+                        );
+                      in
+                      assert edited != text;
+                      lib.mkForce edited;
+                  };
+              }
+            );
+
+            # No bridge guard for the apps' ULAs: another container that takes an app's
+            # ULA and solicits the host from it becomes that address to the host.
+            no-ula6-guard = detach (
+              _:
+              appEgress {
+                mutant = "ingress6-not-stolen";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    networking.nftables.ruleset =
+                      let
+                        text = config.system.build.clusterNftablesRuleset;
+                        guard =
+                          l: lib.hasInfix ''ibrname "br-app"'' l && (lib.hasInfix "ip6 saddr" l || lib.hasInfix "taddr" l);
+                        edited = lib.concatStringsSep "\n" (lib.filter (l: !(guard l)) (lib.splitString "\n" text));
+                      in
+                      assert edited != text;
+                      lib.mkForce edited;
+                  };
+              }
+            );
+
             # The forward accept for ingressPorts is gone: the DNATed connection is
             # dropped in forward, so the internet never reaches the listed port.
             no-ingress-forward = detach (

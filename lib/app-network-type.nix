@@ -80,10 +80,33 @@ types.submodule {
         the unit fails, `UnitFailed` fires, and the app egresses from its node's
         own address as any other app does, which the API will refuse.
 
-        IPv4 only. The app's IPv6 still leaves from its own GUA, which depends on
-        the node, so the app has to reach such an API over IPv4. Preview slots
-        don't take the address. Like `hostAccess`, the app's name must be at most
-        12 characters unless it is in a `peerAccess` flow (asserted).
+        IPv4 only: for IPv6, see `egressIPv6`. Without one, the app's IPv6 leaves
+        from its own GUA, which depends on the node, so the app has to reach such
+        an API over IPv4. Preview slots don't take the address. Like `hostAccess`,
+        the app's name must be at most 12 characters unless it is in a
+        `peerAccess` flow (asserted).
+      '';
+    };
+    egressIPv6 = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "2001:db8:e::5";
+      description = ''
+        A public IPv6 address of the app's own, on whichever node it runs: one for
+        an AAAA record, with `ingressPorts` opened on it, and the one its IPv6
+        reaches the internet from. It must be in one of the IPv6
+        `topology.egressBlocks` (not the block's own address or gateway), and no
+        other app's.
+
+        As `egressIPv4` does, the node running the app holds the address while
+        the app runs there (`cluster-egress6@<name>`). The kernel checks first that
+        no other node still answers for it, then announces it to the gateway. The
+        app's IPv6 then goes through the host instead of its WAN link: the
+        container gets a private address on br-app (lib/net.nix appUla6), which
+        the host translates to this one. Where no node holds the address, the
+        host masquerades the app's IPv6 behind the node's own, as it does for an
+        app's IPv4. Preview slots don't take the address. The app's name must be
+        at most 12 characters unless it is in a `peerAccess` flow (asserted).
       '';
     };
     ingressPorts = mkOption {
@@ -94,18 +117,20 @@ types.submodule {
         465
       ];
       description = ''
-        TCP ports on the app's `egressIPv4` that the internet may connect to, for
-        what a Cloudflare tunnel can't carry (a mail server's IMAP and submission).
-        The one exception to "no inbound port for any app", and asserted: it needs
-        `egressIPv4` and `hostOctet`, and never port 25 (MX belongs to the mail
-        relay in front of the cluster, not to a node's address).
+        TCP ports on the app's reserved addresses, `egressIPv4` and `egressIPv6`,
+        that the internet may connect to, for what a Cloudflare tunnel can't carry
+        (a mail server's IMAP and submission). The one exception to "no inbound
+        port for any app", and asserted: it needs one of the two addresses,
+        `hostOctet` along with `egressIPv4`, and never port 25 (MX belongs to the
+        mail relay in front of the cluster, not to a node's address).
 
-        The node holding the address forwards these ports to the container's
-        fixed address, and its firewall opens them on its br-app side; the
-        connection's replies leave from the address. Where no node holds the
-        address, a connection to it is refused or times out: there is no fallback,
-        unlike egress. IPv4 only: the app's GUA depends on its node. Preview slots
-        get nothing.
+        The node holding an address forwards these ports to the container's fixed
+        address on br-app: `hostOctet` for IPv4, its ULA for IPv6. The
+        container's firewall opens them on its br-app side, and the connection's
+        replies leave from the address. Where no node holds the address, a
+        connection to it is refused or times out: unlike egress, there is no
+        fallback. Never on the app's WAN GUA, which depends on its node. Preview
+        slots get nothing.
       '';
     };
     hostOctet = mkOption {
@@ -115,7 +140,7 @@ types.submodule {
       description = ''
         A fixed address for the container in the app subnet of whichever node runs
         it (that subnet's network part, then this), in place of its DHCP lease:
-        what `ingressPorts` forwards to. Below every node's DHCP pool
+        what `ingressPorts` on `egressIPv4` forwards to. Below every node's DHCP pool
         (`appDhcpPoolOffset`), and no other app's, the binary cache's
         `attic.hostOctet` included (asserted). Only the app's own bridge port may
         send from it or answer for it.
