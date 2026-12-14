@@ -27,7 +27,9 @@
 #     restoring nor on another, and a restore that fails leaves the state as it was;
 #   - a directory from before datasets is adopted where it is, and refused elsewhere;
 #   - a new app is not started empty while a node that might hold it is silent;
-#   - `cluster-state held` names the app on the node that runs it, and on no other;
+#   - `cluster-state held` names the app on the node that runs it, and on no other; and on
+#     the node that released it, until another node has its release snapshot: the node
+#     Nomad placed it on, however late, or, with it placed nowhere, any;
 #   - the timer does all of it by itself.
 #
 # Run: nix build .#checks.x86_64-linux.app-state -L   (needs KVM)
@@ -252,6 +254,34 @@ pkgs.testers.runNixOSTest {
         assert a.succeed("cluster-state orphans").strip() == ""
         a.succeed(f"zfs list -H -t snapshot -o name {released}")
         a.fail("journalctl -u cluster-state-replicate.service | grep -q 'set aside'")
+
+    with subtest("a released app is held where it stopped until another node has its release snapshot"):
+        # What `avc boot reboot` waits on after a drain. A release only marks the copy:
+        # until the node the app is placed on next has pulled it, the last snapshot is on
+        # this node alone, and rebooting it then loses the writes since the replicas'.
+        # The hold too, so that the stop returns once the release is done.
+        b.succeed("systemctl stop container@demo.service cluster-state-hold@demo.service")
+        assert prop(b, "cluster:holder") == "released"
+        # Not placed yet, and no replica has the release: b is the only copy.
+        assert b.succeed("cluster-state held").strip() == "demo"
+        status = b.succeed("cluster-state status")
+        assert "released, only copy" in status, status
+        # Placed late, on c: its acquire takes the release from b, and b holds nothing.
+        c.succeed("systemctl start container@demo.service")
+        c.fail("journalctl -u cluster-state-hold@demo.service | grep -q 'not from a clean stop'")
+        assert b.succeed("cluster-state held").strip() == ""
+        assert c.succeed("cluster-state held").strip() == "demo"
+        # Stopped, and placed nowhere: any node with the release will do, here a
+        # replica's timer pulling it.
+        c.succeed("systemctl stop container@demo.service cluster-state-hold@demo.service")
+        assert prop(c, "cluster:holder") == "released"
+        assert c.succeed("cluster-state held").strip() == "demo"
+        replicate(a)
+        assert head(a) == head(c)
+        assert c.succeed("cluster-state held").strip() == ""
+        # Back to b, as the rest of the test has it.
+        b.succeed("systemctl start container@demo.service")
+        assert c.succeed("cluster-state held").strip() == ""
 
     with subtest("the node it moved from, with a file changed after the release, has its copy set aside"):
         # To c and back: c is the node it moved from, and b runs it, as the rest of the

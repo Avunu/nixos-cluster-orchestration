@@ -1106,11 +1106,12 @@ def reboot_verdict(text: str) -> tuple[list[str], list[str]]:
 
 # Beyond the slowest task's kill timeout, twice: in the drain's deadline, for a group of
 # several, moved one at a time, to see its replacement healthy; and in the wait after
-# it, for the release that follows a container's stop.
+# it, for the release that follows a container's stop, and the new holder's pull of it.
 DRAIN_MARGIN = 60
 NODE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 LIVE = ("pending", "running")
-# The apps this node runs or has not released (modules/app-state.py). A node with no
+# The apps whose newest state is on this node alone (modules/app-state.py): running,
+# not released, or released and not yet received by another node. A node with no
 # stateful app has no cluster-state at all, and nothing to release.
 HELD = "command -v cluster-state >/dev/null || exit 0; cluster-state held"
 # avc's drain says it is avc's, and whether the node was eligible before it (Nomad keeps
@@ -1209,7 +1210,7 @@ def left_on(n: Node, node_id: str) -> list[str]:
         msg = (p.stderr or "").strip().splitlines()
         left.append(f"cluster-state can't say what it holds: {msg[-1] if msg else f'exit {p.returncode}'}")
     else:
-        left += [f"{app}'s state, not released" for app in p.stdout.split()]
+        left += [f"{app}'s state, on this node alone (not released, or no other node has its release yet)" for app in p.stdout.split()]
     return left
 
 
@@ -1317,9 +1318,12 @@ def drain(n: Node) -> Drain | None:
         if p.returncode == 0:
             left = _wait_drained(n, d)
             if left:
-                _go_on(n, f"{n.name} has not drained after {d.wait}s. Still there: " + "; ".join(left), d)
+                why = f"{n.name} has not drained after {d.wait}s. Still there: " + "; ".join(left)
+                if any("on this node alone" in x for x in left):
+                    why += f". On {n.name}, `cluster-state status` says which node has which app's newest snapshot"
+                _go_on(n, why, d)
             else:
-                ui.ok(f"{n.name} is drained: nothing runs there, and every app it ran has released its state")
+                ui.ok(f"{n.name} is drained: nothing runs there, and every app it ran has released its state to another node")
             return d
     except (Aborted, KeyboardInterrupt):
         _stay_up(n, d)

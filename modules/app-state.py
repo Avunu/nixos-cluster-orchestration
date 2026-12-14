@@ -13,8 +13,10 @@ that runs the app (its holder) and kept as an unmounted, read-only replica on th
     serve             one request from a peer, on the mesh (socket-activated)
     status            what this node and its peers hold
     where <app>       the peers running the app; fails when one cannot be asked
-    held              the apps this node runs or has not released: none, once a drain
-                      has moved them all (`avc boot reboot` waits for that)
+    held              the apps whose newest state is on this node alone: running here,
+                      not released, or released and not yet taken by another node.
+                      None, once a drain has moved them all (`avc boot reboot` waits
+                      for that)
     backup-source <app>   the snapshot to back up off-site, if this node is the one to
     init <app>        an empty dataset for a new app, when a peer cannot be asked
     restore <app> -- <command…>
@@ -671,17 +673,58 @@ def backup_source(app: str) -> str | None:
     return f"{ds(app)}@{mine[-1]}" if mine else None
 
 
+def taken(app: str, st: dict[str, dict | None]) -> bool:
+    """Whether the snapshot this node released the app at is on a peer as well, so that
+    this node going down costs the app nothing.
+
+    A release only marks this node's copy; the node Nomad places the app on next pulls
+    that last snapshot from here, in its acquire. Until it has, it is on this node alone,
+    and a reboot then makes that node wait out the fence for this one and start from an
+    older replica, its last writes set aside in an orphan here. A peer has it when its
+    copy has a snapshot of the same guid (a stream keeps the sender's guids).
+
+    With a peer running the app, that peer: it is the one Nomad placed it on, and has it
+    once its acquire has pulled. While its acquire is still under way it counts as
+    running without it, and so not yet taken. With none running it (Nomad has not placed
+    it yet, or the job is stopped), any peer: the state is then off this node, and the
+    node the app starts on takes it from that peer. A peer that does not answer has
+    nothing, as far as this node can tell."""
+    d = ds(app)
+    mine = snaps(d) if exists(d) else []
+    if not mine:
+        return True
+    head = mine[-1][1]
+    has: dict[str, bool] = {}
+    runners = []
+    for peer, s in st.items():
+        info = (s or {}).get("apps", {}).get(app)
+        if not info:
+            continue
+        has[peer] = head in {g for _n, g, _c in info["snaps"]}
+        if info["running"]:
+            runners.append(peer)
+    if runners:
+        return all(has[p] for p in runners)
+    return any(has.values())
+
+
 def held() -> list[str]:
-    """The apps this node runs, or whose live copy it still holds: stopped without a
-    release, or with the release still to come. A node about to reboot must have none,
-    or the app's newest writes go down with it and the node taking it over starts from
-    an older replica."""
-    out = []
+    """The apps whose newest state is on this node alone: running here, stopped without
+    a release, with the release still to come, or released and not yet taken by a peer
+    (`taken`). A node about to reboot must have none, or the app's newest writes go down
+    with it and the node taking it over starts from an older replica."""
+    out, released = [], []
     for app in APPS:
         d = ds(app)
         if running(app) or (exists(d) and prop(d, HOLDER) == ME):
             out.append(app)
-    return out
+        elif exists(d) and prop(d, HOLDER) == RELEASED:
+            released.append(app)
+    # With no peer there is no one to hand it to, and nothing a reboot could move.
+    if released and PEERS:
+        st = poll()
+        out += [app for app in released if not taken(app, st)]
+    return [app for app in APPS if app in out]
 
 
 def orphans() -> list[list]:
@@ -754,6 +797,8 @@ def show() -> None:
                 print(f"  {node:<12} nothing")
                 continue
             role = "running" if a["running"] else {REPLICA: "replica", RELEASED: "stopped here"}.get(a["holder"], "held, not running")
+            if node == ME and role == "stopped here" and PEERS and not taken(app, {p: v for p, v in st.items() if p != ME}):
+                role = "released, only copy"
             if a.get("restoring"):
                 role = f"restoring ({a['restoring']})"
             if a["legacy"]:

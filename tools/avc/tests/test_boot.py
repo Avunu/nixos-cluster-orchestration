@@ -904,6 +904,27 @@ def test_reboot_drains_waits_for_the_release_reboots_and_ends_the_drain(ctx, on,
     assert n.sent[undrain] == "nomad node drain -self -disable -yes"
 
 
+def test_reboot_waits_until_another_node_has_taken_the_release(ctx, on, fast):
+    # Nothing runs there any more and the app is released, but `cluster-state held` names
+    # it until the node Nomad placed it on has pulled the release snapshot: a reboot
+    # before that makes that node wait out the fence and start from an older replica.
+    n = on(DrainNode(allocs=[[alloc()], []], held=["demo", "demo", "demo", ""]))
+    with ui.scripted([True]):
+        boot_flow.reboot(ctx, "node1")
+    polls = [i for i, c in enumerate(n.sent) if c == boot_flow.HELD]
+    assert len(polls) == 4
+    assert polls[-1] < n.index("systemctl reboot")
+
+
+def test_a_release_never_taken_is_not_rebooted_over_unasked(ctx, on, fast, monkeypatch):
+    monkeypatch.setattr(boot_flow, "DRAIN_MARGIN", 0)
+    monkeypatch.setattr(ui, "can_ask", lambda: False)
+    n = on(DrainNode(allocs=[[alloc(kill_s=0)], []], held=["demo"]))
+    with ui.scripted([True]), pytest.raises(AvcError, match="not rebooting"):
+        boot_flow.reboot(ctx, "node1")
+    assert not n.rebooted
+
+
 def test_reboot_waits_for_the_allocations_to_stop(ctx, on, fast):
     # Nothing held (a stateless app), and its allocation still stopping at the second poll.
     n = on(DrainNode(allocs=[[alloc()], [alloc()], [alloc()], []], held=[""]))
@@ -1039,7 +1060,7 @@ def test_kill_timeout_reads_each_allocation_s_own_group():
 
 def test_left_on_names_what_still_runs_and_what_is_held(fast):
     n = DrainNode(allocs=[[alloc(), alloc("app-web", "pending"), alloc("app-old", "complete")]], held=["demo"])
-    assert boot_flow.left_on(n, NODE_ID) == ["app-demo (running)", "app-web (pending)", "demo's state, not released"]
+    assert boot_flow.left_on(n, NODE_ID) == ["app-demo (running)", "app-web (pending)", "demo's state, on this node alone (not released, or no other node has its release yet)"]
 
 
 # ── reboot: stopped part way, and a drain an earlier run left ─────────────
