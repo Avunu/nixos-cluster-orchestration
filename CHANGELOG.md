@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.1.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v2.0.0...v2.1.0) (2026-12-14)
+
+
+### Features
+
+* **network:** reserved egress IPv4 per app, with optional inbound ports ([#74](https://github.com/Avunu/nixos-cluster-orchestration/issues/74)) ([ea4e866](https://github.com/Avunu/nixos-cluster-orchestration/commit/ea4e86671497d89783b15f39e5d2011baaa0b55a))
+* **network:** reserved IPv6 address per app, for AAAA records and ingress ([#78](https://github.com/Avunu/nixos-cluster-orchestration/issues/78)) ([911a813](https://github.com/Avunu/nixos-cluster-orchestration/commit/911a8136c13f5a16e75702ba31f400ae5215357a))
+* **rakazo:** a rakazo app kind, and incus.enable for apps that run Incus ([#68](https://github.com/Avunu/nixos-cluster-orchestration/issues/68)) ([c790bf8](https://github.com/Avunu/nixos-cluster-orchestration/commit/c790bf8aebc9c9ff57acc6e111d0b6829aa7d2df))
+* **stalwart:** a stalwart app kind: Stalwart 1.x mailing through Cloudflare ([#77](https://github.com/Avunu/nixos-cluster-orchestration/issues/77)) ([ddd3646](https://github.com/Avunu/nixos-cluster-orchestration/commit/ddd3646efa783202fefe04fca9a76405d73227bb))
+
+
+### Bug Fixes
+
+* **app-state:** a clean handover leaves no orphan ([#76](https://github.com/Avunu/nixos-cluster-orchestration/issues/76)) ([ffa74a7](https://github.com/Avunu/nixos-cluster-orchestration/commit/ffa74a78395f51e7081d5dd315d7b63395f651bb))
+* **audit,watchdog:** get events and emails through to the watchdog Worker ([#64](https://github.com/Avunu/nixos-cluster-orchestration/issues/64)) ([2a68afa](https://github.com/Avunu/nixos-cluster-orchestration/commit/2a68afab0a8883aa81426b67cdfdce52e3d9c68b))
+* **avc:** boot identity asks for a FIDO key's PIN, and ship commits a rekey's deletions ([#71](https://github.com/Avunu/nixos-cluster-orchestration/issues/71)) ([6323cbe](https://github.com/Avunu/nixos-cluster-orchestration/commit/6323cbe4edc9266b7b41d0fa08445f2256b07872))
+* **ci-agent:** a preview's copy of the app's files keeps their owners ([#67](https://github.com/Avunu/nixos-cluster-orchestration/issues/67)) ([d471843](https://github.com/Avunu/nixos-cluster-orchestration/commit/d471843408e2a8ebaf7d8ba16cb212a9d777c733))
+* **deps:** bump the nix group across 1 directory with 4 updates ([#72](https://github.com/Avunu/nixos-cluster-orchestration/issues/72)) ([0c78ef1](https://github.com/Avunu/nixos-cluster-orchestration/commit/0c78ef1f027315ea9cde758b90c9462d49c42e5f))
+* **github-access:** the credential helper reads its own directory, not RUN_DIR ([#65](https://github.com/Avunu/nixos-cluster-orchestration/issues/65)) ([28c28f8](https://github.com/Avunu/nixos-cluster-orchestration/commit/28c28f8862bcb4b05edea3d480b1e3abeebc9667))
+* **previews:** each node's preview copies under its own name in the volume ([#69](https://github.com/Avunu/nixos-cluster-orchestration/issues/69)) ([8842a5b](https://github.com/Avunu/nixos-cluster-orchestration/commit/8842a5b55be7ebc6bb13617fac635e22506a5b0e))
+
 ## [2.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v1.2.0...v2.0.0) (2026-12-10)
 
 
