@@ -1,57 +1,61 @@
-# Updates flake.lock on a branch, as a pull request, and merges it once merge-gate.yml
-# has passed on it. It never pushes to `main`, and a lock the boot tests fail on is
-# never merged, so no node ever sees it. The `merge` job below does the merging: when
-# merge-gate succeeds on one of this workflow's branches, it merges that pull request
-# at the commit the gate passed, and only if that commit is up to date with `main`.
-# That needs no branch protection, which a private repository on GitHub Free cannot
-# have. Where `main` does require merge-gate, GitHub's auto-merge is asked for as well
-# (without that requirement `gh pr merge --auto` would merge at once, untested); either
-# merging first is fine. Set the repository variable FLAKE_UPDATE_MERGE to `off` to
-# have a person merge instead (auto-merge, where merge-gate is required, still merges).
+# Updates flake.lock on branches, as pull requests, one per input, and merges each once
+# merge-gate.yml has passed on it. It never pushes to `main`, and a lock the boot tests
+# fail on is never merged, so no node ever sees it. The `merge` job below does the
+# merging: when merge-gate succeeds on one of this workflow's branches, it merges that
+# pull request at the commit the gate passed, and only if that commit is up to date with
+# `main`. That needs no branch protection, which a private repository on GitHub Free
+# cannot have. Where `main` does require merge-gate, GitHub's auto-merge is asked for as
+# well (without that requirement `gh pr merge --auto` would merge at once, untested);
+# either merging first is fine. Set the repository variable FLAKE_UPDATE_MERGE to `off`
+# to have a person merge instead (auto-merge, where merge-gate is required, still
+# merges).
 #
-# Every input that follows a branch moves here: your project flakes together, on
-# flake-auto-update, and the library alone, on flake-update/cluster. The `cluster` input
-# follows the library's `release` branch, which moves only to a release that passed the
-# library's own CI; its pull request is one reviewable bump that the merge gate, and
-# then the canary, judge by themselves. An input pinned by revision is left alone.
+# Every input that follows a branch is a pull request of its own, from
+# flake-update/<input>, that moves that input's nodes of the lock and nothing else
+# (`nix flake update <input>`): its title and body name the input, its old and new
+# revision, and the upstream commits between them. Each merges on its own gate, so one
+# broken project holds up nobody else, and a person reads one project's change at a
+# time. The `cluster` input follows the library's `release` branch, which moves only to
+# a release that passed the library's own CI. An input pinned by revision is left alone.
 #
-# Run weekly, and by the cluster-ci Worker the moment a project's branch moves (the
-# library's README, "Previews and continuous deployment"). Every run updates EVERY input
-# that follows a branch, whichever one the Worker named: GitHub keeps one pending run
-# per concurrency group and drops the rest, so a run that moved only the input it was
-# started for would lose the others of a burst. Updating a lock takes Nix, which is why
-# the Worker asks this workflow and does not write the lock itself.
+# Run weekly, for every input, and by the cluster-ci Worker the moment a project's branch
+# moves, for the inputs it names alone (the library's README, "Previews and continuous
+# deployment"). Updating a lock takes Nix, which is why the Worker asks this workflow and
+# does not write the lock itself. `plan` turns the run into a list of inputs, and `sync`
+# is one job per input, in a concurrency group of that input's own: GitHub keeps one
+# pending run per group and drops the others, so a burst of dispatches for different
+# inputs loses none of them, and of several for one input the newest, which updates it
+# to its newest anyway, is the one kept.
 #
-# One broken input must not hold up the others. The library and the project batch are
-# proposed independently, so a project input that cannot be fetched does not stop a
-# release, nor the other way round. `.github/flake-update-hold` lists inputs
-# this leaves alone, one per line with a comment saying why. And when merge-gate fails
-# on flake-auto-update, `split` below opens one pull request per input that moved
-# (flake-update/<input>), so
-# the good ones merge on their own gate; the bad one, failing alone, gets an issue
+# `.github/flake-update-hold` lists inputs this leaves alone, one per line with a comment
+# saying why. When merge-gate fails on flake-update/<input>, `blame` opens an issue
 # ("flake input <name> fails the merge gate") and a pull request adding it to the hold
-# file, for a person to merge. Branch protection wants a branch up to date with `main`
-# and neither auto-merge nor `merge` updates one, so `refresh` makes each open update
-# branch again on `main` whenever `main` moves; without it only the first would merge.
-# The steps are .github/flake-update.sh.
+# file, for a person to merge. Branch protection wants a branch up to date with `main`,
+# and neither auto-merge nor `merge` updates one, so whenever `main` moves each open
+# update branch is made again on it (`sync`, for the inputs with an open pull request).
+# The gate does not run again in full when what it builds for that input is unchanged:
+# flake.lock alone differs from the head it passed, outside the input's closure in the
+# lock. merge-gate's `prior` job then carries the pass, and `merge` checks it again
+# before it merges (.github/flake-update.sh says how, and why a branch cannot forge it).
+# The cost: two inputs that each passed alone are not built together before they deploy;
+# the canary still takes every new boot stack first. The steps are
+# .github/flake-update.sh.
 #
 # Concurrency is per job, never for the workflow: every merge-gate run anywhere in the
 # repository starts this workflow (workflow_run), and a workflow-level group would let
-# such a run, whose jobs all skip, cancel a pending update or split. A skipped job
-# takes no group. Each group is one at a time, because its runs force-push the same
-# branches; a newer pending run replaces an older one, which is what an update and a
-# refresh want, and splits are grouped by the branch that failed.
+# such a run, whose jobs all skip, cancel a pending sync or blame. A skipped job takes no
+# group. Each group is one at a time, because its runs force-push the same branch.
 #
 # Reads the site's private repositories as merge-gate.yml does: CLUSTER_CI_URL and
 # CLUSTER_CI_TOKEN (.github/cluster-github-access.sh), at `main`, whose inputs are the
-# ones an update moves.
+# ones an update moves. The same read tokens list a private project's commits.
 #
 # Needs a secret FLAKE_UPDATE_TOKEN: a fine-grained token (or a GitHub App's) with
 # contents, pull-requests and issues write on this repository. Not GITHUB_TOKEN: a pull
 # request it opens starts no workflows, so merge-gate would never report, and a merge
 # it makes starts none either, so main's own runs (and the Worker's deploy) would not
-# follow. Allow squash merging, and turn on "Allow auto-merge", in the repository's
-# settings.
+# follow. The job's own token reads the Actions API (actions: read, given per job). Allow
+# squash merging, and turn on "Allow auto-merge", in the repository's settings.
 name: flake-update
 
 on:
@@ -60,7 +64,7 @@ on:
   workflow_dispatch:
     inputs:
       inputs:
-        description: "The input whose branch moved (logged only: every run updates every input not held)."
+        description: "The flake inputs to update, space-separated (the Worker names those whose branch moved). Empty: every input that follows a branch and is not held."
         required: false
         default: ""
   workflow_run:
@@ -73,26 +77,23 @@ permissions:
   contents: read
 
 jobs:
-  update:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    concurrency:
-      group: flake-update
-      cancel-in-progress: false
+  # Which inputs this run syncs: those the dispatch names; on a push to main, each with
+  # an open update pull request; weekly, or a dispatch naming none, every one.
+  plan:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: [self-hosted, linux, x64, kvm]
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      inputs: ${{ steps.plan.outputs.inputs }}
     steps:
       - uses: actions/checkout@v4
         with:
-          token: ${{ secrets.FLAKE_UPDATE_TOKEN }}
-      - name: Read access to the site's private repositories
-        env:
-          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
-          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
-        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh
-      - name: Update the lock on flake-auto-update
+          ref: main
+      - id: plan
+        name: The inputs to sync
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
-          FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
+          EVENT: ${{ github.event_name }}
           # Through the environment, never into the script's text.
           INPUTS: ${{ inputs.inputs }}
         run: |
@@ -100,25 +101,26 @@ jobs:
             *[!A-Za-z0-9_\ -]*) echo "not flake input names: $INPUTS" >&2; exit 1 ;;
           esac
           [ -z "$INPUTS" ] || echo "started for: $INPUTS"
-          git config user.name "flake-update"
-          git config user.email "flake-update@example.invalid"   # not a mailbox
-          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh update
+          list=$(nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh plan "$EVENT" "$INPUTS")
+          echo "inputs: $list"
+          echo "inputs=$list" >> "$GITHUB_OUTPUT"
 
-  # merge-gate failed on an update branch: split it, or blame the one input.
-  split:
-    if: >-
-      github.event_name == 'workflow_run'
-      && github.event.workflow_run.conclusion == 'failure'
-      && (github.event.workflow_run.head_branch == 'flake-auto-update'
-          || startsWith(github.event.workflow_run.head_branch, 'flake-update/'))
-      && github.event.workflow_run.head_repository.full_name == github.repository
-    # A group per failed branch, not one for all: a pending split replaced by another
-    # branch's, or by a refresh, would leave its input unblamed.
+  # One input: flake-update/<input> made on main, proposed, and asked to merge.
+  sync:
+    needs: plan
+    if: needs.plan.outputs.inputs != '' && needs.plan.outputs.inputs != '[]'
+    name: sync (${{ matrix.input }})
+    strategy:
+      fail-fast: false
+      matrix:
+        input: ${{ fromJSON(needs.plan.outputs.inputs) }}
+    # A group per input: a burst for different inputs keeps each one's run, and of two
+    # pending for one input the newer replaces the older, which does the same.
     concurrency:
-      group: flake-update-split-${{ github.event.workflow_run.head_branch }}
+      group: flake-update-input-${{ matrix.input }}
       cancel-in-progress: false
     runs-on: [self-hosted, linux, x64, kvm]
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -129,10 +131,42 @@ jobs:
           CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
           CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
         run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh
-      - name: One pull request per input, or an issue and a hold for the one
+      - name: Update the input on its own branch
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
           FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
+          INPUT: ${{ matrix.input }}
+        run: |
+          case "$INPUT" in
+            "" | -* | *[!A-Za-z0-9_-]*) echo "not a flake input name: $INPUT" >&2; exit 1 ;;
+          esac
+          git config user.name "flake-update"
+          git config user.email "flake-update@example.invalid"   # not a mailbox
+          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh sync "$INPUT"
+
+  # merge-gate failed on an input's branch: an issue, and a proposed hold.
+  blame:
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'failure'
+      && startsWith(github.event.workflow_run.head_branch, 'flake-update/')
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    # A group per failed branch, not one for all: a pending blame replaced by another
+    # branch's would leave its input unblamed.
+    concurrency:
+      group: flake-update-blame-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, linux, x64, kvm]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0   # the branch's fork point with main, to see what it moved
+          token: ${{ secrets.FLAKE_UPDATE_TOKEN }}
+      - name: An issue, and a proposed hold, for the input
+        env:
+          GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
@@ -141,53 +175,30 @@ jobs:
           esac
           git config user.name "flake-update"
           git config user.email "flake-update@example.invalid"   # not a mailbox
-          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh split "$BRANCH" "$RUN_URL"
-
-  # main moved: each open flake-update/<input> pull request made again on it.
-  refresh:
-    if: github.event_name == 'push'
-    concurrency:
-      group: flake-update-refresh
-      cancel-in-progress: false
-    runs-on: [self-hosted, linux, x64, kvm]
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          token: ${{ secrets.FLAKE_UPDATE_TOKEN }}
-      - name: Read access to the site's private repositories
-        env:
-          CLUSTER_CI_URL: ${{ vars.CLUSTER_CI_URL }}
-          CLUSTER_CI_TOKEN: ${{ secrets.CLUSTER_CI_TOKEN }}
-        run: nix shell --inputs-from . nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash .github/cluster-github-access.sh
-      - name: Each open per-input pull request, up to date with main
-        env:
-          GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
-          FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
-        run: |
-          git config user.name "flake-update"
-          git config user.email "flake-update@example.invalid"   # not a mailbox
-          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh refresh
+          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh blame "$BRANCH" "$RUN_URL"
 
   # merge-gate passed on an update branch: merge its pull request, at that commit.
   # Only a run of merge-gate itself starts this (workflow_run), only a success, only on
   # one of this workflow's branches (flake-update-hold/* does not start with
   # flake-update/, and a hold is a person's to merge) and only from this repository, not
   # a fork. The script checks the rest: the pull request's base, that its head is still
-  # this commit, that the commit is up to date with main, and the hold file.
+  # this commit, that the commit is up to date with main and changes flake.lock alone,
+  # the hold file, and, where the gate carried a pass, that pass.
   merge:
     if: >-
       github.event_name == 'workflow_run'
       && github.event.workflow_run.conclusion == 'success'
       && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push')
-      && (github.event.workflow_run.head_branch == 'flake-auto-update'
-          || startsWith(github.event.workflow_run.head_branch, 'flake-update/'))
+      && startsWith(github.event.workflow_run.head_branch, 'flake-update/')
       && github.event.workflow_run.head_repository.full_name == github.repository
     # One at a time per branch; a newer pending run, for a newer head, replaces an older.
     concurrency:
       group: flake-update-merge-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
+    # The job's own token reads the gate's run and its jobs, and a carried pass's run.
+    permissions:
+      contents: read
+      actions: read
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 10
     steps:
@@ -201,11 +212,13 @@ jobs:
       - name: Merge the pull request at the commit merge-gate passed
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
+          GH_READ_TOKEN: ${{ github.token }}
           FLAKE_UPDATE_MERGE: ${{ vars.FLAKE_UPDATE_MERGE }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           case "$BRANCH" in
             *[!A-Za-z0-9_/-]*) echo "not an update branch: $BRANCH" >&2; exit 1 ;;
           esac
-          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh merge "$BRANCH" "$SHA"
+          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh merge "$BRANCH" "$SHA" "$RUN_ID"
