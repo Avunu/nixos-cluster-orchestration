@@ -331,7 +331,21 @@ in
         # After any other module's sections (modules/kinds/attic.nix has a `global`).
         config = lib.mkAfter haproxyConfig;
       };
-      systemd.services.haproxy = net.meshBoundUnit;
+      systemd.services.haproxy = net.meshBoundUnit // {
+        # HAProxy is this node's only way to the metadata database: every JuiceFS client
+        # here, and so every app's volume, asks 127.0.0.1 and HAProxy passes it on to the
+        # primary. A switch that changes the unit (a new HAProxy in a nixpkgs bump) would,
+        # by NixOS's default (stopIfChanged), stop it before activation and start it with
+        # the units it starts last, after the reloads; and the reloads include each
+        # running app's container (lib/mk-app-container.nix), whose units then hang or
+        # fail on a JuiceFS mount with no metadata ("Failed to set up mount namespacing:
+        # …: Input/output error"), one after another, while HAProxy stays down. Seen for
+        # eleven minutes on a three-node cluster, with apps left down until started by
+        # hand. Restarted after the reloads instead, the old HAProxy serves through the
+        # whole activation, and the gap is the restart's own. Nothing is bound to this
+        # unit: its clients speak TCP to it, so a restart reaches none of them as a stop.
+        stopIfChanged = false;
+      };
     }
 
     # ── with an etcd: a member here ─────────────────────────────────────────
