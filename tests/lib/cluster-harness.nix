@@ -44,7 +44,7 @@
   # null: made here, from this topology.
   fixturePki ? null,
   # "<generator>/<file>" -> a path, for a test whose secrets need more than a
-  # placeholder (tests/attic.nix: a real RSA key, and a token signed with it).
+  # placeholder (tests/niks3.nix: real signing keys, paths and admin tokens).
   extraFixtureSources ? { },
 }:
 let

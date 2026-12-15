@@ -135,8 +135,6 @@
         apps = ./modules/apps.nix;
         freeipa = ./modules/kinds/freeipa.nix;
         grafana = ./modules/kinds/grafana.nix;
-        # The cluster's binary cache, and every node's use of it. Deprecated: niks3.
-        attic = ./modules/kinds/attic.nix;
         # The site's binary caches, one niks3 server per project, at one hostname.
         niks3 = ./modules/kinds/niks3.nix;
         odoo = ./modules/kinds/odoo.nix;
@@ -943,17 +941,6 @@
                     };
                   }
                 );
-            }
-          );
-
-          # The binary cache: placed by Nomad, filled by a push, read back by
-          # substitution, read-only from outside, and never needed (tests/attic.nix).
-          checks.attic = detach (
-            _:
-            import ./tests/attic.nix {
-              inherit pkgs lib;
-              mkSite = mkFixtureCluster;
-              topology = fixtureTopology;
             }
           );
 

@@ -119,21 +119,6 @@ let
             description = "${clusterName}: the state backup";
           };
         }
-    # The binary cache's (modules/kinds/attic.nix), when an app is one.
-    // lib.concatMapAttrs (
-      _: a:
-      lib.optionalAttrs ((a.attic or null) != null && (a.attic.storage.type or "") == "s3") {
-        cache = {
-          name = a.attic.bucket;
-          versioned = false;
-          vars = {
-            access = "cache-s3/access-key";
-            secret = "cache-s3/secret-key";
-          };
-          description = "${clusterName}: the binary cache";
-        };
-      }
-    ) apps
     # The binary caches' (modules/kinds/niks3.nix): one bucket per cache, each with a
     # key pair of its own, never shared (each cache's GC would delete what another's holds).
     // lib.concatMapAttrs (

@@ -144,8 +144,25 @@ let
     in
     map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
   refuses = caches: needle: lib.any (m: lib.hasInfix needle m) (refused caches);
+  # A site that still declares the removed Attic kind is told what replaced it.
+  atticRefused =
+    let
+      cfg =
+        (machine.extendModules {
+          modules = [
+            (
+              { lib, ... }:
+              {
+                clusterApps = lib.mkForce { old.attic.bucket = "old-cache"; };
+              }
+            )
+          ];
+        }).config;
+    in
+    lib.any (a: !a.assertion && lib.hasInfix "the `attic` kind was removed" a.message) cfg.assertions;
   evalChecks =
     assert refused { } == [ ];
+    assert atticRefused;
     assert refuses {
       gamma.push = {
         repositories = [ "acme/x" ];

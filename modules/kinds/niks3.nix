@@ -40,7 +40,7 @@
 # it, and the nodes use the node cache's.
 #
 # ── the nodes' own cache ─────────────────────────────────────────────────────
-# `nodeCache` names the cache the nodes use, as the Attic kind did: every node pushes
+# `nodeCache` names the cache the nodes use (the removed Attic kind's role): every node pushes
 # the system it runs after each switch and daily, less the encrypted secrets in it,
 # and reads it as a substituter at its own loopback (lib/net.nix cachePort). HAProxy
 # there sends the request over the mesh to whichever node has the container, which
@@ -781,6 +781,14 @@ in
           exposed = ga.hostname != null && config.tunnel.id != "";
         in
         {
+          # The removed Attic kind: a site that still declares one is told what replaced it.
+          options.attic = mkOption {
+            type = types.unspecified;
+            default = null;
+            visible = false;
+            description = "Removed: the Attic kind. See `niks3`.";
+          };
+
           options.niks3 = mkOption {
             type = types.nullOr niks3Type;
             default = null;
@@ -839,7 +847,7 @@ in
     );
   };
 
-  # What the nodes use, whichever kind serves it (the Attic kind sets the same).
+  # What the nodes use: the node cache's key, and what pushes to it.
   options.cluster.cache = {
     publicKey = mkOption {
       type = types.nullOr types.str;
@@ -853,152 +861,156 @@ in
     };
   };
 
-  config = lib.mkIf enabled (
-    lib.mkMerge [
-      {
-        assertions = [
-          {
-            assertion = lib.length (lib.attrNames apps) == 1;
-            message = "clusterApps: ${lib.concatStringsSep ", " (lib.attrNames apps)} are all `niks3`; a site has one, which serves every cache at one hostname.";
-          }
-          {
-            assertion = lib.all (a: (a.attic or null) == null) (lib.attrValues hostApps);
-            message = "clusterApps: an `attic` app and a `niks3` app both; the Attic kind is deprecated (plans: niks3 replaces it), so remove the `attic` one.";
-          }
-          {
-            assertion = g.caches != { };
-            message = "clusterApps.${appName}: niks3.caches is empty.";
-          }
-          {
-            assertion = g.nodeCache == null || g.caches ? ${g.nodeCache};
-            message = "clusterApps.${appName}: niks3.nodeCache `${toString g.nodeCache}` is not one of niks3.caches.";
-          }
-          {
-            assertion =
+  config = lib.mkMerge [
+    {
+      assertions = lib.mapAttrsToList (n: a: {
+        assertion = (a.attic or null) == null;
+        message = "clusterApps.${n}: the `attic` kind was removed. Serve the nodes' cache from a `niks3` app instead (README, \"Project caches\"): `niks3.caches.cluster = { };`, then `avc cloud apply` and `avc secrets provision`. Its old secrets (cache-token, cache-push, cache-signing, cache-s3) and its bucket can go once nothing needs them.";
+      }) hostApps;
+    }
+    (lib.mkIf enabled (
+      lib.mkMerge [
+        {
+          assertions = [
+            {
+              assertion = lib.length (lib.attrNames apps) == 1;
+              message = "clusterApps: ${lib.concatStringsSep ", " (lib.attrNames apps)} are all `niks3`; a site has one, which serves every cache at one hostname.";
+            }
+            {
+              assertion = g.caches != { };
+              message = "clusterApps.${appName}: niks3.caches is empty.";
+            }
+            {
+              assertion = g.nodeCache == null || g.caches ? ${g.nodeCache};
+              message = "clusterApps.${appName}: niks3.nodeCache `${toString g.nodeCache}` is not one of niks3.caches.";
+            }
+            {
+              assertion =
+                let
+                  buckets = lib.mapAttrsToList (_: cc: cc.bucket) g.caches;
+                in
+                lib.length buckets == lib.length (lib.unique buckets);
+              message = "clusterApps.${appName}: two niks3 caches name the same bucket; each one's GC would delete what the other holds.";
+            }
+            {
+              assertion = lib.length cacheNames <= 200;
+              message = "clusterApps.${appName}: more than 200 niks3 caches in one app.";
+            }
+          ]
+          ++ lib.concatLists (
+            lib.mapAttrsToList (
+              c: cc:
               let
-                buckets = lib.mapAttrsToList (_: cc: cc.bucket) g.caches;
+                p = cc.push;
+                where = "clusterApps.${appName}: niks3.caches.${c}.push";
+                wild = v: v == "*" || v == "**" || v == "*/*";
               in
-              lib.length buckets == lib.length (lib.unique buckets);
-            message = "clusterApps.${appName}: two niks3 caches name the same bucket; each one's GC would delete what the other holds.";
-          }
-          {
-            assertion = lib.length cacheNames <= 200;
-            message = "clusterApps.${appName}: more than 200 niks3 caches in one app.";
-          }
-        ]
-        ++ lib.concatLists (
-          lib.mapAttrsToList (
-            c: cc:
-            let
-              p = cc.push;
-              where = "clusterApps.${appName}: niks3.caches.${c}.push";
-              wild = v: v == "*" || v == "**" || v == "*/*";
-            in
-            [
-              {
-                assertion = !(p.repositories != [ ] && p.ownerId != null);
-                message = "${where}: `repositories` and `ownerId` both; give one.";
-              }
-              {
-                assertion = !(lib.any wild (p.refs ++ lib.concatLists (lib.attrValues p.extraClaims)));
-                message = "${where}: a claim matches anything (`*`). Name the refs, and the values, a push may come from.";
-              }
-              {
-                assertion =
-                  !(lib.any (k: lib.elem k identityClaims) (lib.attrNames p.extraClaims))
-                  && !(p.extraClaims ? ref)
-                  && !(p.extraClaims ? event_name);
-                message = "${where}.extraClaims: binds a claim the rule already binds (repository, repository_owner_id, ref, event_name).";
-              }
-              {
-                assertion = lib.all (s: s != "" && !(lib.hasPrefix "/" s)) p.refs;
-                message = "${where}.refs: give full refs, like refs/heads/main.";
-              }
-            ]
-          ) g.caches
-        );
-
-        warnings =
-          lib.optional (g.hostname != null && app.tunnel.id == "")
-            "clusterApps.${appName}: niks3.hostname ${g.hostname} is set but the app has no tunnel.id: the caches are not reachable from outside until `avc cloud apply` makes the tunnel.";
-
-        cluster.secrets.generators = lib.mkMerge (lib.mapAttrsToList generatorsFor g.caches);
-      }
-
-      (lib.mkIf (nodeCacheName != null) {
-        cluster.mesh.extraPorts = [ net.cacheMeshPort ];
-        cluster.cache = {
-          publicKey = lib.mkDefault (
-            if signingPub.exists then lib.removeSuffix "\n" signingPub.value else null
+              [
+                {
+                  assertion = !(p.repositories != [ ] && p.ownerId != null);
+                  message = "${where}: `repositories` and `ownerId` both; give one.";
+                }
+                {
+                  assertion = !(lib.any wild (p.refs ++ lib.concatLists (lib.attrValues p.extraClaims)));
+                  message = "${where}: a claim matches anything (`*`). Name the refs, and the values, a push may come from.";
+                }
+                {
+                  assertion =
+                    !(lib.any (k: lib.elem k identityClaims) (lib.attrNames p.extraClaims))
+                    && !(p.extraClaims ? ref)
+                    && !(p.extraClaims ? event_name);
+                  message = "${where}.extraClaims: binds a claim the rule already binds (repository, repository_owner_id, ref, event_name).";
+                }
+                {
+                  assertion = lib.all (s: s != "" && !(lib.hasPrefix "/" s)) p.refs;
+                  message = "${where}.refs: give full refs, like refs/heads/main.";
+                }
+              ]
+            ) g.caches
           );
-          pushCommand = lib.getExe push;
-        };
 
-        environment.systemPackages = [
-          push
-          pkgs.niks3
-        ];
+          warnings =
+            lib.optional (g.hostname != null && app.tunnel.id == "")
+              "clusterApps.${appName}: niks3.hostname ${g.hostname} is set but the app has no tunnel.id: the caches are not reachable from outside until `avc cloud apply` makes the tunnel.";
 
-        # Asked first only for what it has: `fallback` builds what a substituter promised
-        # and then failed to deliver, and a short connect timeout keeps a cache that is
-        # away from costing more than a moment.
-        nix.settings = lib.mkIf (config.cluster.cache.publicKey != null) {
-          extra-substituters = [ local ];
-          extra-trusted-public-keys = [ config.cluster.cache.publicKey ];
-          fallback = true;
-          connect-timeout = lib.mkDefault 5;
-        };
+          cluster.secrets.generators = lib.mkMerge (lib.mapAttrsToList generatorsFor g.caches);
+        }
 
-        services.haproxy = {
-          enable = true;
-          config = haproxyConfig;
-        };
-        systemd.services.haproxy = net.meshBoundUnit;
+        (lib.mkIf (nodeCacheName != null) {
+          cluster.mesh.extraPorts = [ net.cacheMeshPort ];
+          cluster.cache = {
+            publicKey = lib.mkDefault (
+              if signingPub.exists then lib.removeSuffix "\n" signingPub.value else null
+            );
+            pushCommand = lib.getExe push;
+          };
 
-        systemd.services.cluster-cache-push = {
-          description = "Push this node's system closure to the nodes' binary cache";
-          after = [
-            "haproxy.service"
-            "nix-daemon.socket"
+          environment.systemPackages = [
+            push
+            pkgs.niks3
           ];
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = lib.getExe push;
-            Nice = 10;
-            IOSchedulingClass = "idle";
-          };
-        };
-        # A switch moves the system profile; a boot into a generation does not, so the
-        # timer covers that, and whatever a failed push left out.
-        systemd.paths.cluster-cache-push = {
-          wantedBy = [ "paths.target" ];
-          pathConfig.PathChanged = "/nix/var/nix/profiles/system";
-        };
-        systemd.timers.cluster-cache-push = {
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            OnBootSec = "15min";
-            OnUnitActiveSec = "1d";
-            RandomizedDelaySec = "30min";
-          };
-        };
 
-        systemd.services.cluster-cache-probe = {
-          description = "Whether this node reaches the nodes' binary cache";
-          after = [ "haproxy.service" ];
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = probe;
+          # Asked first only for what it has: `fallback` builds what a substituter promised
+          # and then failed to deliver, and a short connect timeout keeps a cache that is
+          # away from costing more than a moment.
+          nix.settings = lib.mkIf (config.cluster.cache.publicKey != null) {
+            extra-substituters = [ local ];
+            extra-trusted-public-keys = [ config.cluster.cache.publicKey ];
+            fallback = true;
+            connect-timeout = lib.mkDefault 5;
           };
-        };
-        systemd.timers.cluster-cache-probe = {
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            OnBootSec = "2min";
-            OnUnitActiveSec = "1min";
+
+          services.haproxy = {
+            enable = true;
+            config = haproxyConfig;
           };
-        };
-      })
-    ]
-  );
+          systemd.services.haproxy = net.meshBoundUnit;
+
+          systemd.services.cluster-cache-push = {
+            description = "Push this node's system closure to the nodes' binary cache";
+            after = [
+              "haproxy.service"
+              "nix-daemon.socket"
+            ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = lib.getExe push;
+              Nice = 10;
+              IOSchedulingClass = "idle";
+            };
+          };
+          # A switch moves the system profile; a boot into a generation does not, so the
+          # timer covers that, and whatever a failed push left out.
+          systemd.paths.cluster-cache-push = {
+            wantedBy = [ "paths.target" ];
+            pathConfig.PathChanged = "/nix/var/nix/profiles/system";
+          };
+          systemd.timers.cluster-cache-push = {
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              OnBootSec = "15min";
+              OnUnitActiveSec = "1d";
+              RandomizedDelaySec = "30min";
+            };
+          };
+
+          systemd.services.cluster-cache-probe = {
+            description = "Whether this node reaches the nodes' binary cache";
+            after = [ "haproxy.service" ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = probe;
+            };
+          };
+          systemd.timers.cluster-cache-probe = {
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              OnBootSec = "2min";
+              OnUnitActiveSec = "1min";
+            };
+          };
+        })
+      ]
+    ))
+  ];
 }

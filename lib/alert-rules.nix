@@ -604,7 +604,7 @@ in
       ];
     }
     {
-      # The nodes' binary cache (modules/kinds/niks3.nix, or the deprecated attic.nix). Warnings both: the cache is an
+      # The nodes' binary cache (modules/kinds/niks3.nix, `nodeCache`). Warnings both: the cache is an
       # optimisation, and a cluster without it builds what it would have fetched.
       name = "cache";
       rules = [
@@ -616,7 +616,7 @@ in
           for = "30m";
           severity = "warning";
           summary = "the binary cache answers no node";
-          description = "Deploys build everything themselves meanwhile. `avc app status` for the cache app; in its container, `journalctl -u 'niks3-*' -u nginx` (or `-u atticd -u attic-init` on the Attic kind).";
+          description = "Deploys build everything themselves meanwhile. `avc app status` for the cache app; in its container, `journalctl -u 'niks3-*' -u nginx`.";
         })
         (rule {
           alert = "CachePushStale";
@@ -627,16 +627,6 @@ in
           severity = "warning";
           summary = "{{ $labels.instance }} has pushed nothing to the binary cache for {{ $value | humanizeDuration }}";
           description = "`cluster-cache-push` on the node says why (it never fails, it reports). The other nodes build what this one could have given them.";
-        })
-        (rule {
-          alert = "CacheTokenExpiring";
-          # Each push writes when the node's token lapses. A year from when it was
-          # made; a token that lapsed is a push that fails (CachePushStale).
-          expr = "cluster_cache_token_expiry_timestamp_seconds - time() < ${days 30}";
-          for = "1h";
-          severity = "warning";
-          summary = "{{ $labels.instance }}'s binary cache token lapses in {{ $value | humanizeDuration }}";
-          description = "`avc secrets rotate cache-push` makes a new one, good for a year, and ships it.";
         })
       ];
     }

@@ -23,11 +23,8 @@ for machine in node1 node2 node3; do
     | jq -r '.[].files[] | select(.secret) | .storedAs'
 done | {
   cat
-  # Not in the fixture catalogue: the binary cache app tests/attic.nix declares
-  # for itself (modules/kinds/attic.nix), whose generators exist only with it.
-  printf 'secrets/shared/%s.age\n' cache-token/hs256.key cache-signing/secret cache-push/token \
-    cache-s3/access-key cache-s3/secret-key
-  # The same for tests/niks3.nix's caches (modules/kinds/niks3.nix).
+  # Not in the fixture catalogue: the caches tests/niks3.nix declares for itself
+  # (modules/kinds/niks3.nix), whose generators exist only with them.
   for c in cluster alpha beta; do
     printf 'secrets/shared/cache-%s/%s.age\n' "$c-signing" secret "$c-admin" token "$c-path" path \
       "$c-s3" access-key "$c-s3" secret-key
