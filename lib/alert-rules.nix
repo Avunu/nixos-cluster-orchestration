@@ -604,7 +604,7 @@ in
       ];
     }
     {
-      # The binary cache (modules/kinds/attic.nix). Warnings both: the cache is an
+      # The nodes' binary cache (modules/kinds/niks3.nix, or the deprecated attic.nix). Warnings both: the cache is an
       # optimisation, and a cluster without it builds what it would have fetched.
       name = "cache";
       rules = [
@@ -616,7 +616,7 @@ in
           for = "30m";
           severity = "warning";
           summary = "the binary cache answers no node";
-          description = "Deploys build everything themselves meanwhile. `avc app status` for the cache app; in its container, `journalctl -u atticd -u attic-init`.";
+          description = "Deploys build everything themselves meanwhile. `avc app status` for the cache app; in its container, `journalctl -u 'niks3-*' -u nginx` (or `-u atticd -u attic-init` on the Attic kind).";
         })
         (rule {
           alert = "CachePushStale";

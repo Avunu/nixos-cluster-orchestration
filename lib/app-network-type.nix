@@ -142,7 +142,7 @@ types.submodule {
         it (that subnet's network part, then this), in place of its DHCP lease:
         what `ingressPorts` on `egressIPv4` forwards to. Below every node's DHCP pool
         (`appDhcpPoolOffset`), and no other app's, the binary cache's
-        `attic.hostOctet` included (asserted). Only the app's own bridge port may
+        `attic.hostOctet` included (asserted); the niks3 kind sets this one. Only the app's own bridge port may
         send from it or answer for it.
       '';
     };

@@ -27,6 +27,11 @@ done | {
   # for itself (modules/kinds/attic.nix), whose generators exist only with it.
   printf 'secrets/shared/%s.age\n' cache-token/hs256.key cache-signing/secret cache-push/token \
     cache-s3/access-key cache-s3/secret-key
+  # The same for tests/niks3.nix's caches (modules/kinds/niks3.nix).
+  for c in cluster alpha beta; do
+    printf 'secrets/shared/cache-%s/%s.age\n' "$c-signing" secret "$c-admin" token "$c-path" path \
+      "$c-s3" access-key "$c-s3" secret-key
+  done
   # And the probe's own secret in tests/cluster.nix, which its `secrets-follow` changes.
   printf 'secrets/shared/%s.age\n' ci-app-secret/token
 } | sort -u | while read -r path; do

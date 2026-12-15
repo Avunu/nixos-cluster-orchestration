@@ -134,6 +134,25 @@ let
         };
       }
     ) apps
+    # The binary caches' (modules/kinds/niks3.nix): one bucket per cache, each with a
+    # key pair of its own, never shared (each cache's GC would delete what another's holds).
+    // lib.concatMapAttrs (
+      _: a:
+      lib.optionalAttrs ((a.niks3 or null) != null && a.niks3.s3.publicUrl == os.endpoint) (
+        lib.mapAttrs' (
+          c: cc:
+          lib.nameValuePair "cache_${lib.replaceStrings [ "-" "." ] [ "_" "_" ] c}" {
+            name = cc.bucket;
+            versioned = false;
+            vars = {
+              access = "cache-${c}-s3/access-key";
+              secret = "cache-${c}-s3/secret-key";
+            };
+            description = "${clusterName}: binary cache ${c}";
+          }
+        ) a.niks3.caches
+      )
+    ) apps
     # A WordPress site's nightly copies (modules/kinds/wordpress.nix, lib/wordpress.nix):
     # the sites' media, versioned, so what a site deletes in R2 is kept here; and their
     # dumps for a developer's restore.

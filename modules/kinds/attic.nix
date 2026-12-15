@@ -1,5 +1,8 @@
 # modules/kinds/attic.nix — clusterApps.<name>.attic: the cluster's binary cache.
 #
+# DEPRECATED: modules/kinds/niks3.nix replaces it (per-project caches, OIDC pushes).
+# Kept for one release so a site can move; it warns when used.
+#
 #   attic = { bucket; public; hostname; retentionDays; };
 #
 # An Attic server (atticd) in one container, on whichever node Nomad picks. What it
@@ -546,22 +549,19 @@ in
     );
   };
 
-  options.cluster.cache = {
-    publicKey = mkOption {
-      type = types.nullOr types.str;
-      default = if enabled && signingPub.exists then lib.removeSuffix "\n" signingPub.value else null;
-      defaultText = lib.literalMD "the `cache-signing/public` var, once it is generated";
-      description = "The key the cache signs with, as Nix trusts it. Null until the var exists: the nodes then do not ask the cache at all.";
-    };
-    pushCommand = mkOption {
-      type = types.nullOr types.path;
-      readOnly = true;
-      default = if enabled then lib.getExe push else null;
-      description = "What pushes store paths to the cache from this node, for whatever else builds (modules/ci-agent.nix). Null with no cache.";
-    };
-  };
-
   config = lib.mkIf enabled {
+    warnings = [
+      "clusterApps.${appName}: the `attic` kind is deprecated and will be removed: move to a `niks3` app (modules/kinds/niks3.nix, README \"Project caches\")."
+    ];
+
+    # Declared by modules/kinds/niks3.nix, which serves the same for the nodes.
+    cluster.cache = {
+      publicKey = lib.mkDefault (
+        if signingPub.exists then lib.removeSuffix "\n" signingPub.value else null
+      );
+      pushCommand = lib.getExe push;
+    };
+
     assertions = [
       {
         assertion = lib.length (lib.attrNames apps) == 1;

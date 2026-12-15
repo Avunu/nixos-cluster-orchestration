@@ -328,7 +328,7 @@ in
 
       services.haproxy = {
         enable = true;
-        # After any other module's sections (modules/kinds/attic.nix has a `global`).
+        # After any other module's sections (modules/kinds/niks3.nix and attic.nix have a `global`).
         config = lib.mkAfter haproxyConfig;
       };
       systemd.services.haproxy = net.meshBoundUnit // {

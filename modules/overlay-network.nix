@@ -1093,7 +1093,7 @@ in
   imports = [ ./app-network-option.nix ];
 
   # A mesh port that follows from what the site declares and not from a node's tags:
-  # the binary cache's, when an app is one (modules/kinds/attic.nix).
+  # the binary cache's, when an app serves the nodes one (modules/kinds/niks3.nix).
   options.cluster.mesh.extraPorts = lib.mkOption {
     type = lib.types.listOf lib.types.port;
     default = [ ];

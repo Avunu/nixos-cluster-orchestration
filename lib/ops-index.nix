@@ -27,6 +27,7 @@ let
     "freeipa"
     "grafana"
     "attic"
+    "niks3"
     "rakazo"
     "stalwart"
   ];

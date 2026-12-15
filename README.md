@@ -975,7 +975,8 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `frappe` | `package`, `site`, `webThreads`, `settings` | A bench, local MariaDB and Redis, the site directory on JuiceFS, its secrets. |
 | `freeipa` | `hostname`, `domain`, `realm`, `privateIp4`, `image`, `authelia` | The upstream FreeIPA image under podman, a private address reachable only over WARP, optional Authelia as an OIDC provider, nightly upgrades. |
 | `grafana` | `hostname`, `loginName`, `adminGroup`, `editorGroup`, with `oidc.idp` | Grafana on whichever node Nomad picks, signed in through an identity provider's Authelia, reaching Loki and Prometheus through `network.hostAccess`. |
-| `attic` | `bucket`, `public`, `hostname`, `retentionDays`, `cache`, `hostOctet` | The cluster's binary cache ([The binary cache](#the-binary-cache)): an Attic server on whichever node Nomad picks, its NARs in a bucket of its own, its index in the app's dataset, and on every node the substituter, the push after each switch, and the proxy that finds it. One per cluster. |
+| `attic` | `bucket`, `public`, `hostname`, `retentionDays`, `cache`, `hostOctet` | **Deprecated**, replaced by `niks3`, and warns when used. The cluster's binary cache ([The binary cache](#the-binary-cache)): an Attic server on whichever node Nomad picks, its NARs in a bucket of its own, its index in the app's dataset, and on every node the substituter, the push after each switch, and the proxy that finds it. One per cluster. |
+| `niks3` | `hostname`, `caches.<cache>` (`bucket`, `push`, `retentionDays`, `priority`, `keyName`), `nodeCache`, `readRedirectTtl` | The site's binary caches ([Project caches](#project-caches)): a [niks3](https://github.com/Mic92/niks3) server per cache in one container on whichever node Nomad picks, each with its own bucket, database, signing key and OIDC rule, all at one hostname, each under a random path; and for `nodeCache`, on every node the substituter, the push after each switch, and the proxy that finds it. One per site. |
 | `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `devRestoreRecipients`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and the dev-restore dump, encrypted to a post-quantum age recipient, from the host. |
 | `rakazo` | `hostname`, `computers.provider`, `computers.max`, `computers.memoryMB`, `settings`, `package` | A [Rakazo](https://github.com/Avunu/rakazo-nix) server ([Rakazo](#rakazo)): rakazo-nix's api, worker and web, the web on a unix socket, a local PostgreSQL 18, one secret (the env file the server reads), the tunnel to that socket, signups off, no preview, and with `computers.provider = "incus"` each bot's computer as an unprivileged Incus container inside the app's own. |
 | `stalwart` | `hostname`, `domains`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, the web UI and JMAP on the tunnel, no preview. |
@@ -1221,6 +1222,10 @@ Generators run offline, so anything a third party issues is a `prompt`, filled o
 | `restic/password` | Every app's backup repositories, nightly and state. Never regenerate it: a new one opens none of them, and `avc` refuses to rotate it | Generated |
 | `backup-target/{access-key,secret-key}` | The backup target | `avc cloud apply` with `cloud.minio`, or prompt |
 | `backup-state-target/{access-key,secret-key}` | The state backup's target, only with `backup.state` | `avc cloud apply` when it is on OVH or the MinIO server, or prompt |
+| `cache-<cache>-signing/{secret,public}` | A `niks3` cache's signing key. The secret half in the caches' container; the public half is not a secret, is in the repository, and is what a project's flake (and, for the node cache, every node's `nix.conf`) trusts. A new one means every consumer trusts the new key | Generated |
+| `cache-<cache>-path/path` | The path a `niks3` cache is served under, 128 random bits: the read credential, also committed in every flake that uses the cache. Rotating it changes the cache's URL | Generated |
+| `cache-<cache>-admin/token` | A `niks3` cache's admin token: GC, pins, deleting. In the caches' container, and for the node cache on every node, which pushes with it. Never in CI | Generated |
+| `cache-<cache>-s3/{access-key,secret-key}` | A `niks3` cache's bucket, its own pair. In the caches' container | `avc cloud apply`, or prompt |
 | `cache-s3/{access-key,secret-key}` | The binary cache's bucket, only with an `attic` app. In the cache's container, on the node it runs on | `avc cloud apply`, or prompt |
 | `cache-token/hs256.key` | What the cache checks every token with, and what makes them: an HMAC key (HS256). In the cache's container. Regenerating it revokes every token: regenerate `cache-push` with it | Generated |
 | `cache-push/token` | Every node's token for the cache: pull and push on the one cache, nothing else. Made with `cache-token`, good for a year: `CacheTokenExpiring` warns a month ahead, and `avc secrets rotate cache-push` renews it | Generated |
@@ -1493,7 +1498,53 @@ To turn it on: `cloud` in the topology; `avc secrets provision` for `cloud-state
 
 Not made here: the Workers' own code and secrets (`wrangler deploy`), API tokens, Access applications and their policies, a WordPress site's R2 bucket, tunnel, DNS and edge rules (`wordpress-nix media provision` and `edge provision`, in the site's zone's account), the nightly backup's target unless it is on a MinIO server of `cloud.minio` (it is meant to be elsewhere, and only there is it ours to make), and the servers themselves.
 
+### Project caches
+
+One app of kind `niks3` serves every binary cache of the site, each a [niks3](https://github.com/Mic92/niks3) server of its own, at one hostname on the app's tunnel. A cache per client, a cache per layer repository (odoo-nix, frappe-nix, wordpress-nix and the other `*-nix` ones), and the nodes' own:
+
+```nix
+# apps/cache.nix
+{
+  niks3 = {
+    hostname = "cache.example.com";
+    caches = {
+      cluster = { };                                      # the nodes' (nodeCache)
+      odoo-nix.push = { repositories = [ "Avunu/odoo-nix" ]; events = [ "push" "schedule" ]; };
+      acme.push.ownerId = 1234567;                         # every repository of one GitHub owner
+      shop.push.repositories = [ "Avunu/shop" "Avunu/shop-theme" ];
+    };
+  };
+}
+```
+
+Then `avc cloud apply` (a bucket per cache and its key pair, and the app's tunnel as for any app) and `avc secrets provision` (`cache-<cache>-signing`, `-path`, `-admin`), which ships. A project then commits its cache, and the layers it builds on, in its flake:
+
+```nix
+nixConfig = {
+  extra-substituters = [
+    "https://cache.example.com/<cache-shop-path/path>"
+    "https://cache.example.com/<cache-odoo-nix-path/path>"
+  ];
+  extra-trusted-public-keys = [ "<cache-shop-signing/public>" "<cache-odoo-nix-signing/public>" ];
+};
+```
+
+CI reads it with `accept-flake-config = true`; a developer answers Nix's question once.
+
+- **One hostname, a path per cache.** `https://<hostname>/<path>/` is the cache: a substituter for `GET` and `HEAD`, and niks3's API under `<path>/api/`. Anything else is 404: `/`, a wrong path, the bare path. The path, 128 random bits (`cache-<cache>-path`), is the credential a reader needs and the only one: anyone with a project's flake has its cache, which is the point. nginx logs no access, and the path is written into its configuration when the container starts, never into the store. Cloudflare sees the URLs, as it sees every request on a tunnel: keep its request logs off, or count it among the holders.
+- **What a path does not protect.** A layer's path is in every flake that uses the layer, so it is as secret as the least private of them; layers hold builds of public sources. A NAR is read through a redirect to a presigned URL of the bucket (`readRedirectTtl`, an hour), which anyone holding it can use for that one object until it lapses, without the path.
+- **Who may push.** A GitHub Actions workflow, with its job's OIDC token for the cache's audience (`https://<hostname>/<cache>`): from a repository in `push.repositories`, or any repository of the owner with the numeric id `push.ownerId`; from a ref in `push.refs` (`refs/heads/main`); on an event in `push.events` (`push`). All three, always: the kind has no rule that binds less, and refuses one whose ref or claims match anything. A pull request, a fork or Dependabot never pushes. The workflow needs `id-token: write` and nothing else, no secret. Each cache's server has its own rule, its own database and its own key, so a project can only ever push to, and sign for, its own cache.
+- **What goes in.** What a project's CI pushes: whole closures, its dependencies from the layers included, so a project's cache never depends on a layer's retention.
+- **Retention.** niks3's GC, daily: a closure pushed more than `retentionDays` (30) ago, and not since, is dropped, and objects no closure holds leave the bucket. A layer's scheduled job pushes again what it keeps.
+- **The nodes' cache** (`nodeCache`, `cluster` when there is one) is what the Attic kind was: each node pushes the system it runs after every switch and daily (`cluster-cache-push`, with the cache's admin token), less any store path that is an encrypted secret and whatever refers to one, and reads it at its own loopback (port 8732) through HAProxy and the mesh (port 8733), the container at a fixed address in the node's app subnet (`network.hostOctet`, 9). With the cache on no node the port refuses connections and Nix builds. `CacheDown` and `CachePushStale` are its alerts.
+- **What is not backed up.** The buckets. The databases are dumped nightly with the app; a lost signing key is a new key every consumer must trust, so the secrets repository is its backup.
+- **Rotation.** `avc secrets rotate cache-<cache>-path` is a new URL: the old path answers 404 once the container restarts, and each flake commits the new one. `cache-<cache>-signing` is a new key, trusted by each consumer before the old is dropped. The OIDC rules change with the app's file and take effect when the container restarts.
+- **Offboarding.** Remove the cache from `caches`; its bucket stays (`prevent_destroy`) until it is removed from OpenTofu's state on purpose.
+
 ### The binary cache
+
+**Deprecated**: the `attic` kind warns when used and will be removed; [Project caches](#project-caches) replaces it.
+
 
 One app of kind `attic` gives the cluster a binary cache, an [Attic](https://github.com/zhaofengli/attic) server:
 
@@ -1867,6 +1918,7 @@ nix build --no-link "$(nix eval --raw .#checks.x86_64-linux.<name>.drvPath)^*"
 | `cloud-minio` | `cloud.minio`'s configuration applied, with the OpenTofu and provider `avc` runs and no network, to a PGSTY Silo server in a VM (nixpkgs no longer ships MinIO): an existing bucket adopted with `tofu import`, a second plan empty and a second apply keeping the nodes' secret, the outputs those of the write-back map, versioning and the lifecycle in place; restic's init, backup, prune, check and unlock with the nodes' key, which cannot delete a version, change the bucket's versioning, lifecycle or policy, or read the other bucket; and an operator account without admin rights failing the plan at the check that names it. |
 | `backup-roundtrip` | Backup, damage and restore against an S3 server, for PostgreSQL and MariaDB, in a VM; an app's `hostPostCommand` with the dumps staged, and its failure a partial run. |
 | `attic` | The binary cache on the fixture node, placed by Nomad: made with the site's signing key and unchanged by a second run; reached at the node's loopback through the mesh port; a pushed path deleted and substituted back, which takes the trusted signature; no configuring or pushing without a token, no configuring with a node's; the public face serving reads and refusing every write and the API; and with the cache stopped, a refused port, a build that goes ahead, a push that fails nothing, and a probe that says down. The fixture keeps NARs in a directory: S3 is not exercised. |
+| `niks3` | Three `niks3` caches in one container on the fixture node, against RustFS and a stand-in OIDC issuer: a server, a database and a bucket each, no path in the store or the arguments; the gateway serving each cache under its path and 404 for `/`, a wrong path and the bare path, 403 for a write to a read path; a push through the path taken with a token its rule names and refused for another repository, ref, event, audience and cache; two caches each holding only its own; a NAR read redirected to the bucket and substituted back only with the cache's key; the node cache at the loopback, a node's push substituted back, encrypted secrets and what refers to them left out; GC; and with the cache stopped, a refused port, a build that goes ahead and a push that fails nothing. And at evaluation, the rules it refuses. |
 | `app-state` | An app's local state following it between three VMs with real ZFS: replicas received whole and then incrementally, a move that loses nothing, a dead holder waited out and replaced from the newest copy any node has, its return with its own writes set aside, a legacy directory adopted where it is, and a new app not started empty while a node is silent. Also: a replica keeping its history when the running node destroys its own, the state backup taken by one replica, and its restore reaching every node. |
 | `install-boot` | The plain disk layout installs into a VM, reboots, and comes back. |
 | `cluster-single` | `node1`'s real machine module boots and walks the whole cold start, twice: secrets, networking, the mesh, etcd, encrypted JuiceFS on S3, Nomad with TLS and scoped tokens, every app's job, monitoring, the audit producers. Jobs register but aren't placed. About 5 GB of RAM. |

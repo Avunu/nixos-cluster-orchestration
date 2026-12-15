@@ -200,9 +200,9 @@ rec {
   statePort = 8731;
 
   # ── Binary cache ────────────────────────────────────────────────────────────
-  # modules/kinds/attic.nix. `cachePort` is each node's own loopback, where Nix asks;
+  # modules/kinds/niks3.nix (and the deprecated attic.nix). `cachePort` is each node's own loopback, where Nix asks;
   # `cacheMeshPort` is where a node passes requests on to the cache when the cache is
-  # one of its containers; `cacheGuestPort` is atticd, in that container.
+  # one of its containers; `cacheGuestPort` is the cache's nginx (or atticd), in that container.
   cachePort = 8732;
   cacheMeshPort = 8733;
   cacheGuestPort = 8080;
