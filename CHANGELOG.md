@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v2.2.0...v3.0.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* the `attic` kind is removed. A site with an attic app, even one switched off with `enable = false`, must delete it and serve the nodes' cache from a `niks3` app (`niks3.caches.cluster = { };`), then run `avc cloud apply` and `avc secrets provision`.
+
+### Features
+
+* niks3 binary caches, one per project at one hostname; remove the attic kind ([#85](https://github.com/Avunu/nixos-cluster-orchestration/issues/85)) ([42966de](https://github.com/Avunu/nixos-cluster-orchestration/commit/42966dea099239bf4562a1295368c4b148884e47))
+
+
+### Bug Fixes
+
+* **tests:** let the fence win the race against a slow container start ([#86](https://github.com/Avunu/nixos-cluster-orchestration/issues/86)) ([aad487f](https://github.com/Avunu/nixos-cluster-orchestration/commit/aad487f52c218977eb605490dbacd4639e2c2185))
+
 ## [2.2.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v2.1.0...v2.2.0) (2026-12-15)
 
 
