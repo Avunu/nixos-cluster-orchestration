@@ -9,8 +9,9 @@
 #
 # Where it differs from the other kinds:
 #
-#   - The tunnel's origin is the web server's loopback port, not a socket: the server
-#     has no socket mode. `probePath` is the one path that answers without signing in.
+#   - The tunnel's origin is a socket that systemd holds, not the server (rakazo-nix's
+#     `webSocketPath`), so a request that arrives while the web server restarts waits in
+#     it instead of failing. `probePath` is the one path that answers without signing in.
 #   - Everything on local disk is one dataset, so the app is one allocation and its state
 #     follows it: PostgreSQL, the server's state directory (DATA_DIR/appdata, which holds
 #     the bots' homes and files, and the pre-migrate database snapshots) and, with
@@ -32,8 +33,8 @@
 # runs its users' code belongs on a node of its own (`nomad.constraints`).
 #
 # What this asks of rakazo-nix: nixosModules.server, with services.rakazo-nix's
-# secretsFile, publicUrl, signups, computers.provider, computers.incus.maxComputers,
-# computer.memory, extraSettings and package.
+# secretsFile, publicUrl, webSocketPath, signups, computers.provider,
+# computers.incus.maxComputers, computer.memory, extraSettings and package.
 {
   inputs,
   lib,
@@ -44,7 +45,12 @@
 let
   inherit (lib) mkOption types;
 
-  # The web UI's port (services.rakazo-nix.webPort's default), where cloudflared reaches it.
+  # The web UI's socket (services.rakazo-nix.webSocketPath), where cloudflared reaches it.
+  # systemd creates it rakazo-web:rakazo-web 0660, in a directory of its own that is
+  # rakazo-web's, 0750: the connector gets in through the group.
+  webSocket = "/run/rakazo-web/web.sock";
+  # services.rakazo-nix.webPort's default. Nothing listens on it with the socket on; it is
+  # the Nomad service's port label only.
   webPort = 5173;
 
   # What the app itself needs, besides its bots' computers: the api, worker and web
@@ -139,6 +145,7 @@ in
                 # The five names the server reads, as an env file, from the app's secret.
                 secretsFile = "/run/secrets/env";
                 publicUrl = "https://${o.hostname}";
+                webSocketPath = webSocket;
                 signups.enable = false;
                 computers = {
                   inherit (o.computers) provider;
@@ -203,8 +210,9 @@ in
             # Conditions on the leaves, not on `tunnel` (see kinds/odoo.nix).
             tunnel = {
               ingress = lib.mkIf (config.tunnel.id != "") {
-                ${o.hostname} = "http://127.0.0.1:${toString webPort}";
+                ${o.hostname} = "unix:${webSocket}";
               };
+              socketGroups = lib.mkIf (config.tunnel.id != "") [ "rakazo-web" ];
               probePath = lib.mkDefault "/api/auth/ok";
             };
 

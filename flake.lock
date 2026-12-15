@@ -331,6 +331,32 @@
         "type": "github"
       }
     },
+    "devops-nix": {
+      "inputs": {
+        "flake-parts": [
+          "rakazo-nix",
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "rakazo-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797168223,
+        "narHash": "sha256-gvbdmdoxqG64c61pwfdMFrn0BkCCLSgJ+uScxB/y378=",
+        "owner": "Avunu",
+        "repo": "devops-nix",
+        "rev": "b663e66a5c23d52f2c244b29c05999d6b5a7a060",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Avunu",
+        "ref": "release",
+        "repo": "devops-nix",
+        "type": "github"
+      }
+    },
     "devshell": {
       "inputs": {
         "nixpkgs": [
@@ -2195,32 +2221,6 @@
     "python-devops-nix_3": {
       "inputs": {
         "flake-parts": [
-          "rakazo-nix",
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "rakazo-nix",
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796831094,
-        "narHash": "sha256-wy6hU6G+zpOTXla+X6k4LptwP2W3OUkPn56S7+mDs8Q=",
-        "owner": "Avunu",
-        "repo": "python-devops-nix",
-        "rev": "b6ca2e6978ff985d743ab95bfe0c838e2a253eb7",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Avunu",
-        "ref": "release",
-        "repo": "python-devops-nix",
-        "type": "github"
-      }
-    },
-    "python-devops-nix_4": {
-      "inputs": {
-        "flake-parts": [
           "wordpress-nix",
           "flake-parts"
         ],
@@ -2264,6 +2264,7 @@
     "rakazo-nix": {
       "inputs": {
         "devenv": "devenv_3",
+        "devops-nix": "devops-nix",
         "flake-parts": [
           "flake-parts"
         ],
@@ -2271,15 +2272,14 @@
           "nixpkgs"
         ],
         "pnpm2nix": "pnpm2nix_3",
-        "python-devops-nix": "python-devops-nix_3",
         "rakazo": "rakazo"
       },
       "locked": {
-        "lastModified": 1797016920,
-        "narHash": "sha256-vTXMg5Z1qkV1r52A5mehdH9J1aFDuRi1V1Vq624gGGo=",
+        "lastModified": 1797336126,
+        "narHash": "sha256-/AKIvnXqQMI0YcGcmQT3nn3N9kw6hxO2sjrrxIo5PXI=",
         "owner": "Avunu",
         "repo": "rakazo-nix",
-        "rev": "c03013d8e0d8270b89acdf50b70f43eaad0bb971",
+        "rev": "0f84a3691ab9eabbb3a1356e414f09c6440fc56b",
         "type": "github"
       },
       "original": {
@@ -2666,7 +2666,7 @@
         "nixpkgs": [
           "nixpkgs"
         ],
-        "python-devops-nix": "python-devops-nix_4"
+        "python-devops-nix": "python-devops-nix_3"
       },
       "locked": {
         "lastModified": 1796862012,
