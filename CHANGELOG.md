@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.2.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v2.1.0...v2.2.0) (2026-12-15)
+
+
+### Features
+
+* **nomad:** P-384 PKI, and a CA rollover with no hard cut ([#75](https://github.com/Avunu/nixos-cluster-orchestration/issues/75)) ([53c7030](https://github.com/Avunu/nixos-cluster-orchestration/commit/53c70309aed39ac52bd93bdfc824c77331f01340))
+* **template:** one flake-update pull request per input, merged on its own ([#81](https://github.com/Avunu/nixos-cluster-orchestration/issues/81)) ([a095e7e](https://github.com/Avunu/nixos-cluster-orchestration/commit/a095e7e6d914e24e4be2411ce67a69af6f365eb6))
+
+
+### Bug Fixes
+
+* **deps:** rakazo-nix 0f84a36, and the rakazo kind serves its web UI on a socket ([#84](https://github.com/Avunu/nixos-cluster-orchestration/issues/84)) ([1beb38b](https://github.com/Avunu/nixos-cluster-orchestration/commit/1beb38be9f4bb1e3e249959d842135b0eac2cb3f))
+* reboot waits for the release handover; HAProxy not stopped first by a switch ([#80](https://github.com/Avunu/nixos-cluster-orchestration/issues/80)) ([bfec746](https://github.com/Avunu/nixos-cluster-orchestration/commit/bfec74625df076d449f8ba4ab128539b2f2cff45))
+* **tests:** the cluster test waits for the pinned app's new allocation ([#83](https://github.com/Avunu/nixos-cluster-orchestration/issues/83)) ([6d30793](https://github.com/Avunu/nixos-cluster-orchestration/commit/6d30793e5eb4e363159c922baea38587109a8ec0))
+
 ## [2.1.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v2.0.0...v2.1.0) (2026-12-14)
 
 
