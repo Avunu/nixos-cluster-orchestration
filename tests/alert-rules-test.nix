@@ -345,19 +345,6 @@ let
         "0+60x5000"
       ]
     ] "80h" none)
-    # 0 is a token that lapsed at the epoch; 1e9 lapses decades after the test's clock.
-    (case "CacheTokenExpiring" [
-      [
-        ''cluster_cache_token_expiry_timestamp_seconds{instance="n"}''
-        "0x200"
-      ]
-    ] "2h" [ (crit "warning") ])
-    (case "CacheTokenExpiring" [
-      [
-        ''cluster_cache_token_expiry_timestamp_seconds{instance="n"}''
-        "1000000000x200"
-      ]
-    ] "2h" none)
     # The state backup is one node's job per app, and that node changes: the newest counts.
     (case "StateBackupStale"
       [

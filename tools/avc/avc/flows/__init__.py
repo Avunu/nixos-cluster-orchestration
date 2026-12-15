@@ -11,5 +11,6 @@ group("boot", "Boot", 50)
 group("audit", "Audit trail", 60)
 group("ci", "Pipeline", 70)
 group("cloud", "Providers (OpenTofu)", 80)
+group("cache", "Binary caches", 90)
 
-from avc.flows import apps, audit, boot, ci, cloud, deploy, sites, status, secrets  # noqa: E402, F401
+from avc.flows import apps, audit, boot, cache, ci, cloud, deploy, sites, status, secrets  # noqa: E402, F401

@@ -59,7 +59,7 @@ let
     stateMount = "/state";
     cloneRoot = "/state-preview";
     # What a built preview is pushed with, when the site has a binary cache
-    # (modules/kinds/attic.nix).
+    # (modules/kinds/niks3.nix).
     cachePush = config.cluster.cache.pushCommand or null;
     # Started, and waited for, before a preview is built: the build fetches the site
     # and the pull request's commit with this node's GitHub tokens

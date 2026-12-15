@@ -32,6 +32,8 @@ class Index:
     # What the site fetches from GitHub that its flake.lock does not name
     # (lib/github-repos.nix): what github-repos.json must say.
     github_repos: tuple[str, ...] = ()
+    # The binary caches (lib/ops-index.nix `caches`): None when no app serves them.
+    caches: dict[str, Any] | None = None
 
     def apps_using(self, generator: str) -> list[App]:
         return [a for a in self.apps.values() if generator in a.generators]
@@ -55,6 +57,7 @@ def parse_index(data: dict[str, Any]) -> Index:
         nodes=data["nodes"],
         apps=apps,
         github_repos=tuple(data.get("githubRepos", [])),
+        caches=data.get("caches"),
     )
 
 

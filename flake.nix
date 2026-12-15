@@ -135,8 +135,8 @@
         apps = ./modules/apps.nix;
         freeipa = ./modules/kinds/freeipa.nix;
         grafana = ./modules/kinds/grafana.nix;
-        # The cluster's binary cache, and every node's use of it.
-        attic = ./modules/kinds/attic.nix;
+        # The site's binary caches, one niks3 server per project, at one hostname.
+        niks3 = ./modules/kinds/niks3.nix;
         odoo = ./modules/kinds/odoo.nix;
         frappe = ./modules/kinds/frappe.nix;
         wordpress = ./modules/kinds/wordpress.nix;
@@ -944,11 +944,13 @@
             }
           );
 
-          # The binary cache: placed by Nomad, filled by a push, read back by
-          # substitution, read-only from outside, and never needed (tests/attic.nix).
-          checks.attic = detach (
+          # The site's binary caches: two niks3 servers in one container, each under its
+          # own path at one hostname, pushed to with OIDC by the rules it declares and
+          # nothing else, read back through a redirect to S3, and the nodes' own cache on
+          # the mesh (tests/niks3.nix).
+          checks.niks3 = detach (
             _:
-            import ./tests/attic.nix {
+            import ./tests/niks3.nix {
               inherit pkgs lib;
               mkSite = mkFixtureCluster;
               topology = fixtureTopology;
