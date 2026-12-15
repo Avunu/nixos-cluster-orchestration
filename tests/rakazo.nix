@@ -61,11 +61,18 @@ let
         && !rk.cloudflare.enable;
     }
     {
-      name = "the tunnel's origin is the web port, probed on the path that answers without signing in";
+      name = "the tunnel's origin is the web socket systemd holds, which the connector reaches through the web group, probed on the path that answers without signing in";
       ok =
-        app.tunnel.ingress == {
-          "rakazo.example.com" = "http://127.0.0.1:5173";
-        }
+        rk.webSocketPath == "/run/rakazo-web/web.sock"
+        &&
+          app.tunnel.ingress == {
+            "rakazo.example.com" = "unix:/run/rakazo-web/web.sock";
+          }
+        && app.tunnel.socketGroups == [ "rakazo-web" ]
+        && guest.systemd.sockets.rakazo-web.socketConfig.ListenStream == "/run/rakazo-web/web.sock"
+        &&
+          lib.elem "rakazo-web"
+            guest.systemd.services."cloudflared-tunnel-${app.tunnel.id}".serviceConfig.SupplementaryGroups
         && app.tunnel.probePath == "/api/auth/ok"
         && app.service.port == 5173
         && app.tier == "monolith";
