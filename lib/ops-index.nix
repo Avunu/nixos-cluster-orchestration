@@ -26,7 +26,6 @@ let
     "frappe"
     "freeipa"
     "grafana"
-    "attic"
     "niks3"
     "rakazo"
     "stalwart"
@@ -101,6 +100,37 @@ in
       ci.enabled = cfg.cluster.ci.enable;
     }
   ) topology.nodes;
+
+  # The site's binary caches (modules/kinds/niks3.nix), for `avc cache`: the app that
+  # serves them, its hostname, and each cache's bucket, key name and push rule. Not the
+  # paths: they are secrets, which avc reads from the repository when asked to.
+  caches =
+    let
+      served = lib.filterAttrs (_: a: (a.niks3 or null) != null) apps;
+    in
+    if served == { } then
+      null
+    else
+      let
+        app = lib.head (lib.attrNames served);
+        n = served.${app}.niks3;
+      in
+      {
+        inherit app;
+        inherit (n) hostname nodeCache;
+        caches = lib.mapAttrs (_: c: {
+          inherit (c) bucket keyName retentionDays;
+          push = {
+            inherit (c.push)
+              repositories
+              ownerId
+              refs
+              events
+              audience
+              ;
+          };
+        }) n.caches;
+      };
 
   apps = lib.mapAttrs (name: a: {
     kind = lib.findFirst (k: (a.${k} or null) != null) null kinds;
