@@ -430,7 +430,13 @@ pkgs.testers.runNixOSTest {
             # By the fence's own scoped token, through the apps namespace. Mutant
             # `fence-no-namespace` drops the namespace from its query: the token is then
             # refused, so the fence fences nothing, and this must notice.
-            node3.succeed("systemctl start container@pinned.service")
+            # The fence can stop the container while it is still starting, on a slow host,
+            # and `systemctl start` then fails: that is the fence winning the race, not a
+            # failure, so the start's exit status is not checked. Only the fence's log lines
+            # from this start count, so an earlier fencing cannot pass a start that failed
+            # for another reason.
+            since = node3.succeed("date +%s").strip()
+            node3.execute("systemctl start container@pinned.service")
             stopped = False
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
@@ -439,7 +445,7 @@ pkgs.testers.runNixOSTest {
                     break
                 time.sleep(3)
             fenced = node3.execute(
-                "journalctl -u nomad-fence.service --no-pager | grep -q 'fencing orphan container@pinned'"
+                f"journalctl -u nomad-fence.service --no-pager --since @{since} | grep -q 'fencing orphan container@pinned'"
             )[0] == 0
             last = node3.execute("journalctl -u nomad-fence.service --no-pager -n 5 -o cat")[1].strip()
             print(f"fence-stops-orphan: stopped={stopped} fence-logged-it={fenced}")
