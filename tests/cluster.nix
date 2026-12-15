@@ -402,11 +402,22 @@ pkgs.testers.runNixOSTest {
 
         with subtest("the app held to node2 runs there only, with its secret and local state"):
             def pinned_on_node2(_):
+                # Settled, not just running: one allocation pending or running, and that
+                # one running, meant to, and of the job's current version. Right after a
+                # registration the old allocation can still be running while Nomad stops
+                # it, and its replacement only received.
+                job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
                 allocs = nomad_api(node1, NODE1, f"/v1/job/app-pinned/allocations?namespace={NS}")
-                running = [a for a in allocs if a["ClientStatus"] == "running"]
-                return len(running) == 1 and running[0]["NodeName"] == "node2"
-            retry(pinned_on_node2, timeout_seconds=300)
-            node2.wait_for_unit("container@pinned.service", timeout=300)
+                live = [a for a in allocs if a["ClientStatus"] in ("pending", "running")]
+                return (len(live) == 1 and live[0]["ClientStatus"] == "running" and live[0]["DesiredStatus"] == "run"
+                        and live[0]["JobVersion"] == job["Version"] and live[0]["NodeName"] == "node2")
+            def pinned_runs_on_node2():
+                retry(pinned_on_node2, timeout_seconds=300)
+                # Not wait_for_unit: an allocation is running once its runner is, which is
+                # before the runner has asked for the container, and wait_for_unit gives up
+                # on a unit that is inactive with no job queued.
+                node2.wait_until_succeeds("systemctl is-active --quiet container@pinned.service", timeout=300)
+            pinned_runs_on_node2()
             node2.wait_until_succeeds("test -s /state/clients/pinned/started", timeout=120)
             node2.succeed(
                 "test \"$(nixos-container run pinned -- cat /run/secrets/token)\""
@@ -592,8 +603,7 @@ pkgs.testers.runNixOSTest {
             # takes it for a second argument.
             node1.succeed(f"NOMAD_TOKEN={NOMAD_TOKEN} nomad job start -detach -address=https://{NODE1}:4646"
                           f" -namespace={NS} app-pinned")
-            retry(pinned_on_node2, timeout_seconds=300)
-            node2.wait_for_unit("container@pinned.service", timeout=300)
+            pinned_runs_on_node2()
             job = nomad_api(node1, NODE1, f"/v1/job/app-pinned?namespace={NS}")
             assert job["Stop"] is False and "drift" not in (job.get("Meta") or {}), job.get("Meta")
             # And that stop is kept for as long as it lasts: Nomad's default would collect
@@ -610,8 +620,7 @@ pkgs.testers.runNixOSTest {
             node3.succeed("systemctl restart nomad-bootstrap.service")
             said = node3.succeed(f"journalctl -q -o cat --no-pager --after-cursor='{mark}' -u nomad-bootstrap")
             assert "app-pinned is not registered: registering it" in said and "app-probe" not in said, said
-            retry(pinned_on_node2, timeout_seconds=300)
-            node2.wait_for_unit("container@pinned.service", timeout=300)
+            pinned_runs_on_node2()
 
         with subtest("voters-hold-acl-state-in-raft: the documented limit (design D6)"):
             # Every voter replicates the ACL tables, secrets included, so root on any
@@ -958,8 +967,7 @@ pkgs.testers.runNixOSTest {
             if took is None:
                 node2.succeed("systemctl stop container@pinned.service")
             register_again()
-            retry(pinned_on_node2, timeout_seconds=300)
-            node2.wait_until_succeeds("systemctl is-active --quiet container@pinned.service", timeout=300)
+            pinned_runs_on_node2()
             control("stop-during-start",
                     "ActiveState=activating" in starting and took is not None and took <= 30 and said,
                     detail)
