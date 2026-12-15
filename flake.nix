@@ -920,7 +920,8 @@
           checks.cluster = detach (_: clusterTest { });
 
           # Nomad's PKI without booting anything: the real generators' certificates, their
-          # names, chain, validity, the gossip file, and a minted JWT.
+          # names, chain, validity, the gossip file, a minted JWT, and a CA rollover's
+          # stages.
           checks.nomad-pki = detach (
             _:
             import ./tests/nomad-pki.nix {
@@ -930,6 +931,16 @@
                 fixtureCluster
                 fixtureTopology
                 ;
+              rolloverCluster =
+                stage:
+                mkFixtureCluster (
+                  fixtureTopology
+                  // {
+                    security = fixtureTopology.security // {
+                      nomadCaRollover = stage;
+                    };
+                  }
+                );
             }
           );
 

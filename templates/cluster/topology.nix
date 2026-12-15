@@ -68,6 +68,8 @@
   security = {
     # initrdSshPort = 2222;    # not 22: the initrd host key is a different key.
     # nomadTlsRotation = 0;    # bump to reissue every Nomad agent certificate.
+    # nomadCaRollover = null;  # "trust", then "issue", then null: a new Nomad CA
+    #                          # with no hard cut (the library's README).
   };
 
   # Every node rebuilds itself from this flake on this timer.

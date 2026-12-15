@@ -12,7 +12,17 @@
 #   - Every agent certificate also carries `IP:<controlIp>`, because HTTP clients
 #     (curl, Prometheus, the CLI) reach the API at that address and verify it.
 #   - EKU is serverAuth and clientAuth on every certificate: an agent is both.
-#   - The CA is P-256 ECDSA. Ed25519 broke a TLS peer elsewhere in the stack.
+#   - The CA and every certificate are P-384 ECDSA, signed with SHA-384. Not Ed25519:
+#     Nomad's own TLS setup refuses any key that is not RSA or ECDSA
+#     (helper/tlsutil getSignatureAlgorithm), so an Ed25519 agent never starts. P-384
+#     over P-256 for margin: the CA is the one long-lived signing key here (ten years).
+#     Every consumer takes it: Nomad, its CLI and Prometheus (Go crypto/tls), curl and
+#     Python's ssl (OpenSSL). It is not post-quantum: no TLS stack these use signs with
+#     ML-DSA yet. Key exchange is the stack's own (Go's default, X25519MLKEM768 under
+#     TLS 1.3, which Nomad does not override).
+#   - A cluster made before the move has a P-256 CA. Nothing regenerates a CA by
+#     itself; `security.nomadCaRollover` (below) moves it to a new one without a
+#     hard cut.
 #   - The region is fixed as `global` (modules/cluster-common.nix). Changing it
 #     invalidates every certificate.
 #
@@ -28,6 +38,39 @@ rec {
   # agents first. Nothing renews on age: `security.nomadTlsRotation` forces it.
   caDays = 3650;
   certDays = 825;
+
+  # ── Moving to a new CA without a hard cut ─────────────────────────────────────
+  # `topology.security.nomadCaRollover`, in this order, each deployed to every node
+  # before the next:
+  #   "trust"  a second CA (`nomad-ca-next`) is made, and every peer trusts both:
+  #            its `trust.crt` is the old CA and the new one. Certificates are still
+  #            the old CA's.
+  #   "issue"  every certificate is reissued by the new CA. Still both trusted, so a
+  #            node that has not switched yet and one that has verify each other.
+  #   null     the new CA's files are copied over `nomad-ca`'s, and only it is
+  #            trusted. Certificates are reissued once more, by the same key.
+  # README, "Upgrading a running cluster", has the operator's steps.
+  rolloverStages = [
+    "trust"
+    "issue"
+  ];
+  caRollover = topology: topology.security.nomadCaRollover or null;
+  # The generator whose key signs agent certificates.
+  issuerOf = topology: if caRollover topology == "issue" then "nomad-ca-next" else "nomad-ca";
+  # The file every peer verifies against: the bundle while a rollover is on, the CA
+  # otherwise. Decided by what is declared, so a consumer needs only the generators.
+  trustOf =
+    generators:
+    if generators ? nomad-ca-next then
+      {
+        gen = "nomad-ca-next";
+        file = "trust.crt";
+      }
+    else
+      {
+        gen = "nomad-ca";
+        file = "ca.crt";
+      };
 
   agentName = isServer: if isServer then serverName else clientName;
   agentSans =
@@ -56,7 +99,8 @@ rec {
   cliTlsFor =
     generators:
     let
-      caCert = generators.nomad-ca.files."ca.crt".path;
+      trust = trustOf generators;
+      caCert = generators.${trust.gen}.files.${trust.file}.path;
       clientCert = generators.nomad-tls.files."cli.crt".path;
       clientKey = generators.nomad-tls.files."cli.key".path;
     in
@@ -107,7 +151,7 @@ rec {
   # Bash. Needs openssl and coreutils on PATH. Each function works in a directory of
   # its own, so it can run in a generator's sandbox, a build, or a VM.
   #
-  #   make_ca <ca.key> <ca.crt> <days>
+  #   make_ca <ca.key> <ca.crt> <days>         a P-384 CA
   #   issue <out-basename> <CN> <SANs>      writes $pki_out/<out-basename>.{key,crt},
   #                                         signed by $pki_ca_crt/$pki_ca_key, valid
   #                                         $pki_days days
@@ -116,8 +160,8 @@ rec {
   #   mint_jwt <role> <node> <aud> <keyfile> <days>   an RS256 JWT, on stdout
   functions = ''
     make_ca() {
-      openssl ecparam -genkey -name prime256v1 -noout -out "$1"
-      openssl req -x509 -new -key "$1" -sha256 -days "$3" -subj "/CN=cluster Nomad CA" \
+      openssl ecparam -genkey -name secp384r1 -noout -out "$1"
+      openssl req -x509 -new -key "$1" -sha384 -days "$3" -subj "/CN=cluster Nomad CA" \
         -addext "basicConstraints=critical,CA:TRUE" \
         -addext "keyUsage=critical,keyCertSign,cRLSign" \
         -out "$2"
@@ -126,12 +170,12 @@ rec {
     issue() {
       local work
       work=$(mktemp -d)
-      openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+      openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
         -keyout "$pki_out/$1.key" -subj "/CN=$2" -out "$work/req.csr"
       printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth,clientAuth\n' "$3" > "$work/ext"
       # A random serial per certificate: -CAcreateserial with a fresh serial file.
       openssl x509 -req -in "$work/req.csr" -CA "$pki_ca_crt" -CAkey "$pki_ca_key" \
-        -CAcreateserial -CAserial "$work/serial" -days "$pki_days" -sha256 \
+        -CAcreateserial -CAserial "$work/serial" -days "$pki_days" -sha384 \
         -extfile "$work/ext" -out "$pki_out/$1.crt"
       rm -rf "$work"
     }
@@ -143,8 +187,10 @@ rec {
     }
 
     # The login JWTs' signing key. RSA, because Nomad's JWT auth method refuses EdDSA.
+    # 3072 bits, not 2048: it is long-lived (until someone rotates `nomad-jwt`), and
+    # RS256 verifies any size. A key made before stays 2048 until that rotation.
     make_jwt_key() {
-      openssl genpkey -algorithm rsa -pkeyopt rsa_keygen_bits:2048 -out "$1"
+      openssl genpkey -algorithm rsa -pkeyopt rsa_keygen_bits:3072 -out "$1"
       openssl pkey -in "$1" -pubout -out "$2"
     }
 
