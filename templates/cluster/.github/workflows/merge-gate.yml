@@ -9,6 +9,16 @@
 # (README.md says what that costs). Then auto-merge, avc's and flake-update.yml's alike,
 # waits for the checks and never merges a red run.
 #
+# A pull request of flake-update.yml's (flake-update/<input>) made again on a `main` that
+# moved only outside its input carries the pass of its previous head instead of building
+# again: `prior` checks, with main's .github/flake-update.sh, that the new head names that
+# head (`Merge-gate-carried-from:`), that flake.lock alone differs from it and the input's
+# closure in the lock not at all, and through the API that merge-gate succeeded there on
+# this repository's own pull request. Then every build job is skipped, which GitHub
+# reports to a required check as success, and `merge-gate` passes on `prior`'s word.
+# Anything else, and every other branch, builds everything. flake-update.yml's `merge`
+# checks a carried pass again before it merges.
+#
 # Runs on a self-hosted runner with KVM (the boot tests are VMs that boot VMs' disks):
 # Nix with flakes, a nix-daemon with `system-features = kvm nixos-test` (it runs the VMs; the
 # runner unit's sandbox may hide /dev/kvm from the job itself), 16 GB of RAM. Each step
@@ -39,10 +49,47 @@ concurrency:
 # a fork is given no secret, so it reads public repositories only too.
 
 jobs:
+  # Whether this run carries a pass already made (above). Never fails the gate by itself:
+  # a check it cannot make is "no", and everything builds.
+  prior:
+    runs-on: [self-hosted, linux, x64, kvm]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      carried: ${{ steps.carry.outputs.carried }}
+    steps:
+      # main's script (the pull request's base), never the branch's.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+      - id: carry
+        name: A pass this head carries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.head_ref }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          OWN: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          carried=false
+          case "$EVENT $OWN $BRANCH" in
+            "pull_request true flake-update/"*)
+              if nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh carried "$BRANCH" "$SHA"; then
+                carried=true
+              fi
+              ;;
+          esac
+          echo "carried: $carried"
+          echo "carried=$carried" >> "$GITHUB_OUTPUT"
+
   # The library's boot tests, as this lock resolves the library and its inputs
   # (flake.nix re-exports them). A nixpkgs, agenix, Lanzaboote or library bump that breaks
   # an encrypted node's boot fails here, before any node has it.
   boot-install:
+    needs: prior
+    if: needs.prior.outputs.carried != 'true'
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 120
     steps:
@@ -60,6 +107,8 @@ jobs:
           nix build --no-link --print-build-logs --max-jobs 1 "$drv^*"
 
   boot-fallback:
+    needs: prior
+    if: needs.prior.outputs.carried != 'true'
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 120
     steps:
@@ -78,6 +127,8 @@ jobs:
 
   # One Bedrock site booted by the wordpress kind, at this lock's wordpress-nix.
   wordpress-site-smoke:
+    needs: prior
+    if: needs.prior.outputs.carried != 'true'
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 120
     steps:
@@ -96,6 +147,8 @@ jobs:
 
   # Every project input follows the library's payload flake, with no nixpkgs of its own.
   project-inputs-follow:
+    needs: prior
+    if: needs.prior.outputs.carried != 'true'
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 30
     steps:
@@ -114,6 +167,8 @@ jobs:
   # The boot tests prove the library's nixpkgs; the nodes build on this flake's. They are
   # the same store path only if one follows the other.
   nixpkgs-follows-library:
+    needs: prior
+    if: needs.prior.outputs.carried != 'true'
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 30
     steps:
@@ -133,6 +188,8 @@ jobs:
   # and the cluster-ci Worker believes the committed file. It must be what the
   # configuration fetches: `avc ci repos` writes it.
   github-repos:
+    needs: prior
+    if: needs.prior.outputs.carried != 'true'
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 30
     steps:
@@ -149,6 +206,8 @@ jobs:
           nix build --no-link --print-build-logs "$drv^*"
 
   nodes:
+    needs: prior
+    if: needs.prior.outputs.carried != 'true'
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 30
     outputs:
@@ -195,16 +254,21 @@ jobs:
           nix build --no-link --print-build-logs --max-jobs 1 "$drv^*"
 
   merge-gate:
-    needs: [boot-install, boot-fallback, wordpress-site-smoke, project-inputs-follow, nixpkgs-follows-library, github-repos, nodes, toplevel]
+    needs: [prior, boot-install, boot-fallback, wordpress-site-smoke, project-inputs-follow, nixpkgs-follows-library, github-repos, nodes, toplevel]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Every job succeeded
+      - name: Every job succeeded, or a pass is carried
         env:
           RESULTS: ${{ toJSON(needs) }}
-        # Anything but success fails, a skipped or cancelled job included.
+        # Anything but success fails, a skipped or cancelled job included, unless `prior`
+        # succeeded and carried a pass, which is why the others skipped.
         run: |
           echo "$RESULTS"
+          if jq -e '.prior.result == "success" and .prior.outputs.carried == "true"' <<<"$RESULTS" >/dev/null; then
+            echo "merge-gate: a pass on an earlier head carried (the prior job's log names it)"
+            exit 0
+          fi
           jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$RESULTS" >/dev/null || {
             echo "merge-gate: a job did not succeed (failed, cancelled or skipped)" >&2
             exit 1

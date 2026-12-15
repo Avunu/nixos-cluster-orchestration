@@ -1,27 +1,61 @@
 #!/usr/bin/env bash
-# The steps of .github/workflows/flake-update.yml, as one script so they can be tested
-# without GitHub (the library's tests/ci-workflows.nix runs them against stub nix and gh,
-# and a local remote).
+# The steps of .github/workflows/flake-update.yml and the `prior` job of merge-gate.yml,
+# as one script so they can be tested without GitHub (the library's
+# tests/ci-workflows.nix runs them against stub nix and gh, and a local remote).
 #
-#   flake-update.sh update            every branch-following input but the held ones,
-#                                     on flake-auto-update, as one pull request; the
-#                                     library alone, on flake-update/cluster
-#   flake-update.sh split BRANCH URL  merge-gate failed on BRANCH (run URL): one pull
-#                                     request per input that moved there, each on
-#                                     flake-update/<input> (git cannot hold a branch
-#                                     under flake-auto-update/ beside that branch);
-#                                     when only one did, or BRANCH is one of those, an
-#                                     issue and a proposed hold
-#   flake-update.sh refresh           main moved: each open update pull request
-#                                     (flake-update/<input>, then flake-auto-update),
-#                                     made again on main. A branch merges only when it
-#                                     is up to date (branch protection's rule, and
-#                                     `merge`'s below), and auto-merge does not update
-#                                     one, so after the first of them merged the others
-#                                     would wait forever
-#   flake-update.sh merge BRANCH SHA  merge-gate passed on BRANCH at SHA: its pull
-#                                     request merged, if SHA is still its head and is
-#                                     up to date with main. Needs no branch protection
+# Every input that follows a branch is its own pull request, from flake-update/<input>,
+# which moves that input's lock nodes and nothing else, and merges on its own gate.
+#
+#   flake-update.sh plan EVENT [NAMES]  which inputs this run syncs, as a JSON list for
+#                                       the workflow's matrix: NAMES (space-separated,
+#                                       the Worker's dispatch) when given; on `push`
+#                                       (main moved) each input with an open update pull
+#                                       request; otherwise (the weekly schedule, or a
+#                                       dispatch naming none) every input that follows a
+#                                       branch and is not held, and every one with an
+#                                       open pull request
+#   flake-update.sh sync NAME           one input, on flake-update/NAME, made on main:
+#                                       `nix flake update NAME`, then a pull request
+#                                       naming the input, its old and new revision and
+#                                       the commits between them. A held input's pull
+#                                       request is closed, one main already has is
+#                                       closed, and one whose branch already holds this
+#                                       update on this main is left alone
+#   flake-update.sh blame BRANCH URL    merge-gate failed on flake-update/NAME (run
+#                                       URL): an issue, and a pull request proposing to
+#                                       hold NAME, for a person to merge
+#   flake-update.sh carried BRANCH SHA  exit 0, printing the run, when a merge-gate pass
+#                                       on the commit SHA names as carried from still
+#                                       holds for SHA (below); exit 1 otherwise
+#   flake-update.sh merge BRANCH SHA RUN_ID
+#                                       merge-gate run RUN_ID passed on BRANCH at SHA:
+#                                       its pull request merged, if SHA is still its head
+#                                       and up to date with main. Needs no branch
+#                                       protection
+#   flake-update.sh closure LOCK NAME   NAME's closure in LOCK, as `carried` compares it
+#
+# A pass that still holds. When main moves, `sync` makes each open update branch again
+# on it (a branch merges only up to date, and neither auto-merge nor `merge` updates
+# one), and the new head would run the whole gate again. It need not when what the gate
+# built is unchanged for this input: the new head differs from the old one in flake.lock
+# alone (no .nix, topology, workflow or other file of main's moved), and the input's
+# closure in the lock is the same (its node and every node reachable from it, follows
+# resolved, compared by content, so a node renamed by an unrelated change is still the
+# same node). Then `sync` writes the old head into the new commit's message
+# (`Merge-gate-carried-from: <sha>`), and merge-gate's `prior` job, with main's copy of
+# this script, checks it again: the content as above, and through the API, a merge-gate
+# run of this repository's own pull request (not a fork's, not a dispatch) that
+# succeeded on that very commit. Only then are its build jobs skipped, which GitHub
+# reports as success to a required check. `merge` checks the same once more before it
+# merges a head whose gate skipped anything. The line in the message is only a pointer:
+# whoever can push a branch can write it, and gains nothing, since every check is made
+# on what git and the API say, never on what the message claims.
+#
+# What that costs: two inputs that each passed alone are not built together before they
+# deploy. The second merges on the gate it passed beside the first's old revision. The
+# canary still takes every new boot stack first, and an input whose closure shares a
+# node with the other (a project following the library's payload, and the library) is
+# gated again, since its closure changed.
 #
 # `.github/flake-update-hold` holds inputs out of the update: one name per line, each
 # with a comment saying why (`site-acme  # fails the merge gate: <url>`). Remove the
@@ -29,20 +63,29 @@
 # keeps this site on the release it has.
 #
 # Run from the repository's root, with git configured to push, GH_TOKEN set, and nix
-# and gh on PATH.
+# and gh on PATH. GH_READ_TOKEN, if set, is used instead for the Actions API (a token
+# with actions: read; the job's own).
 set -euo pipefail
 
 HOLD=.github/flake-update-hold
 BASE=${BASE:-main}
-# The library's input, which follows its `release` branch. It never joins the batch: a
-# release changes every node's boot stack, so it is one reviewable pull request of its
-# own, which the merge gate and then the canary judge by themselves.
+# The library's input, which follows its `release` branch: a pull request of its own
+# like every other input, whose body says so.
 LIBRARY=${LIBRARY:-cluster}
-CURRENT=0
+# merge-gate's workflow file: a carried pass must be one of its runs.
+GATE_PATH=${GATE_PATH:-.github/workflows/merge-gate.yml}
+TRAILER=Merge-gate-carried-from
 
 die() {
   echo "flake-update: $*" >&2
   exit 1
+}
+
+# A flake input's name as this script accepts it: also a branch name's last part, a
+# concurrency group's and a matrix entry's, so nothing that git, a shell or GitHub's
+# expressions read otherwise, and never a leading `-`, which nix would take for an option.
+valid_name() {
+  [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]
 }
 
 # The names held, one per line: comments and blank lines dropped.
@@ -72,6 +115,33 @@ node_of() {
   jq -cS --arg n "$2" '(.nodes[.root].inputs[$n]) as $k | if $k == null then null else .nodes[$k].locked end' "$1"
 }
 
+# An input's closure in a lock: its node, and every node reachable from it, each input
+# that follows a path resolved from the root as Nix does. By content (each node's
+# locked, original and flake, and its inputs by name), not by the node's key: keys are
+# names the lock makes up (nixpkgs_3), and another input's update can renumber them. A
+# node met again on its own path is a cycle, written as such. `null` when the lock has
+# no such input.
+closure() { # lock, name
+  jq -cS --arg n "$2" '
+    . as $l
+    | def resolve($path):
+        reduce $path[] as $seg ($l.root;
+          if . == null then null
+          else ($l.nodes[.].inputs[$seg] // null) as $r
+            | if ($r | type) == "array" then resolve($r) else $r end
+          end);
+      def key($ref): if ($ref | type) == "array" then resolve($ref) else $ref end;
+      def canon($k; $seen):
+        if $k == null or $l.nodes[$k] == null then {missing: true}
+        elif any($seen[]; . == $k) then {cycle: ($l.nodes[$k].locked // null)}
+        else $l.nodes[$k] as $node
+          | {locked: ($node.locked // null), original: ($node.original // null), flake: ($node.flake // true),
+             inputs: (($node.inputs // {}) | with_entries(.value = canon(key(.value); $seen + [$k])))}
+        end;
+      ($l.nodes[$l.root].inputs[$n] // null) as $r
+      | if $r == null then null else canon(key($r); []) end' "$1"
+}
+
 # An open pull request from the branch. Not merely one: `gh pr view` also finds one that
 # was closed or merged, and a branch whose pull request a person closed would then never
 # get another.
@@ -79,35 +149,104 @@ pr_open() {
   [ "$(gh pr view "$1" --json state --jq .state 2>/dev/null)" = OPEN ]
 }
 
-# Opened, or, if it is open, its body made to say what the branch now holds.
+# Opened, or, if it is open, its title and body made to say what the branch now holds.
 open_pr() { # branch, title, body
   if pr_open "$1"; then
-    gh pr edit "$1" --body "$3" || true
+    gh pr edit "$1" --title "$2" --body "$3" || true
   else
     gh pr create --base "$BASE" --head "$1" --title "$2" --body "$3"
   fi
 }
 
-# For a pull request's body: each input the working tree's lock moves against HEAD's,
-# as `name: old → new` (short revisions, and a compare link for a github input), so a
-# person sees what merged without opening the lock.
-lock_changes() {
-  local before name
-  before=$(mktemp)
-  git show HEAD:flake.lock >"$before"
-  for name in $(moved "$before" flake.lock); do
-    jq -rn --arg n "$name" --slurpfile a "$before" --slurpfile b flake.lock '
-      def node($l): $l[0] as $l | $l.nodes[$l.nodes[$l.root].inputs[$n]].locked // {};
-      def short: (.rev // (.narHash // "?" | sub("^sha256-"; ""))) | .[0:7];
-      node($a) as $o | node($b) as $w
-      | "- `\($n)`: `\($o | short)` → `\($w | short)`"
-        + if $w.type == "github" and $o.rev and $w.rev
-          then " ([compare](https://github.com/\($w.owner)/\($w.repo)/compare/\($o.rev)...\($w.rev)))"
-          else "" end'
-  done
-  rm -f "$before"
+# The Actions API: with GH_READ_TOKEN where it is set (the job's own token, given
+# actions: read), so that FLAKE_UPDATE_TOKEN needs no permission over Actions.
+gh_read() {
+  GH_TOKEN="${GH_READ_TOKEN:-${GH_TOKEN:-}}" gh "$@"
 }
 
+# ── the pull request's title and body ────────────────────────────────────────
+# The input's locked node in a lock, and from it: a short revision, and the GitHub
+# repository it comes from (a github: input, or a git+https/ssh one at github.com).
+# shellcheck disable=SC2016 # jq's own $variables
+JQ_NODE='
+  def node($l): $l[0] as $l | ($l.nodes[$l.root].inputs[$n]) as $k
+    | if ($k | type) == "string" then $l.nodes[$k].locked // {} else {} end;
+  def short: (.rev // (.narHash // "?" | sub("^sha256-"; ""))) | .[0:7];
+  def ghrepo:
+    if .type == "github" and .owner and .repo then "\(.owner)/\(.repo)"
+    elif .type == "git" and ((.url // "") | test("^(https://|ssh://git@)github\\.com[/:]"))
+    then (.url | capture("github\\.com[/:](?<o>[^/]+)/(?<r>[^/?#]+?)(\\.git)?/?([?#].*)?$") | "\(.o)/\(.r)")
+    else "" end;'
+
+pr_title() { # name, before, after
+  jq -rn --arg n "$1" --slurpfile a "$2" --slurpfile b "$3" "$JQ_NODE"'
+    "chore(flake): update \($n) (\(node($a) | short) → \(node($b) | short))"'
+}
+
+# The commits between the two revisions, from GitHub's compare API: with the cluster-ci
+# Worker's read token for that repository where the job has one (a private project, as
+# .github/cluster-github-access.sh leaves them under $RUNNER_TEMP), else with GH_TOKEN,
+# which reads public repositories. Neither: the revisions and a compare link alone.
+# Each subject in a code span, so that nothing an upstream commit says becomes a
+# mention, a link to an issue here, or markup.
+compare_md() { # repo, old, new
+  local repo=$1 old=$2 new=$3 link token="" json="" f
+  link="https://github.com/$repo/compare/$old...$new"
+  for f in "${RUNNER_TEMP:-/nonexistent}/cluster-github/repos/$repo" \
+    "${RUNNER_TEMP:-/nonexistent}/cluster-github/repos/${repo,,}"; do
+    if [ -f "$f" ]; then
+      token=$(head -n 1 "$f")
+      break
+    fi
+  done
+  if [ -n "$token" ]; then
+    json=$(GH_TOKEN=$token gh api "repos/$repo/compare/$old...$new" 2>/dev/null) || json=""
+  fi
+  if [ -z "$json" ]; then
+    json=$(gh api "repos/$repo/compare/$old...$new" 2>/dev/null) || json=""
+  fi
+  if [ -z "$json" ] || ! jq -e '.commits | type == "array"' <<<"$json" >/dev/null 2>&1; then
+    echo "Its commits could not be read with this workflow's tokens: [compare]($link)."
+    return 0
+  fi
+  jq -r --arg link "$link" --arg repo "$repo" --argjson max 50 '
+    (.commits | length) as $n | (.total_commits // $n) as $t
+    | "### Commits (\($t))", "",
+      (if .status == "behind" or .status == "diverged"
+       then "The new revision does not descend from the old one (`\(.status)`): upstream rewrote its history.", ""
+       else empty end),
+      (if $t > ([$n, $max] | min) then "The newest \([$n, $max] | min) of \($t):", "" else empty end),
+      (.commits[-$max:] | reverse[]
+        | "- [`\(.sha[0:7])`](https://github.com/\($repo)/commit/\(.sha)) `\(
+            (.commit.message // "" | split("\n")[0] | gsub("`"; "'"'"'") | .[0:120])
+            | if . == "" then "(no message)" else . end)`"),
+      "", "[Compare](\($link))"' <<<"$json"
+}
+
+pr_body() { # name, before, after
+  local name=$1 before=$2 after=$3 old new repo
+  old=$(jq -rn --arg n "$name" --slurpfile a "$before" "$JQ_NODE"'node($a) | .rev // ""')
+  new=$(jq -rn --arg n "$name" --slurpfile b "$after" "$JQ_NODE"'node($b) | .rev // ""')
+  repo=$(jq -rn --arg n "$name" --slurpfile b "$after" "$JQ_NODE"'node($b) | ghrepo')
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || repo=""
+  if [ "$name" = "$LIBRARY" ]; then
+    echo "The library's \`release\` branch moved: a release that passed the library's own CI."
+    echo
+  fi
+  jq -rn --arg n "$name" --arg repo "$repo" --slurpfile a "$before" --slurpfile b "$after" "$JQ_NODE"'
+    "Updates the flake input `\($n)`, and only its nodes of the lock: `\(node($a) | short)` → `\(node($b) | short)`"
+    + (if $repo != "" then " (github.com/\($repo))." else "." end)'
+  echo
+  if [ -n "$repo" ] && [ -n "$old" ] && [ -n "$new" ]; then
+    compare_md "$repo" "$old" "$new"
+  else
+    echo "No commit list: not a GitHub repository, or a revision is missing."
+  fi
+  echo
+  echo "Merged at the commit merge-gate passes, once it passes; nothing merges on a red run. Made again on \`$BASE\` whenever \`$BASE\` moves (.github/workflows/flake-update.yml)."
+}
+
+# ── merging ──────────────────────────────────────────────────────────────────
 # Auto-merge, but only where it waits for the gate. `gh pr merge --auto` merges at once a
 # pull request that nothing required is pending on, so in a repository that does not
 # require merge-gate on main (no rules, or a plan that offers none for a private
@@ -149,241 +288,263 @@ merge_off() {
   return 1
 }
 
-cmd_update() {
-  local inputs=() library=0 name start
-  local -A hold=()
+# ── plan ─────────────────────────────────────────────────────────────────────
+# The open update pull requests' input names, from this repository's branches only.
+open_updates() {
+  gh pr list --state open --base "$BASE" --json headRefName,isCrossRepository \
+    --jq '.[] | select(.isCrossRepository | not) | .headRefName | select(startswith("flake-update/"))' \
+    | while IFS= read -r ref; do
+      [[ "$ref" == flake-update/* ]] || continue
+      if valid_name "${ref#flake-update/}"; then
+        echo "${ref#flake-update/}"
+      else
+        echo "plan: skipped $ref: not one of ours" >&2
+      fi
+    done
+}
+
+cmd_plan() { # event, names
+  local event=$1 names=${2:-} name list=()
+  local -A own=() hold=() out=()
+  [ -f flake.lock ] || die "no flake.lock here"
+  for name in $(own_inputs flake.lock); do own[$name]=1; done
   for name in $(held); do hold[$name]=1; done
-  for name in $(own_inputs flake.lock); do
-    if [ -n "${hold[$name]:-}" ]; then
-      echo "held: $name ($HOLD)"
-    elif [ "$name" = "$LIBRARY" ]; then
-      library=1
-    else
-      inputs+=("$name")
-    fi
-  done
-  # The batch and the library each in a subshell of their own, so that one failing (a
-  # private input it cannot fetch, a push or a pull request refused) still lets the
-  # other be proposed; the run fails at the end if either did.
-  start=$(git rev-parse HEAD)
-  if [ "$library" = 1 ]; then
-    part library_update
-  fi
-  if [ "${#inputs[@]}" -gt 0 ]; then
-    git switch -q --detach "$start"
-    part batch_update "${inputs[@]}"
+  if [ "$event" != push ] && [ -n "${names//[[:space:]]/}" ]; then
+    read -r -a list <<<"$names"
+    for name in "${list[@]}"; do
+      valid_name "$name" || die "not a flake input name: $name"
+      if [ -z "${own[$name]:-}" ]; then
+        echo "plan: $name is not an input of this flake that follows a branch: skipped" >&2
+      elif [ -n "${hold[$name]:-}" ] && ! pr_open "flake-update/$name"; then
+        echo "plan: $name is held ($HOLD): skipped" >&2
+      else
+        out[$name]=1
+      fi
+    done
   else
-    echo "no project input to update"
+    if [ "$event" != push ]; then
+      for name in "${!own[@]}"; do
+        if [ -n "${hold[$name]:-}" ]; then
+          echo "plan: $name is held ($HOLD)" >&2
+        else
+          out[$name]=1
+        fi
+      done
+    fi
+    # Each one with an open pull request: made again on main, or closed if it is held
+    # now, or no longer an input.
+    for name in $(open_updates); do out[$name]=1; done
   fi
-  [ "$FAILED" = 0 ] || die "update: a part failed (above); the other was still proposed"
+  printf '%s\n' "${!out[@]}" | sed '/^$/d' | sort | jq -R . | jq -cs .
 }
 
-# A step under `set -e`, whose failure sets FAILED instead of ending the run. Never call
-# it from `||` or `if`: bash ignores `set -e` in everything such a call runs, the
-# subshell's own `set -e` included, so a failed push would pass. The lock is put back,
-# so the next step starts clean.
-FAILED=0
-part() {
-  local rc
-  set +e
-  (
-    set -e
-    "$@"
-  )
-  rc=$?
-  set -e
-  if [ "$rc" != 0 ]; then
-    echo "flake-update: $1 failed ($rc)" >&2
-    git checkout -q -- flake.lock 2>/dev/null || true
-    FAILED=1
-  fi
-}
-
-library_update() {
-  input_pr "$LIBRARY" \
-    "The library's \`release\` branch moved. Merged once merge-gate passes on it."
-  [ "$CURRENT" = 0 ] || echo "$LIBRARY: $BASE already has its release"
-}
-
-# The project inputs, together on flake-auto-update, made from the commit checked out.
-# CURRENT=1 when that commit already has what the update would give.
-batch_update() {
-  local body
-  CURRENT=0
-  git switch -C flake-auto-update
-  nix flake update "$@"
-  if git diff --quiet -- flake.lock; then
-    echo "flake.lock is current"
-    CURRENT=1
+# ── sync ─────────────────────────────────────────────────────────────────────
+cmd_sync() { # name
+  local name=$1 branch="flake-update/$1" before title body h0="" waiting=0
+  valid_name "$name" || die "not a flake input name: $name"
+  git fetch -q origin "$BASE"
+  git switch -q -C "$branch" "origin/$BASE"
+  if ! own_inputs flake.lock | grep -qx -- "$name"; then
+    echo "$name: not an input of this flake that follows a branch"
+    if pr_open "$branch"; then
+      gh pr close "$branch" --comment "\`$name\` is no longer an input of this flake that follows a branch." || true
+    fi
     return 0
   fi
-  body="Merged once merge-gate passes. Nothing merges on a red run.
+  if held | grep -qx -- "$name"; then
+    echo "held: $name ($HOLD)"
+    if pr_open "$branch"; then
+      gh pr close "$branch" --comment "\`$name\` is held ($HOLD): not updated until the hold is removed." || true
+    fi
+    return 0
+  fi
+  if [ "$(gh pr view "flake-update-hold/$name" --json state --jq .state 2>/dev/null)" = OPEN ]; then
+    echo "$name: a hold is proposed; left for a person"
+    return 0
+  fi
 
-$(lock_changes)"
-  git commit -m "chore: update flake lock" -- flake.lock
-  git push --force origin flake-auto-update
-  open_pr flake-auto-update "chore: update flake lock" "$body"
-  auto_merge flake-auto-update
-}
-
-# One input, on a branch of its own made from main: commit, push, pull request,
-# auto-merge. CURRENT=1 when main already has what the update would give. (Not a return
-# status: a function tested by `||` runs without `set -e`, and a failed push would pass.)
-input_pr() { # name, body
-  local name=$1 branch="flake-update/$1" body
-  CURRENT=0
-  git switch -C "$branch" "origin/$BASE"
   nix flake update "$name"
   if git diff --quiet -- flake.lock; then
-    CURRENT=1
+    echo "$name: $BASE already has its newest"
+    if pr_open "$branch"; then
+      gh pr close "$branch" --comment "$BASE already has this update." || true
+    fi
     return 0
   fi
-  body="$2
-
-$(lock_changes)"
+  if git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null; then
+    h0=$(git rev-parse "origin/$branch")
+  fi
   # The same update already waiting on its branch, made on this main: pushing it again
   # would only start its merge gate over, and the Worker starts a run for every push to
   # any input's branch. It is still proposed if its pull request is not open (one whose
   # creation failed after the push, or that a person closed without deleting the branch).
-  if git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null \
-    && [ "$(git rev-parse "origin/$branch~1")" = "$(git rev-parse "origin/$BASE")" ] \
-    && git diff --quiet "origin/$branch" -- flake.lock; then
-    git checkout -q -- flake.lock
+  if [ -n "$h0" ] \
+    && [ "$(git rev-parse "$h0~1" 2>/dev/null)" = "$(git rev-parse "origin/$BASE")" ] \
+    && git diff --quiet "$h0" -- flake.lock; then
     if pr_open "$branch"; then
+      git checkout -q -- flake.lock
       echo "$branch already proposes this update"
       return 0
     fi
+    waiting=1
     echo "$branch holds this update, but no pull request is open from it: opening one"
-  else
-    git commit -m "chore: update flake input $name" -- flake.lock
-    git push --force origin "$branch"
   fi
-  open_pr "$branch" "chore: update flake input $name" "$body"
+  # Its title and body, from main's lock and the updated one.
+  before=$(mktemp)
+  git show "origin/$BASE:flake.lock" >"$before"
+  title=$(pr_title "$name" "$before" flake.lock)
+  body=$(pr_body "$name" "$before" flake.lock)
+  rm -f "$before"
+  if [ "$waiting" = 1 ]; then
+    git checkout -q -- flake.lock
+  else
+    git commit -q -m "$title" -- flake.lock
+    # main moved under an open pull request: if the gate's pass on its old head still
+    # holds for the new one, say which head, for merge-gate's `prior` job to check.
+    if [ -n "$h0" ] && pr_open "$branch" && same_build "$h0" HEAD "$name"; then
+      git commit -q --amend -m "$title" \
+        -m "Made again on $BASE, which moved only outside $name's closure: merge-gate's pass on the previous head, if it passed, holds for this one." \
+        -m "$TRAILER: $h0"
+      echo "$branch: what the gate builds for $name is unchanged since $h0; its pass, if any, is carried"
+    fi
+    git push -q --force origin "$branch"
+  fi
+  open_pr "$branch" "$title" "$body"
   auto_merge "$branch"
 }
 
-cmd_split() {
-  local branch=$1 url=$2 name
-  case "$branch" in
-    flake-auto-update | flake-update/*) ;;
-    *) die "not a flake-update branch: $branch" ;;
-  esac
-  git fetch origin "$BASE" "$branch"
-  # What the branch moved, against the commit it was made from, not against main now:
-  # by the time one input's pull request fails, its siblings' may have merged, and main
-  # would show their moves as this branch's too.
-  local fork base_lock after_lock
-  fork=$(git merge-base "origin/$BASE" "origin/$branch") || die "$branch has no common history with $BASE"
-  base_lock=$(mktemp)
-  after_lock=$(mktemp)
-  git show "$fork:flake.lock" >"$base_lock"
-  git show "origin/$branch:flake.lock" >"$after_lock"
-  mapfile -t inputs < <(moved "$base_lock" "$after_lock")
-  rm -f "$base_lock" "$after_lock"
-
-  # A branch of one input is never split again, and its pull request is never closed
-  # here: that input is the one to blame.
-  if [[ "$branch" == flake-update/* ]]; then
-    name=${branch#flake-update/}
-    if printf '%s\n' "${inputs[@]}" | grep -qx "$name"; then
-      blame "$name" "$url"
+# ── what a gate's pass still holds for ───────────────────────────────────────
+# Whether the gate would build the same for NAME at the two commits: no file but
+# flake.lock differs, and NAME's closure in the lock is the same. Any failure to tell
+# is a no.
+same_build() { # old, new, name
+  local old=$1 new=$2 name=$3 files a b la lb rc=1
+  files=$(git diff --name-only "$old" "$new") || return 1
+  if grep -vqx 'flake.lock' <<<"$files"; then
+    echo "not carried: besides flake.lock, $(grep -vx 'flake.lock' <<<"$files" | head -n 5 | tr '\n' ' ')changed" >&2
+    return 1
+  fi
+  la=$(mktemp)
+  lb=$(mktemp)
+  if git show "$old:flake.lock" >"$la" 2>/dev/null && git show "$new:flake.lock" >"$lb" 2>/dev/null \
+    && a=$(closure "$la" "$name") && b=$(closure "$lb" "$name"); then
+    if [ "$a" = null ] || [ "$b" = null ]; then
+      echo "not carried: $name is not an input at both commits" >&2
+    elif [ "$a" != "$b" ]; then
+      echo "not carried: $name's closure in the lock changed" >&2
     else
-      echo "$name did not move on $branch: the gate failed for another reason; nothing to blame"
+      rc=0
     fi
+  fi
+  rm -f "$la" "$lb"
+  return "$rc"
+}
+
+# A merge-gate run that succeeded on SHA: the workflow file itself, from a pull request
+# of this repository (not a fork's, and not a dispatch, which runs the branch's own copy
+# of the workflow). Its URL, or nothing.
+passed_run() { # sha
+  local runs
+  runs=$(gh_read api "repos/{owner}/{repo}/actions/runs?head_sha=$1&status=success&per_page=100") || return 0
+  jq -r --arg sha "$1" --arg path "$GATE_PATH" '
+    first(.workflow_runs[]?
+      | select(.head_sha == $sha and .conclusion == "success" and .event == "pull_request"
+          and ((.path // "") | split("@")[0]) == $path
+          and .head_repository.full_name == .repository.full_name))
+    | .html_url' <<<"$runs" 2>/dev/null || true
+}
+
+# A commit by its hash, fetched if it is not here. GitHub serves any commit of the
+# repository by hash, a force-pushed branch's old head included. In a shallow clone (the
+# gate's checkout) only the commit itself, not all the history under it.
+have() { # sha
+  local depth=()
+  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  [ "$(git rev-parse --is-shallow-repository)" != true ] || depth=(--depth=1)
+  git fetch -q "${depth[@]}" origin "$1"
+}
+
+# The pass SHA's message points to, if it holds for SHA: that commit's gate succeeded
+# (passed_run), and same_build. Prints the run's URL.
+carry_source() { # branch, sha
+  local branch=$1 sha=$2 name h0 url
+  name=${branch#flake-update/}
+  have "$sha" || return 1
+  h0=$(git log -1 --format="%(trailers:key=$TRAILER,valueonly,separator=%x20)" "$sha")
+  if ! [[ "$h0" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "not carried: $sha names no earlier head" >&2
+    return 1
+  fi
+  have "$h0" || {
+    echo "not carried: $h0 cannot be fetched" >&2
+    return 1
+  }
+  same_build "$h0" "$sha" "$name" || return 1
+  url=$(passed_run "$h0")
+  if [ -z "$url" ]; then
+    echo "not carried: no merge-gate run of this repository's pull request succeeded on $h0" >&2
+    return 1
+  fi
+  echo "$url"
+}
+
+check_branch() { # branch
+  case "$1" in
+    flake-update/*) valid_name "${1#flake-update/}" || die "not a flake-update branch: $1" ;;
+    *) die "not a flake-update branch: $1" ;;
+  esac
+}
+
+cmd_carried() { # branch, sha
+  local url
+  check_branch "$1"
+  [[ "$2" =~ ^[0-9a-f]{40}$ ]] || die "not a commit: $2"
+  if url=$(carry_source "$1" "$2"); then
+    echo "$1: merge-gate's pass $url holds for $2: flake.lock alone differs, outside ${1#flake-update/}'s closure"
     return 0
   fi
-
-  case "${#inputs[@]}" in
-    0)
-      echo "no input moved on $branch: the gate failed for another reason; nothing to split"
-      ;;
-    1)
-      blame "${inputs[0]}" "$url"
-      ;;
-    *)
-      # One pull request per input, each from the deploy branch: the good ones merge
-      # on their own gate, and the bad one comes back here alone.
-      for name in "${inputs[@]}"; do
-        input_pr "$name" \
-          "Split from $branch, which failed merge-gate ($url). Merged once merge-gate passes on it."
-        [ "$CURRENT" = 0 ] || echo "$name: $BASE already has it"
-      done
-      gh pr close "$branch" --comment "merge-gate failed ($url): split into one pull request per input (${inputs[*]})." \
-        || true
-      ;;
-  esac
+  return 1
 }
 
-# Main moved: each open flake-update/<input> pull request, made again on it. Not one
-# whose input is held, or is proposed for a hold: that one waits for a person (a held
-# input's pull request is closed), and making it again would only fail the gate again.
-# Then the batch's, if it is open, so that it too is up to date when its gate passes.
-cmd_refresh() {
-  local name ref inputs=()
-  local -A hold=()
-  git fetch origin "$BASE"
-  for name in $(held); do hold[$name]=1; done
-  for ref in $(gh pr list --state open --base "$BASE" --json headRefName \
-    --jq '.[].headRefName | select(startswith("flake-update/"))'); do
-    [[ "$ref" == flake-update/* ]] || continue
-    name=${ref#flake-update/}
-    case "$name" in
-      *[!A-Za-z0-9_-]* | "") echo "skipped: $ref is not one of ours" >&2; continue ;;
-    esac
-    if [ -n "${hold[$name]:-}" ]; then
-      gh pr close "$ref" --comment "\`$name\` is held ($HOLD): not updated until the hold is removed." || true
-      continue
-    fi
-    if [ "$(gh pr view "flake-update-hold/$name" --json state --jq .state 2>/dev/null)" = OPEN ]; then
-      echo "$name: a hold is proposed; left for a person"
-      continue
-    fi
-    input_pr "$name" "Made again on $BASE after it moved. Merged once merge-gate passes on it."
-    [ "$CURRENT" = 0 ] || gh pr close "$ref" --comment "$BASE already has this update." || true
-  done
-  pr_open flake-auto-update || return 0
-  git switch -q --detach "origin/$BASE"
-  for name in $(own_inputs flake.lock); do
-    [ -n "${hold[$name]:-}" ] || [ "$name" = "$LIBRARY" ] || inputs+=("$name")
-  done
-  # In an if's body, not behind `||`, so `set -e` still holds in it.
-  if [ "${#inputs[@]}" = 0 ]; then
-    CURRENT=1
-  else
-    batch_update "${inputs[@]}"
-  fi
-  [ "$CURRENT" = 0 ] || gh pr close flake-auto-update --comment "$BASE already has this update." || true
+# ── merge ────────────────────────────────────────────────────────────────────
+# Whether merge-gate run RUN_ID ran on SHA, from merge-gate.yml, with every job a
+# success: none skipped, so it built everything and carried nothing.
+run_full() { # run id, sha
+  local run jobs
+  [[ "$1" =~ ^[0-9]+$ ]] || return 1
+  run=$(gh_read api "repos/{owner}/{repo}/actions/runs/$1") || return 1
+  jq -e --arg sha "$2" --arg path "$GATE_PATH" \
+    '.head_sha == $sha and ((.path // "") | split("@")[0]) == $path and .conclusion == "success"' \
+    <<<"$run" >/dev/null || return 1
+  jobs=$(gh_read api "repos/{owner}/{repo}/actions/runs/$1/jobs?per_page=100") || return 1
+  jq -e '(.jobs | length) > 0 and all(.jobs[]; .conclusion == "success")' <<<"$jobs" >/dev/null
 }
 
-# merge-gate passed on BRANCH at SHA (a workflow_run of it, from this repository): its
-# pull request merged here, by squash, at SHA and no other commit, so what the gate
-# passed is what merges, and no protection rule has to say so. That is what lets a
-# private repository on a plan without rulesets update itself. It merges only
+# merge-gate passed on BRANCH at SHA (run RUN_ID, a workflow_run of it, from this
+# repository): its pull request merged here, by squash, at SHA and no other commit, so
+# what the gate passed is what merges, and no protection rule has to say so. That is
+# what lets a private repository on a plan without rulesets update itself. It merges only
 #   - a branch this script makes, never flake-update-hold/* (a hold is a person's call);
 #   - an open pull request from this repository into $BASE whose head is still SHA. A
 #     push after the green run starts another gate, which decides; --match-head-commit
 #     has GitHub refuse the merge if the head moves in between;
 #   - with SHA up to date with $BASE, so the gate ran on the tree that merges and not
-#     on it beside an older main (refresh makes the branch again when main moves);
-#   - moving no input that $BASE now holds.
+#     on it beside an older main (sync makes the branch again when main moves);
+#   - changing flake.lock alone against $BASE, and in it the branch's own input alone,
+#     which that input does not have held. So the gate that ran on it was main's own
+#     workflow, not one the branch rewrote;
+#   - with the gate run having built everything, or, where it carried a pass, that
+#     pass checked again here (carry_source), with main's copy of this script.
 # A pull request already merged, by auto-merge or another run, is not an error.
 cmd_merge() {
-  local branch=$1 sha=$2 prs number fork base_lock after_lock name inputs=()
+  local branch=$1 sha=$2 run_id=$3 prs number fork base_lock after_lock name files url inputs=()
   if merge_off; then
     echo "FLAKE_UPDATE_MERGE is off: $branch is left for a person, or auto-merge, to merge"
     return 0
   fi
-  case "$branch" in
-    flake-auto-update) ;;
-    flake-update/*)
-      name=${branch#flake-update/}
-      case "$name" in
-        *[!A-Za-z0-9_-]* | "") die "not a flake-update branch: $branch" ;;
-      esac
-      ;;
-    *) die "not a flake-update branch: $branch" ;;
-  esac
+  check_branch "$branch"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "not a commit: $sha"
+  [[ "$run_id" =~ ^[0-9]+$ ]] || die "not a run: $run_id"
 
   # By branch name GitHub finds a fork's pull request too: only ours count.
   prs=$(gh pr list --state open --base "$BASE" --head "$branch" \
@@ -401,7 +562,12 @@ cmd_merge() {
     return 0
   fi
   if ! git merge-base --is-ancestor "origin/$BASE" "$sha"; then
-    echo "$branch: $sha is not up to date with $BASE, so the gate did not pass what would merge; left for refresh to make it again"
+    echo "$branch: $sha is not up to date with $BASE, so the gate did not pass what would merge; left for sync to make it again"
+    return 0
+  fi
+  files=$(git diff --name-only "origin/$BASE" "$sha")
+  if [ "$files" != flake.lock ]; then
+    echo "$branch: changes more than flake.lock against $BASE ($(tr '\n' ' ' <<<"$files")): not an update of ours, not merged"
     return 0
   fi
   fork=$(git merge-base "origin/$BASE" "$sha")
@@ -412,11 +578,23 @@ cmd_merge() {
   mapfile -t inputs < <(moved "$base_lock" "$after_lock")
   rm -f "$base_lock" "$after_lock"
   for name in "${inputs[@]}"; do
-    if held | grep -qx "$name"; then
+    if [ "$name" != "${branch#flake-update/}" ]; then
+      echo "$branch: moves $name too, not its input alone: not merged"
+      return 0
+    fi
+    if held | grep -qx -- "$name"; then
       echo "$branch: moves $name, which is held ($HOLD): not merged"
       return 0
     fi
   done
+  if run_full "$run_id" "$sha"; then
+    :
+  elif url=$(carry_source "$branch" "$sha"); then
+    echo "$branch: the gate on $sha carried the pass $url, which holds"
+  else
+    echo "$branch: the gate run $run_id on $sha did not build everything, and no pass it could carry holds: not merged"
+    return 0
+  fi
 
   if gh pr merge "$number" --squash --match-head-commit "$sha"; then
     echo "$branch: merged at $sha (${inputs[*]})"
@@ -432,7 +610,29 @@ cmd_merge() {
   esac
 }
 
-# One input fails the gate alone: say so, once, and propose holding it.
+# ── blame ────────────────────────────────────────────────────────────────────
+# merge-gate failed on flake-update/NAME: if the branch moved NAME (against the commit
+# it was made from, not main now, which may have moved since), NAME fails alone. Say
+# so, once, and propose holding it. Its pull request stays open, for a person.
+cmd_blame() {
+  local branch=$1 url=$2 name fork base_lock after_lock
+  check_branch "$branch"
+  name=${branch#flake-update/}
+  git fetch -q origin "$BASE" "+refs/heads/$branch:refs/remotes/origin/$branch"
+  fork=$(git merge-base "origin/$BASE" "origin/$branch") || die "$branch has no common history with $BASE"
+  base_lock=$(mktemp)
+  after_lock=$(mktemp)
+  git show "$fork:flake.lock" >"$base_lock"
+  git show "origin/$branch:flake.lock" >"$after_lock"
+  if ! moved "$base_lock" "$after_lock" | grep -qx -- "$name"; then
+    rm -f "$base_lock" "$after_lock"
+    echo "$name did not move on $branch: the gate failed for another reason; nothing to blame"
+    return 0
+  fi
+  rm -f "$base_lock" "$after_lock"
+  blame "$name" "$url"
+}
+
 blame() {
   local name=$1 url=$2 title number
   title="flake input $name fails the merge gate"
@@ -450,7 +650,7 @@ deploying. Merge it, fix \`$name\`, then remove the line.
 EOF
     )"
   fi
-  if held | grep -qx "$name"; then
+  if held | grep -qx -- "$name"; then
     return 0
   fi
   git switch -C "flake-update-hold/$name" "origin/$BASE"
@@ -464,15 +664,29 @@ EOF
 }
 
 case "${1:-}" in
-  update) cmd_update ;;
-  refresh) cmd_refresh ;;
-  split)
-    [ $# -eq 3 ] || die "usage: flake-update.sh split BRANCH RUN_URL"
-    cmd_split "$2" "$3"
+  plan)
+    [ $# -ge 2 ] && [ $# -le 3 ] || die "usage: flake-update.sh plan EVENT [NAMES]"
+    cmd_plan "$2" "${3:-}"
+    ;;
+  sync)
+    [ $# -eq 2 ] || die "usage: flake-update.sh sync NAME"
+    cmd_sync "$2"
+    ;;
+  blame)
+    [ $# -eq 3 ] || die "usage: flake-update.sh blame BRANCH RUN_URL"
+    cmd_blame "$2" "$3"
+    ;;
+  carried)
+    [ $# -eq 3 ] || die "usage: flake-update.sh carried BRANCH SHA"
+    cmd_carried "$2" "$3"
     ;;
   merge)
-    [ $# -eq 3 ] || die "usage: flake-update.sh merge BRANCH SHA"
-    cmd_merge "$2" "$3"
+    [ $# -eq 4 ] || die "usage: flake-update.sh merge BRANCH SHA RUN_ID"
+    cmd_merge "$2" "$3" "$4"
     ;;
-  *) die "usage: flake-update.sh update | refresh | split BRANCH RUN_URL | merge BRANCH SHA" ;;
+  closure)
+    [ $# -eq 3 ] || die "usage: flake-update.sh closure LOCK NAME"
+    closure "$2" "$3"
+    ;;
+  *) die "usage: flake-update.sh plan EVENT [NAMES] | sync NAME | blame BRANCH RUN_URL | carried BRANCH SHA | merge BRANCH SHA RUN_ID | closure LOCK NAME" ;;
 esac

@@ -248,10 +248,38 @@ for name in ("boot-install", "boot-fallback"):
     )
 gothers = sorted(j for j in gjobs if j != "merge-gate")
 check(
-    "merge-gate.yml's merge-gate needs every other job and fails on anything but success",
+    "merge-gate.yml's merge-gate needs every other job and fails on anything but success, or prior's carried pass",
     sorted(gjobs["merge-gate"]["needs"]) == gothers
     and gjobs["merge-gate"].get("if") == "always()"
-    and 'all(.[]; .result == "success")' in runs(gjobs["merge-gate"]),
+    and 'all(.[]; .result == "success")' in runs(gjobs["merge-gate"])
+    and '.prior.result == "success" and .prior.outputs.carried == "true"' in runs(gjobs["merge-gate"]),
+)
+# A carried pass (flake-update.sh `carried`): prior decides, with the base's copy of the
+# script, only for this repository's own flake-update/* pull requests, and every build job
+# waits for it and skips only on its word. A job that needs a skipped one skips too.
+prior = gjobs["prior"]
+pstep = [s for s in prior["steps"] if s.get("id") == "carry"][0]
+builds = [j for j in gjobs if j not in ("prior", "merge-gate")]
+check(
+    "merge-gate.yml: every build job waits for prior and skips only when it carried a pass",
+    all(
+        (gjobs[j].get("needs") == "prior" and gjobs[j].get("if") == "needs.prior.outputs.carried != 'true'")
+        or ("prior" not in str(gjobs[j].get("if", "")) and gjobs[j].get("needs") in [n for n in builds if n != j])
+        for j in builds
+    )
+    and sum(1 for j in builds if gjobs[j].get("needs") == "prior") >= 6,
+    {j: (gjobs[j].get("needs"), gjobs[j].get("if")) for j in builds},
+)
+check(
+    "merge-gate.yml prior: main's script, this repository's flake-update/* pull requests only, a failure is no carry",
+    prior["steps"][0].get("with", {}).get("ref") == "${{ github.event.pull_request.base.sha || github.sha }}"
+    and prior.get("permissions") == {"contents": "read", "actions": "read"}
+    and pstep["env"]["OWN"] == "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
+    and pstep["env"]["SHA"] == "${{ github.event.pull_request.head.sha }}"
+    and '"pull_request true flake-update/"*)' in pstep["run"]
+    and 'flake-update.sh carried "$BRANCH" "$SHA"; then' in pstep["run"]
+    and pstep["run"].startswith("carried=false"),
+    prior,
 )
 check(
     "merge-gate.yml holds github-repos.json to what the site fetches",
@@ -278,14 +306,14 @@ def access_step(job):
 ACCESS_ENV = {"CLUSTER_CI_URL": "${{ vars.CLUSTER_CI_URL }}", "CLUSTER_CI_TOKEN": "${{ secrets.CLUSTER_CI_TOKEN }}"}
 bad = []
 for name, job in gjobs.items():
-    if name == "merge-gate":
+    if name in ("merge-gate", "prior"):
         continue
     i, st = access_step(job)
     if not (i == 1 and job["steps"][0].get("uses", "").startswith("actions/checkout@")
             and st.get("env") == {**ACCESS_ENV, "BRANCH": "${{ github.head_ref || github.ref_name }}"}
             and st["run"].endswith('bash .github/cluster-github-access.sh "$BRANCH"')):
         bad.append(name)
-for name in ("update", "split", "refresh"):
+for name in ("sync",):
     i, st = access_step(update["jobs"][name])
     if not (i == 1 and st.get("env") == ACCESS_ENV and st["run"].endswith("bash .github/cluster-github-access.sh")):
         bad.append(f"flake-update {name}")
@@ -293,49 +321,70 @@ check(
     "every template job that evaluates the flake asks the cluster-ci Worker for read access first, and none reads NIX_ACCESS_TOKENS",
     not bad
     and "NIX_ACCESS_TOKENS" not in (tpl_dir / "merge-gate.yml").read_text() + (tpl_dir / "flake-update.yml").read_text()
-    and access_step(update["jobs"]["merge"])[0] is None,
+    and all(access_step(update["jobs"][j])[0] is None for j in ("plan", "blame", "merge")),
     bad,
 )
-utext = runs(update["jobs"]["update"])
-stext = runs(update["jobs"]["split"])
+ujobs = update["jobs"]
 script = (tpl_dir.parent / "flake-update.sh").read_text()
+alltext = "\n".join(runs(j) for j in ujobs.values())
 check(
     "flake-update.yml runs its script's steps, and the script never pushes to main and merges only by auto-merge or at the gate's commit",
-    "bash .github/flake-update.sh update" in utext
-    and 'bash .github/flake-update.sh split "$BRANCH" "$RUN_URL"' in stext
-    and "git push --force origin flake-auto-update" in script
-    and not re.search(r"push[^\n]*(\bmain\b|\$BASE\b)", script + utext + stext + runs(update["jobs"]["refresh"]))
+    'flake-update.sh plan "$EVENT" "$INPUTS")' in runs(ujobs["plan"])
+    and 'bash .github/flake-update.sh sync "$INPUT"' in runs(ujobs["sync"])
+    and 'bash .github/flake-update.sh blame "$BRANCH" "$RUN_URL"' in runs(ujobs["blame"])
+    and not re.search(r"push[^\n]*(\bmain\b|\$BASE\b)", script + alltext)
+    # One branch per input, never a batch.
+    and "flake-auto-update" not in script + alltext
+    and 'local name=$1 branch="flake-update/$1"' in script
+    and 'git push -q --force origin "$branch"' in script
     # Two merges: auto-merge, behind the check that main requires merge-gate, and the
     # merge of the commit merge-gate passed; the stub-gh tests show when each happens.
     and re.findall(r"^\s*(?:if )?(gh pr merge[^\n;]*)", script, re.M)
     == ['gh pr merge "$1" --auto --squash', 'gh pr merge "$number" --squash --match-head-commit "$sha"']
-    and "auto_merge flake-auto-update" in script
-    and 'local name=$1 branch="flake-update/$1"' in script
     and 'auto_merge "$branch"' in script
     # A hold is a person's decision: its pull request is never auto-merged.
     and "auto_merge \"flake-update-hold" not in script,
-    utext + stext,
+    alltext,
 )
 check(
-    "flake-update.yml splits only after merge-gate failed on one of its own branches, from this repository",
+    "flake-update.yml: plan on schedule, dispatch and main's push; one sync per input; blame and merge after merge-gate, on its own branches, from this repository",
     update[True]["workflow_run"]["workflows"] == ["merge-gate"]
-    and "github.event.workflow_run.conclusion == 'failure'" in update["jobs"]["split"]["if"]
-    and "head_branch == 'flake-auto-update'" in update["jobs"]["split"]["if"]
-    and "startsWith(github.event.workflow_run.head_branch, 'flake-update/')" in update["jobs"]["split"]["if"]
-    and "head_repository.full_name == github.repository" in update["jobs"]["split"]["if"]
-    and update["jobs"]["update"]["if"] == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+    and ujobs["plan"]["if"]
+    == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'"
+    and update[True]["push"] == {"branches": ["main"]}
+    and ujobs["sync"]["needs"] == "plan"
+    and ujobs["sync"]["strategy"]["matrix"] == {"input": "${{ fromJSON(needs.plan.outputs.inputs) }}"}
+    and ujobs["sync"]["strategy"]["fail-fast"] is False
+    and "needs.plan.outputs.inputs != '[]'" in ujobs["sync"]["if"]
+    and "github.event.workflow_run.conclusion == 'failure'" in ujobs["blame"]["if"]
+    and "startsWith(github.event.workflow_run.head_branch, 'flake-update/')" in ujobs["blame"]["if"]
+    and "head_repository.full_name == github.repository" in ujobs["blame"]["if"],
+)
+# The dispatch's names reach the script through the environment, held to input names
+# first, and once more per matrix entry.
+pstep = [s for s in ujobs["plan"]["steps"] if s.get("id") == "plan"][0]
+sstep = [s for s in ujobs["sync"]["steps"] if "INPUT" in (s.get("env") or {})][0]
+check(
+    "flake-update.yml: input names only through the environment, each held to [A-Za-z0-9_-]",
+    pstep["env"]["INPUTS"] == "${{ inputs.inputs }}"
+    and "*[!A-Za-z0-9_\\ -]*)" in pstep["run"]
+    and sstep["env"]["INPUT"] == "${{ matrix.input }}"
+    and '"" | -* | *[!A-Za-z0-9_-]*)' in sstep["run"]
+    and "${{" not in pstep["run"] + sstep["run"]
+    and "valid_name \"$name\" || die" in script,
+    pstep["run"] + sstep["run"],
 )
 # Every merge-gate run in the repository starts flake-update.yml. A workflow-level group
-# would let one whose jobs all skip cancel a pending update or split; a skipped job
-# takes no group.
-ujobs = update["jobs"]
+# would let one whose jobs all skip cancel a pending sync or blame; a skipped job takes no
+# group. The sync's group is the input's own: GitHub keeps one pending run per group, so
+# one group for all would drop all but the newest of a burst for different inputs.
 check(
-    "flake-update.yml has no workflow-level concurrency; each job its own group, one at a time",
+    "flake-update.yml has no workflow-level concurrency; a group per input, per failed branch, per merged branch, one at a time",
     "concurrency" not in update
-    and ujobs["update"]["concurrency"] == {"group": "flake-update", "cancel-in-progress": False}
-    and ujobs["split"]["concurrency"]
-    == {"group": "flake-update-split-${{ github.event.workflow_run.head_branch }}", "cancel-in-progress": False}
-    and ujobs["refresh"]["concurrency"] == {"group": "flake-update-refresh", "cancel-in-progress": False},
+    and "concurrency" not in ujobs["plan"]
+    and ujobs["sync"]["concurrency"] == {"group": "flake-update-input-${{ matrix.input }}", "cancel-in-progress": False}
+    and ujobs["blame"]["concurrency"]
+    == {"group": "flake-update-blame-${{ github.event.workflow_run.head_branch }}", "cancel-in-progress": False},
     {k: v.get("concurrency") for k, v in ujobs.items()} | {"workflow": update.get("concurrency")},
 )
 mjob = ujobs["merge"]
@@ -343,24 +392,20 @@ mstep = [s for s in mjob["steps"] if "run" in s][0]
 check(
     "flake-update.yml merges only after merge-gate succeeded on one of its own branches, from this repository, at that commit",
     "github.event.workflow_run.conclusion == 'success'" in mjob["if"]
-    and "head_branch == 'flake-auto-update'" in mjob["if"]
     and "startsWith(github.event.workflow_run.head_branch, 'flake-update/')" in mjob["if"]
     and "head_repository.full_name == github.repository" in mjob["if"]
     and "hold" not in mjob["if"]
     and mstep["env"]["SHA"] == "${{ github.event.workflow_run.head_sha }}"
+    and mstep["env"]["RUN_ID"] == "${{ github.event.workflow_run.id }}"
     and mstep["env"]["GH_TOKEN"] == "${{ secrets.FLAKE_UPDATE_TOKEN }}"
+    and mstep["env"]["GH_READ_TOKEN"] == "${{ github.token }}"
     and mstep["env"]["FLAKE_UPDATE_MERGE"] == "${{ vars.FLAKE_UPDATE_MERGE }}"
-    and 'bash .github/flake-update.sh merge "$BRANCH" "$SHA"' in mstep["run"]
-    and "permissions" not in mjob
+    and 'bash .github/flake-update.sh merge "$BRANCH" "$SHA" "$RUN_ID"' in mstep["run"]
+    and mjob.get("permissions") == {"contents": "read", "actions": "read"}
+    and mjob["steps"][0].get("with", {}).get("ref") == "main"
     and mjob["concurrency"]
     == {"group": "flake-update-merge-${{ github.event.workflow_run.head_branch }}", "cancel-in-progress": False},
     mjob,
-)
-check(
-    "flake-update.yml makes the open per-input pull requests again whenever main moves",
-    update[True]["push"] == {"branches": ["main"]}
-    and ujobs["refresh"]["if"] == "github.event_name == 'push'"
-    and "bash .github/flake-update.sh refresh" in runs(ujobs["refresh"]),
 )
 
 readme = tpl_readme.read_text()
