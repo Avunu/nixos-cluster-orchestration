@@ -187,25 +187,59 @@ def secret(question: str) -> str:
 
 
 def multiline(question: str, hidden: bool = False) -> str:
-    """Several lines, read to end of input (Ctrl-D on a line of its own). Hidden: not echoed."""
+    """Several lines: read from a file the operator names, or pasted and read to end of
+    input (Ctrl-D on a line of its own). Hidden: a paste is not echoed. Either way the
+    answer says how much it received, never what: a hidden paste otherwise shows nothing
+    at all, and looks like a prompt that does not take input."""
     if _script is not None:
         return str(_scripted_answer(question))
     _interactive(question)
-    console.print(f"[bold]?[/] {question} [dim](paste, then Ctrl-D on an empty line{'; not echoed' if hidden else ''})[/]")
-    if not hidden:
-        return sys.stdin.read()
+    if choose(f"{question}: value from", [("A file", "file"), ("Paste it", "paste")]) == "file":
+        return _read_file(question)
+    console.print(f"[bold]?[/] {question} [dim](paste, then Enter and Ctrl-D on the empty line{'; not echoed' if hidden else ''})[/]")
+    value = _read_stdin(hidden)
+    say(f"received {_size(value)}")
+    return value
+
+
+def _read_file(question: str) -> str:
+    """A file's contents, asked for again until the path names a readable file."""
+    from pathlib import Path
+
+    while True:
+        path = Path(text(f"{question}: path")).expanduser()
+        try:
+            value = path.read_text()
+        except OSError as e:
+            warn(f"{path}: {e.strerror or e}")
+            continue
+        say(f"read {_size(value)} from {path}")
+        return value
+
+
+def _read_stdin(hidden: bool) -> str:
+    """Standard input to its end. In canonical mode always, so that Ctrl-D ends it even
+    when the prompt before left the terminal otherwise; not echoed when hidden."""
     import termios
 
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
-    quiet = termios.tcgetattr(fd)
-    quiet[3] &= ~termios.ECHO
+    mode = termios.tcgetattr(fd)
+    mode[3] |= termios.ICANON
+    if hidden:
+        mode[3] &= ~termios.ECHO
     try:
-        termios.tcsetattr(fd, termios.TCSADRAIN, quiet)
+        termios.tcsetattr(fd, termios.TCSADRAIN, mode)
         return sys.stdin.read()
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        console.print()
+        if hidden:
+            console.print()
+
+
+def _size(value: str) -> str:
+    lines = value.count("\n") + (0 if value.endswith("\n") or not value else 1)
+    return f"{lines} line{'s' if lines != 1 else ''}, {len(value.encode())} bytes"
 
 
 def type_to_confirm(what: str, word: str) -> None:
