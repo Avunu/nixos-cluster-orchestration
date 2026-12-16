@@ -273,7 +273,7 @@ check(
 check(
     "merge-gate.yml prior: main's script, this repository's flake-update/* pull requests only, a failure is no carry",
     prior["steps"][0].get("with", {}).get("ref") == "${{ github.event.pull_request.base.sha || github.sha }}"
-    and prior.get("permissions") == {"contents": "read", "actions": "read"}
+    and prior.get("permissions") == {"contents": "read", "actions": "read", "pull-requests": "read"}
     and pstep["env"]["OWN"] == "${{ github.event.pull_request.head.repo.full_name == github.repository }}"
     and pstep["env"]["SHA"] == "${{ github.event.pull_request.head.sha }}"
     and '"pull_request true flake-update/"*)' in pstep["run"]
@@ -331,7 +331,7 @@ check(
     "flake-update.yml runs its script's steps, and the script never pushes to main and merges only by auto-merge or at the gate's commit",
     'flake-update.sh plan "$EVENT" "$INPUTS")' in runs(ujobs["plan"])
     and 'bash .github/flake-update.sh sync "$INPUT"' in runs(ujobs["sync"])
-    and 'bash .github/flake-update.sh blame "$BRANCH" "$RUN_URL"' in runs(ujobs["blame"])
+    and 'bash .github/flake-update.sh blame "$BRANCH" "$SHA" "$RUN_ID" "$RUN_URL"' in runs(ujobs["blame"])
     and not re.search(r"push[^\n]*(\bmain\b|\$BASE\b)", script + alltext)
     # One branch per input, never a batch.
     and "flake-auto-update" not in script + alltext
@@ -342,8 +342,11 @@ check(
     and re.findall(r"^\s*(?:if )?(gh pr merge[^\n;]*)", script, re.M)
     == ['gh pr merge "$1" --auto --squash', 'gh pr merge "$number" --squash --match-head-commit "$sha"']
     and 'auto_merge "$branch"' in script
-    # A hold is a person's decision: its pull request is never auto-merged.
-    and "auto_merge \"flake-update-hold" not in script,
+    # A failed gate is a comment on the input's own pull request: nothing writes a hold,
+    # proposes one, or opens an issue. The hold file is a person's pin.
+    and "flake-update-hold/" not in re.sub(r"^\s*#.*$", "", script, flags=re.M)
+    and "gh issue" not in script
+    and 'gh pr comment "$number" --body "$body"' in script,
     alltext,
 )
 check(
@@ -401,11 +404,26 @@ check(
     and mstep["env"]["GH_READ_TOKEN"] == "${{ github.token }}"
     and mstep["env"]["FLAKE_UPDATE_MERGE"] == "${{ vars.FLAKE_UPDATE_MERGE }}"
     and 'bash .github/flake-update.sh merge "$BRANCH" "$SHA" "$RUN_ID"' in mstep["run"]
-    and mjob.get("permissions") == {"contents": "read", "actions": "read"}
+    and mjob.get("permissions") == {"contents": "read", "actions": "read", "pull-requests": "read"}
     and mjob["steps"][0].get("with", {}).get("ref") == "main"
     and mjob["concurrency"]
     == {"group": "flake-update-merge-${{ github.event.workflow_run.head_branch }}", "cancel-in-progress": False},
     mjob,
+)
+
+bjob = ujobs["blame"]
+bstep = [s for s in bjob["steps"] if "run" in s][0]
+check(
+    "flake-update.yml blame: main's script, read-only checkout, the failed run's commit and id, a comment and nothing pushed",
+    bjob.get("permissions") == {"contents": "read", "actions": "read"}
+    and bjob["steps"][0].get("with", {}).get("ref") == "main"
+    and "token" not in bjob["steps"][0].get("with", {})
+    and bstep["env"]["SHA"] == "${{ github.event.workflow_run.head_sha }}"
+    and bstep["env"]["RUN_ID"] == "${{ github.event.workflow_run.id }}"
+    and bstep["env"]["RUN_URL"] == "${{ github.event.workflow_run.html_url }}"
+    and bstep["env"]["GH_READ_TOKEN"] == "${{ github.token }}"
+    and "git push" not in runs(bjob) and "git config" not in runs(bjob),
+    bjob,
 )
 
 readme = tpl_readme.read_text()

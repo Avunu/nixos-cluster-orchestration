@@ -13,11 +13,14 @@
 # moved only outside its input carries the pass of its previous head instead of building
 # again: `prior` checks, with main's .github/flake-update.sh, that the new head names that
 # head (`Merge-gate-carried-from:`), that flake.lock alone differs from it and the input's
-# closure in the lock not at all, and through the API that merge-gate succeeded there on
-# this repository's own pull request. Then every build job is skipped, which GitHub
-# reports to a required check as success, and `merge-gate` passes on `prior`'s word.
-# Anything else, and every other branch, builds everything. flake-update.yml's `merge`
-# checks a carried pass again before it merges.
+# closure in the lock not at all, through the API that merge-gate succeeded there on this
+# repository's own pull request, and that the `main` the new head is made on passed this
+# gate in full itself (on its own commit, or on the pull request head it was merged
+# from), so a `main` that no longer builds carries nothing. Then every build job is
+# skipped, which GitHub reports to a required check as success, and `merge-gate` passes
+# on `prior`'s word. Anything else, and every other branch, builds everything.
+# flake-update.yml's `merge` checks a carried pass again before it merges, and its
+# `blame` comments on the update's pull request when this fails.
 #
 # Runs on a self-hosted runner with KVM (the boot tests are VMs that boot VMs' disks):
 # Nix with flakes, a nix-daemon with `system-features = kvm nixos-test` (it runs the VMs; the
@@ -57,6 +60,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     outputs:
       carried: ${{ steps.carry.outputs.carried }}
     steps:

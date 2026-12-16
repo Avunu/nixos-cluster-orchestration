@@ -27,19 +27,25 @@
 # inputs loses none of them, and of several for one input the newest, which updates it
 # to its newest anyway, is the one kept.
 #
-# `.github/flake-update-hold` lists inputs this leaves alone, one per line with a comment
-# saying why. When merge-gate fails on flake-update/<input>, `blame` opens an issue
-# ("flake input <name> fails the merge gate") and a pull request adding it to the hold
-# file, for a person to merge. Branch protection wants a branch up to date with `main`,
-# and neither auto-merge nor `merge` updates one, so whenever `main` moves each open
-# update branch is made again on it (`sync`, for the inputs with an open pull request).
-# The gate does not run again in full when what it builds for that input is unchanged:
-# flake.lock alone differs from the head it passed, outside the input's closure in the
-# lock. merge-gate's `prior` job then carries the pass, and `merge` checks it again
-# before it merges (.github/flake-update.sh says how, and why a branch cannot forge it).
-# The cost: two inputs that each passed alone are not built together before they deploy;
-# the canary still takes every new boot stack first. The steps are
-# .github/flake-update.sh.
+# Which to merge is plain from the checks: a green update merges itself, a red one stays
+# open. When merge-gate fails on flake-update/<input>, `blame` says so on that input's own
+# pull request, as a comment naming the jobs that failed, the commit and the run, once per
+# head that failed; if that head does not move the input, the comment says the failure is
+# not the input's (main itself, or the gate). No issue, no other pull request. The next
+# commit upstream, or main moving, makes the branch again and runs the gate again, and a
+# pass merges it. `.github/flake-update-hold` lists inputs this leaves alone, one per line
+# with a comment saying why: a person's pin, which nothing here writes.
+#
+# Branch protection wants a branch up to date with `main`, and neither auto-merge nor
+# `merge` updates one, so whenever `main` moves each open update branch is made again on
+# it (`sync`, for the inputs with an open pull request). The gate does not run again in
+# full when what it builds for that input is unchanged (flake.lock alone differs from
+# the head it passed, outside the input's closure in the lock) and the `main` it is now
+# made on passed merge-gate in full itself. merge-gate's `prior` job then carries the
+# pass, and `merge` checks it again before it merges (.github/flake-update.sh says how,
+# why a branch cannot forge it, and why `main`'s own pass is needed). The cost: two inputs
+# that each passed alone are not built together before they deploy; the canary still
+# takes every new boot stack first. The steps are .github/flake-update.sh.
 #
 # Concurrency is per job, never for the workflow: every merge-gate run anywhere in the
 # repository starts this workflow (workflow_run), and a workflow-level group would let
@@ -51,7 +57,7 @@
 # ones an update moves. The same read tokens list a private project's commits.
 #
 # Needs a secret FLAKE_UPDATE_TOKEN: a fine-grained token (or a GitHub App's) with
-# contents, pull-requests and issues write on this repository. Not GITHUB_TOKEN: a pull
+# contents and pull-requests write on this repository. Not GITHUB_TOKEN: a pull
 # request it opens starts no workflows, so merge-gate would never report, and a merge
 # it makes starts none either, so main's own runs (and the Worker's deploy) would not
 # follow. The job's own token reads the Actions API (actions: read, given per job). Allow
@@ -144,7 +150,7 @@ jobs:
           git config user.email "flake-update@example.invalid"   # not a mailbox
           nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh sync "$INPUT"
 
-  # merge-gate failed on an input's branch: an issue, and a proposed hold.
+  # merge-gate failed on an input's branch: a comment on its pull request.
   blame:
     if: >-
       github.event_name == 'workflow_run'
@@ -152,38 +158,44 @@ jobs:
       && startsWith(github.event.workflow_run.head_branch, 'flake-update/')
       && github.event.workflow_run.head_repository.full_name == github.repository
     # A group per failed branch, not one for all: a pending blame replaced by another
-    # branch's would leave its input unblamed.
+    # branch's would leave its pull request unsaid. One at a time, so a re-run's failure
+    # finds the comment the first one wrote.
     concurrency:
       group: flake-update-blame-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
+    # The job's own token reads the failed run's jobs; FLAKE_UPDATE_TOKEN comments.
+    permissions:
+      contents: read
+      actions: read
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 10
     steps:
+      # main's script, never the branch's. It pushes nothing.
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0   # the branch's fork point with main, to see what it moved
-          token: ${{ secrets.FLAKE_UPDATE_TOKEN }}
-      - name: An issue, and a proposed hold, for the input
+      - name: Say what failed on the input's pull request
         env:
           GH_TOKEN: ${{ secrets.FLAKE_UPDATE_TOKEN }}
+          GH_READ_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           case "$BRANCH" in
             *[!A-Za-z0-9_/-]*) echo "not an update branch: $BRANCH" >&2; exit 1 ;;
           esac
-          git config user.name "flake-update"
-          git config user.email "flake-update@example.invalid"   # not a mailbox
-          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh blame "$BRANCH" "$RUN_URL"
+          nix shell --inputs-from . nixpkgs#gh nixpkgs#jq -c bash .github/flake-update.sh blame "$BRANCH" "$SHA" "$RUN_ID" "$RUN_URL"
 
   # merge-gate passed on an update branch: merge its pull request, at that commit.
   # Only a run of merge-gate itself starts this (workflow_run), only a success, only on
-  # one of this workflow's branches (flake-update-hold/* does not start with
-  # flake-update/, and a hold is a person's to merge) and only from this repository, not
-  # a fork. The script checks the rest: the pull request's base, that its head is still
-  # this commit, that the commit is up to date with main and changes flake.lock alone,
-  # the hold file, and, where the gate carried a pass, that pass.
+  # one of this workflow's branches (flake-update/<input>; the script refuses any other,
+  # a flake-update-hold/* left by an earlier template included) and only from this
+  # repository, not a fork. The script checks the rest: the pull request's base, that its
+  # head is still this commit, that the commit is up to date with main and changes
+  # flake.lock alone, the hold file, and, where the gate carried a pass, that pass.
   merge:
     if: >-
       github.event_name == 'workflow_run'
@@ -195,10 +207,12 @@ jobs:
     concurrency:
       group: flake-update-merge-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
-    # The job's own token reads the gate's run and its jobs, and a carried pass's run.
+    # The job's own token reads the gate's run and its jobs, a carried pass's run, and
+    # the pull request main's commit was merged from.
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     runs-on: [self-hosted, linux, x64, kvm]
     timeout-minutes: 10
     steps:
