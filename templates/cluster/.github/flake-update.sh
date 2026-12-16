@@ -789,7 +789,7 @@ cmd_blame() {
     echo "$failed"
     echo
     if [ "$ours" = 1 ]; then
-      echo "This head moves \`$name\` alone on the \`$BASE\` it was made on, so the failure is most likely \`$name\`'s."
+      echo "This head moves \`$name\` against the \`$BASE\` it was made from, so the failure is most likely \`$name\`'s."
     else
       echo "This head does not move \`$name\` against the \`$BASE\` it was made from, so the failure is not \`$name\`'s: \`$BASE\` itself, or the gate, is what failed."
     fi
