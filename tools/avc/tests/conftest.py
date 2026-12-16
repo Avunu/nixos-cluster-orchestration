@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from avc.context import Ctx
+from avc.core import yubikey
 from avc.core.index import parse_index
 
 INDEX = {
@@ -57,3 +58,14 @@ def repo_root() -> Path | None:
     """The real repository, when the tests run from a checkout."""
     root = Path(__file__).resolve().parents[3]
     return root if (root / "secrets" / "policy.toml").exists() else None
+
+
+@pytest.fixture(autouse=True)
+def no_yubikeys(monkeypatch):
+    """No test asks a real age-plugin-yubikey which keys are plugged in: it cannot tell,
+    so every identity is used, as before (tests/test_yubikey.py says otherwise)."""
+    yubikey.reset()
+    monkeypatch.delenv(yubikey.SERIAL_ENV, raising=False)
+    monkeypatch.setattr(yubikey, "connected", lambda: None)
+    yield
+    yubikey.reset()

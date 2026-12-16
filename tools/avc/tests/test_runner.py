@@ -593,7 +593,7 @@ def cluster(site, index, monkeypatch):
     store = site.store()
     secretstore._stores[site.root] = store
     calls = {"agenix": 0, "shipped": []}
-    monkeypatch.setattr(secretstore, "agenix_rekey", lambda root: calls.__setitem__("agenix", calls["agenix"] + 1))
+    monkeypatch.setattr(secretstore, "agenix_rekey", lambda root, env=None: calls.__setitem__("agenix", calls["agenix"] + 1))
     monkeypatch.setattr(secrets_flow.ship, "ship", lambda ctx, message, **k: calls["shipped"].append((message, k.get("paths"))) or True)
     return ctx, store, calls
 

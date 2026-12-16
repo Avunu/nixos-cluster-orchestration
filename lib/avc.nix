@@ -19,7 +19,8 @@ let
   # The operators' keys are YubiKeys and a node's is its TPM's (modules/secrets.nix): age
   # finds a plugin on PATH, so the two come with the binary. Go age, as `agenix rekey`
   # runs it, with age-plugin-yubikey 0.6.0 (lib/age.nix).
-  age = (import ./age.nix { inherit pkgs; }).operator;
+  ages = import ./age.nix { inherit pkgs; };
+  age = ages.operator;
   cloudTofu = pkgs.opentofu.withPlugins (ps: [
     ps.ovh_ovh
     ps.aminueza_minio
@@ -71,7 +72,7 @@ python.pkgs.buildPythonApplication {
     # (lib/age.nix).
     "--set-default"
     "AVC_NODE_AGE"
-    "${(import ./age.nix { inherit pkgs; }).node { }}"
+    "${ages.node { }}"
     "--prefix"
     "PATH"
     ":"
@@ -91,6 +92,10 @@ python.pkgs.buildPythonApplication {
         nixos-rebuild
       ])
       ++ [ age ]
+      # Which operator YubiKeys are plugged in (`--list-all`), asked once per run so that
+      # only the one plugged in decrypts (tools/avc/avc/core/yubikey.py). The same plugin
+      # age runs, ahead of an older one the operator has installed.
+      ++ [ ages.age-plugin-yubikey ]
       # `avc cloud` (tools/avc/avc/flows/cloud.py): OpenTofu with the providers the
       # generated configuration names (lib/cloud.nix), from the store, so `tofu init`
       # downloads nothing.

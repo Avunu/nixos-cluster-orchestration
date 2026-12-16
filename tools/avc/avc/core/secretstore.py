@@ -25,7 +25,9 @@ A run that fails leaves the repository as it was.
 
 Reading a value is `age -d` with the master identities: a YubiKey, through
 age-plugin-yubikey, which wants a touch for every file. So a file is decrypted at most
-once per run, and what this run made or wrote is never decrypted at all.
+once per run, and what this run made or wrote is never decrypted at all. Of the
+operators' YubiKeys, only the one plugged in is given to age, chosen once per run
+(core/yubikey.py): the plugin is not left to ask for each of the others in turn.
 
 A node reads none of the above. What it is given is `secrets/rekeyed/<node>/`: each
 secret it holds, encrypted to its own recipient, under the name agenix-rekey computes
@@ -50,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from avc import ui
-from avc.core import pem, proc
+from avc.core import pem, proc, yubikey
 from avc.errors import AvcError
 
 # lib/secrets-layout.nix.
@@ -66,6 +68,8 @@ IDENTITY_ENV = "AVC_AGE_IDENTITY"
 # agenix-rekey's own: the recipient of the YubiKey that is plugged in, so that age asks
 # for that one first and not for the other operator's.
 PRIMARY_ENV = "AGENIX_REKEY_PRIMARY_IDENTITY"
+# With it, `true`: agenix-rekey decrypts with the primary identity alone.
+PRIMARY_ONLY_ENV = "AGENIX_REKEY_PRIMARY_IDENTITY_ONLY"
 # `none` runs a generator without bubblewrap, for a machine that cannot make a user
 # namespace. Everything else about a run is the same.
 SANDBOX_ENV = "AVC_SANDBOX"
@@ -407,18 +411,59 @@ class Store:
         f = self.root / MASTER_RECIPIENTS
         return f.read_text().split() if f.exists() else None
 
+    def _yubikeys(self, identities: list[dict[str, Any]]) -> dict[str, yubikey.Key]:
+        """The master identities that are a YubiKey's, by path."""
+        out = {}
+        for i in identities:
+            path = str(self._identity_path(i["identity"]))
+            try:
+                text = Path(path).read_text()
+            except (OSError, UnicodeDecodeError):
+                continue
+            key = yubikey.read_key(path, text, self._identity_recipient(i))
+            if key is not None:
+                out[path] = key
+        return out
+
     def _identity_args(self) -> list[str]:
+        """age's arguments to decrypt: `AVC_AGE_IDENTITY`'s files, then the master
+        identities, of the YubiKeys only the one this run decrypts with (core/yubikey.py)."""
         cfg = self._any()
         primary = os.environ.get(PRIMARY_ENV)
         identities = sorted(
             cfg.get("masterIdentities", []),
             key=lambda i: 0 if primary and self._identity_recipient(i) == primary else 1,
         )
-        paths = [p for p in os.environ.get(IDENTITY_ENV, "").split(":") if p]
-        paths += [str(self._identity_path(i["identity"])) for i in identities]
+        extra = [p for p in os.environ.get(IDENTITY_ENV, "").split(":") if p]
+        masters = [str(self._identity_path(i["identity"])) for i in identities]
+        keys = self._yubikeys(identities)
+        plain = [p for p in masters if p not in keys]
+        picked = {k.path for k in yubikey.select(list(keys.values()), others=bool(extra or plain)) or []}
+        paths = extra + [p for p in masters if p not in keys or p in picked]
         if not paths:
             raise AvcError(f"the flake names no master identity to decrypt with (and {IDENTITY_ENV} is not set)")
         return [a for p in paths for a in ("-i", p)]
+
+    def rekey_env(self) -> dict[str, str]:
+        """For `agenix rekey`, which decrypts with every master identity itself: the
+        YubiKey this run chose (or the one plugged in) as its primary identity, alone
+        when it is one. Nothing when the operator set the primary, or there is no choice."""
+        if os.environ.get(PRIMARY_ENV):
+            return {}
+        identities = self._any().get("masterIdentities", [])
+        keys = self._yubikeys(identities)
+        picked = {k.path for k in yubikey.select(list(keys.values()), others=True, strict=False) or []}
+        # agenix-rekey finds an identity by the `pubkey` beside it, and decrypts with
+        # nothing at all when told to use only a primary it cannot find.
+        recipients = [
+            str(i["pubkey"]).strip() for i in identities if i.get("pubkey") and str(self._identity_path(i["identity"])) in picked
+        ]
+        if not recipients:
+            return {}
+        env = {PRIMARY_ENV: recipients[0]}
+        if len(recipients) == 1:
+            env[PRIMARY_ONLY_ENV] = "true"
+        return env
 
     def _age(self, args: list[str], data: bytes | None, what: str) -> bytes:
         # age and its plugins talk to the operator (PIN, "touch your YubiKey") on the
@@ -812,10 +857,10 @@ class Store:
         if not any(self.recipient(m) for m in self.machines()):
             ui.info("no node has a recipient yet (secrets/recipients/): nothing to rekey")
             return
-        agenix_rekey(self.root)
+        agenix_rekey(self.root, self.rekey_env())
 
 
-def agenix_rekey(root: Path) -> None:
+def agenix_rekey(root: Path, env: dict[str, str] | None = None) -> None:
     """The flake's own `agenix rekey`: what a node's closure is built from is what it
     wrote or left alone. It evaluates the flake as git has it, so the sources are staged
     first; `-a` stages what it writes."""
@@ -824,7 +869,7 @@ def agenix_rekey(root: Path) -> None:
     cmd = ["agenix"] if shutil.which("agenix") else ["nix", "run", f"{root}#agenix", "--"]
     ui.info("agenix rekey")
     try:
-        rc = subprocess.run([*cmd, "rekey", "-a"], cwd=root).returncode
+        rc = subprocess.run([*cmd, "rekey", "-a"], cwd=root, env={**os.environ, **(env or {})}).returncode
     except FileNotFoundError as e:
         raise AvcError(f"{cmd[0]}: not found on PATH; run avc from `nix run .#avc` or the devShell") from e
     if rc != 0:
