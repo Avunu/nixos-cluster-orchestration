@@ -40,11 +40,13 @@
 #
 # A tunnel made by hand before this existed is adopted, not replaced: an app that has a
 # `tunnel.id` gets an `import` block for it, which is a no-op once it is in the state,
-# and its secret and name are left as they are. A DNS record made by hand has no id the
-# topology knows, so it is imported by hand or deleted first (`avc cloud tofu import`).
-# So is a bucket that exists already, the backup's on a MinIO server among them: an
-# `import` block for one would fail the plan where the bucket does not exist yet, so
-# adopting one is `avc cloud tofu "import minio_s3_bucket.backup <bucket>"`, once.
+# and its secret and name are left as they are. An OVH bucket that exists already is
+# adopted too: the provider lists the project's buckets at every plan, and each one it
+# lists is imported (below, "From ovh_cloud_project_storage"). A DNS record made by hand
+# has no id the topology knows, so it is imported by hand or deleted first (`avc cloud
+# tofu import`). So is the backup's bucket on a MinIO server: an `import` block for one
+# would fail the plan where the bucket does not exist yet, so adopting one is
+# `avc cloud tofu "import minio_s3_bucket.backup <bucket>"`, once.
 #
 # Buckets and tunnels carry `prevent_destroy`: removing one from the topology fails the
 # plan instead of deleting client data.
@@ -199,17 +201,26 @@ let
       ];
     };
 
+  # The provider's own region name for a bucket, which it wants upper-case.
+  ovhRegion = lib.toUpper ovh.region;
+  # What the project's buckets are at the provider, by name, read at every plan
+  # (`data.ovh_cloud_storage_object_buckets.live`). A bucket that is there already is
+  # imported, and what this configuration never chose for it (its encryption, owner and
+  # tags, and an unversioned one's versioning) is taken as it is, so adopting it changes
+  # nothing. A bucket that is not there is made, with none of those set.
+  live = name: attr: "\${try(local.ovh_buckets[\"${name}\"].${attr}, null)}";
+
   ovhResources = lib.optionalAttrs (buckets != { }) {
-    ovh_cloud_project_storage = lib.mapAttrs (
-      _: b:
-      {
-        service_name = ovh.project;
-        region_name = ovh.region;
-        inherit (b) name;
-        lifecycle.prevent_destroy = true;
-      }
-      // lib.optionalAttrs b.versioned { versioning.status = "enabled"; }
-    ) buckets;
+    ovh_cloud_storage_object_bucket = lib.mapAttrs (_: b: {
+      service_name = ovh.project;
+      region = ovhRegion;
+      inherit (b) name;
+      owner_user_id = live b.name "owner_user_id";
+      encryption = live b.name "encryption";
+      tags = live b.name "tags";
+      versioning = if b.versioned then { status = "ENABLED"; } else live b.name "versioning";
+      lifecycle.prevent_destroy = true;
+    }) buckets;
     ovh_cloud_project_user = lib.mapAttrs (_: b: {
       service_name = ovh.project;
       inherit (b) description;
@@ -227,20 +238,64 @@ let
   };
   versioned = lib.filterAttrs (_: b: b.versioned) buckets;
   ovhLifecycle = lib.optionalAttrs (versioned != { }) {
-    ovh_cloud_project_storage_object_bucket_lifecycle_configuration = lib.mapAttrs (k: _: {
+    # The whole lifecycle configuration of the bucket: making it puts these rules,
+    # replacing whatever rules the bucket had.
+    ovh_cloud_storage_object_bucket_lifecycle = lib.mapAttrs (k: _: {
       service_name = ovh.project;
-      region_name = ovh.region;
-      container_name = ref "ovh_cloud_project_storage" k "name";
+      bucket_id = ref "ovh_cloud_storage_object_bucket" k "id";
       rules = [
         {
           id = "expire-hidden-versions";
-          status = "enabled";
+          status = "ENABLED";
           noncurrent_version_expiration.noncurrent_days = ovh.noncurrentDays or 30;
           abort_incomplete_multipart_upload.days_after_initiation = 7;
         }
       ];
     }) versioned;
   };
+  ovhData = lib.optionalAttrs (buckets != { }) {
+    ovh_cloud_storage_object_buckets.live = {
+      service_name = ovh.project;
+      region = ovhRegion;
+    };
+  };
+  ovhLocals = lib.optionalAttrs (buckets != { }) {
+    ovh_buckets = "\${{ for b in data.ovh_cloud_storage_object_buckets.live.buckets : b.name => b }}";
+  };
+
+  # ── From ovh_cloud_project_storage to ovh_cloud_storage_object_bucket ───────
+  # The provider's legacy bucket and lifecycle resources (its API v1) are deprecated for
+  # these (its API v2), and it cannot move a resource from one type to the other. So a
+  # site whose state holds the legacy ones has them adopted, in one plan, as nothing
+  # but a change of the state:
+  #
+  #   - each bucket that exists is imported under its new address: an `import` with a
+  #     `for_each` of one when the provider lists the bucket and of none when it does
+  #     not, so a new bucket is made, and the import is a no-op once it is in the state;
+  #   - each legacy address is forgotten (`removed`, `destroy = false`): the state lets
+  #     go of it and nothing is asked of the provider. Without this block, the address
+  #     gone from the configuration would be a delete.
+  #   - the lifecycle configuration is made again under its new resource: the same rule,
+  #     put in place of itself.
+  #
+  # The users, their key pairs and policies are not deprecated, and do not move: no key
+  # a node holds changes. The `removed` blocks stay: they are nothing once the legacy
+  # addresses are gone, and a site that has not run `avc cloud apply` since still needs
+  # them.
+  ovhImports = lib.mapAttrsToList (k: b: {
+    for_each = "\${{ for n, b in local.ovh_buckets : n => b.id if n == \"${b.name}\" }}";
+    to = "ovh_cloud_storage_object_bucket.${k}";
+    id = "${ovh.project}/\${each.value}";
+  }) buckets;
+  ovhRemoved =
+    lib.mapAttrsToList (k: _: {
+      from = "ovh_cloud_project_storage.${k}";
+      lifecycle.destroy = false;
+    }) buckets
+    ++ lib.mapAttrsToList (k: _: {
+      from = "ovh_cloud_project_storage_object_bucket_lifecycle_configuration.${k}";
+      lifecycle.destroy = false;
+    }) versioned;
 
   # ── A MinIO-compatible server ──────────────────────────────────────────────
   # The backup buckets, where the server is the backup target's: the nightly one is
@@ -486,6 +541,14 @@ let
     minioResources
     cfResources
   ];
+  data = lib.recursiveUpdate ovhData minioData;
+  imports =
+    ovhImports
+    # Adopt the tunnel an app already names. Nothing happens for one already adopted.
+    ++ lib.mapAttrsToList (app: a: {
+      to = "cloudflare_zero_trust_tunnel_cloudflared.${slug app}";
+      id = "${cf.accountId}/${a.tunnel.id}";
+    }) (lib.filterAttrs (_: a: a.tunnel.id != "") tunneled);
 in
 {
   # Whether there is anything to run OpenTofu for.
@@ -518,14 +581,10 @@ in
       // lib.optionalAttrs (cf != null) { cloudflare = { }; };
   }
   // lib.optionalAttrs (resources != { }) { resource = resources; }
-  // lib.optionalAttrs (minioData != { }) { data = minioData; }
-  // lib.optionalAttrs (tunneled != { }) {
-    # Adopt the tunnel an app already names. Nothing happens for one already adopted.
-    "import" = lib.mapAttrsToList (app: a: {
-      to = "cloudflare_zero_trust_tunnel_cloudflared.${slug app}";
-      id = "${cf.accountId}/${a.tunnel.id}";
-    }) (lib.filterAttrs (_: a: a.tunnel.id != "") tunneled);
-  }
+  // lib.optionalAttrs (data != { }) { inherit data; }
+  // lib.optionalAttrs (ovhLocals != { }) { locals = ovhLocals; }
+  // lib.optionalAttrs (imports != [ ]) { "import" = imports; }
+  // lib.optionalAttrs (ovhRemoved != [ ]) { removed = ovhRemoved; }
   // {
     output =
       lib.concatMapAttrs (k: _: {
