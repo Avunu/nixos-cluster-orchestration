@@ -203,15 +203,16 @@ pkgs.runCommand "ci-workflows-checks"
     # A stub nix whose `flake update <name>` moves that input's rev to $NEW_REV (and,
     # for `cluster`, the payload node under it, as a library release does), or fails
     # when $NIX_FAIL is the name; and a stub gh that records what it is asked and has no
-    # pull request or issue, unless $GH_ISSUE names an issue, $GH_OPEN_PRS the open pull
-    # requests' head branches, or $GH_HOLD_OPEN an input with an open hold pull request.
+    # pull request, unless $GH_OPEN_PRS names the open pull requests' head branches.
     # main's rules require merge-gate, unless $GH_RULES is `none` (no rules) or
     # `forbidden` (the API refuses, as for a private repository on a plan without
     # rulesets). GitHub's compare answers $GH_COMPARE (none: refused); the Actions API
-    # answers $GH_RUNS (runs on a commit), $GH_RUN (one run) and $GH_JOBS (its jobs); the
-    # token each of those is asked with is recorded. For `merge`: `pr list --head`
-    # answers $GH_PR_LIST (JSON), `pr merge` fails when $GH_MERGE_FAIL is set, and `pr
-    # view <number>` answers $GH_PR_STATE. The lock: `cluster` (a github input) following
+    # answers $GH_RUNS (runs on a commit), $GH_RUN (one run) and $GH_JOBS_<id>, else
+    # $GH_JOBS (a run's jobs); the token each of those is asked with is recorded. The
+    # pull requests a commit was merged from are $GH_PULLS. For `merge` and `blame`: `pr
+    # list --head` answers $GH_PR_LIST (JSON), `pr merge` fails when $GH_MERGE_FAIL is
+    # set, and `pr view <number>` answers $GH_PR_STATE; `pr comment` appends its body to
+    # the file $GH_COMMENTS, which is what a pull request's comments read back. The lock: `cluster` (a github input) following
     # the library's `release`, with a `payload` node under it and `nixpkgs` following
     # it; `site-a` following cluster/payload; `site-b` a git+https input at github.com
     # with nothing under it; `site-c`, held; and `tool` pinned by rev.
@@ -228,7 +229,6 @@ pkgs.runCommand "ci-workflows-checks"
     case "$1 $2" in
       "pr view")
         case "$3" in [0-9]*) echo "''${GH_PR_STATE:-OPEN}"; exit 0 ;; esac
-        [ -n "''${GH_HOLD_OPEN:-}" ] && [ "$3" = "flake-update-hold/$GH_HOLD_OPEN" ] && { echo OPEN; exit 0; }
         for b in ''${GH_OPEN_PRS:-}; do [ "$3" = "$b" ] && { echo OPEN; exit 0; }; done
         exit 1 ;;
       "api "*/rules/branches/main)
@@ -250,12 +250,19 @@ pkgs.runCommand "ci-workflows-checks"
         if [ -n "''${GH_RUNS:-}" ]; then echo "$GH_RUNS"; else echo '{"workflow_runs":[]}'; fi; exit 0 ;;
       "api "*/actions/runs/*/jobs*)
         echo "actions-token=''${GH_TOKEN:-}" >>"$GHCALLS"
-        if [ -n "''${GH_JOBS:-}" ]; then echo "$GH_JOBS"; else echo '{"jobs":[]}'; fi; exit 0 ;;
+        id=''${2#*/actions/runs/}; id=''${id%%/*}; v=GH_JOBS_$id
+        if [ -n "''${!v:-}" ]; then echo "''${!v}"
+        elif [ -n "''${GH_JOBS:-}" ]; then echo "$GH_JOBS"; else echo '{"jobs":[]}'; fi; exit 0 ;;
       "api "*/actions/runs/*)
         echo "actions-token=''${GH_TOKEN:-}" >>"$GHCALLS"
         if [ -n "''${GH_RUN:-}" ]; then echo "$GH_RUN"; else echo '{}'; fi; exit 0 ;;
+      "api "*/commits/*/pulls)
+        echo "pulls-token=''${GH_TOKEN:-}" >>"$GHCALLS"
+        echo "''${GH_PULLS:-[]}"; exit 0 ;;
+      "api --paginate")
+        case "$3" in */issues/*/comments) cat "''${GH_COMMENTS:-/dev/null}" 2>/dev/null; exit 0 ;; esac ;;
+      "pr comment") printf '%s\n' "$5" >>"$GH_COMMENTS"; exit 0 ;;
       "pr list") for b in ''${GH_OPEN_PRS:-}; do echo "$b"; done; exit 0 ;;
-      "issue list") [ -n "''${GH_ISSUE:-}" ] && echo "$GH_ISSUE"; exit 0 ;;
     esac
     exit 0
     STUB
@@ -350,6 +357,7 @@ pkgs.runCommand "ci-workflows-checks"
     grep -q 'Updates the flake input `site-a`, and only its nodes of the lock: `0` → `1`\.' "$GHCALLS" \
       && grep -q 'No commit list' "$GHCALLS" || fail "sync: the body of an input not at GitHub: $(cat "$GHCALLS")"
     grep -q '^pr merge flake-update/site-a --auto --squash' "$GHCALLS" || fail "sync: no auto-merge asked: $(cat "$GHCALLS")"
+    ! grep -q 'flake-update-hold' "$GHCALLS" || fail "sync: asked after a hold's branch: $(cat "$GHCALLS")"
     [ "$(git -C work log -1 --format=%s origin/flake-update/site-a)" = "chore(flake): update site-a (0 → 1)" ] \
       || fail "sync: the commit does not say what it updates"
     ok "flake-update.sh sync: one input on its own branch, one commit on main, its title naming the revisions, auto-merged"
@@ -433,9 +441,6 @@ pkgs.runCommand "ci-workflows-checks"
     git -C work commit -qam "chore: release the library" && git -C work push -q origin main
     ok "flake-update.sh sync: the hold file holds an input, the library too, and closes its open pull request"
 
-    GH_HOLD_OPEN=site-a NEW_REV=2 fu_run sync site-a
-    [ "$rc" = 0 ] && [ ! -s "$CALLS" ] && ! grep -q '^pr \(merge\|close\|edit\)' "$GHCALLS" \
-      || fail "sync: made again an input with a hold proposed: $(cat "$GHCALLS")"
     GH_OPEN_PRS=flake-update/site-a NEW_REV=0 fu_run sync site-a
     [ "$rc" = 0 ] && grep -q '^pr close flake-update/site-a --comment main already has this update.' "$GHCALLS" && ! grep -q '^pr merge' "$GHCALLS" \
       || fail "sync: a pull request main already has was left open: $(cat "$GHCALLS")"
@@ -446,7 +451,7 @@ pkgs.runCommand "ci-workflows-checks"
       NEW_REV=1 fu_run sync "$bad"
       [ "$rc" != 0 ] && [ ! -s "$CALLS" ] || fail "sync: took $bad as an input name"
     done
-    ok "flake-update.sh sync: leaves a proposed hold to a person; closes one main already has, and one no longer an input; refuses a bad name"
+    ok "flake-update.sh sync: closes a pull request main already has, and one no longer an input; refuses a bad name"
     NIX_FAIL=site-a NEW_REV=2 fu_run sync site-a
     [ "$rc" != 0 ] && ! grep -q '^pr \(create\|edit\|merge\)' "$GHCALLS" || fail "sync: an input that cannot be fetched passed, or was proposed: rc $rc"
     ok "flake-update.sh sync: an input that cannot be fetched fails its own job, and proposes nothing"
@@ -459,11 +464,17 @@ pkgs.runCommand "ci-workflows-checks"
     h0b=$(sha flake-update/site-b)
     h0a=$(sha flake-update/site-a)
     on_main "chore(flake): update site-a (#3)" '.nodes["site-a"].locked.rev = "5"'
-    passed() { # sha, then jq to change the run
-      jq -cn --arg s "$1" "{workflow_runs: [{head_sha: \$s, conclusion: \"success\", event: \"pull_request\",
+    passed() { # sha, then jq to change the run: run 42, a pull request's
+      jq -cn --arg s "$1" "{workflow_runs: [{id: 42, head_sha: \$s, conclusion: \"success\", event: \"pull_request\",
         path: \".github/workflows/merge-gate.yml\", html_url: \"https://ci.invalid/run/42\",
         head_repository: {full_name: \"o/site\"}, repository: {full_name: \"o/site\"}} | ''${2:-.}]}"
     }
+    # main's own gate on a commit: run 43, a push's, its jobs $GH_JOBS_43.
+    mainpass() { passed "$1" ".id = 43 | .event = \"push\" | .html_url = \"https://ci.invalid/run/43\" | ''${2:-.}"; }
+    both() { jq -cn --argjson a "$1" --argjson b "$2" '{workflow_runs: ($a.workflow_runs + $b.workflow_runs)}'; }
+    alljobs='{"jobs":[{"name":"prior","conclusion":"success"},{"name":"boot-install","conclusion":"success"},{"name":"merge-gate","conclusion":"success"}]}'
+    skipped='{"jobs":[{"name":"prior","conclusion":"success"},{"name":"boot-install","conclusion":"skipped"},{"name":"merge-gate","conclusion":"success"}]}'
+    export GH_JOBS_43=$alljobs
     GH_OPEN_PRS=flake-update/site-b NEW_REV=5 fu_run sync site-b
     h1b=$(sha flake-update/site-b)
     [ "$rc" = 0 ] && [ "$h1b" != "$h0b" ] && [ "$(git -C work rev-parse "$h1b~1")" = "$(sha main)" ] \
@@ -471,13 +482,15 @@ pkgs.runCommand "ci-workflows-checks"
       || fail "sync: main moved outside site-b, and its new head does not name the old one: rc $rc $(git -C work log -1 --format=%B "$h1b")"
     ok "flake-update.sh sync: main moved outside the input: made again on it, naming the head whose pass still holds"
 
-    GH_READ_TOKEN=tok-read GH_TOKEN=tok-update GH_RUNS=$(passed "$h0b") fu_run carried flake-update/site-b "$h1b"
-    [ "$rc" = 0 ] && grep -q 'https://ci.invalid/run/42 holds for' out && grep -q "actions/runs?head_sha=$h0b" "$GHCALLS" \
+    m1=$(sha main)
+    GH_READ_TOKEN=tok-read GH_TOKEN=tok-update GH_RUNS=$(both "$(passed "$h0b")" "$(mainpass "$m1")") fu_run carried flake-update/site-b "$h1b"
+    [ "$rc" = 0 ] && grep -q 'https://ci.invalid/run/42, on a main that passed in full (https://ci.invalid/run/43) holds for' out \
+      && grep -q "actions/runs?head_sha=$h0b" "$GHCALLS" && grep -q "actions/runs?head_sha=$m1" "$GHCALLS" \
       && grep -qx 'actions-token=tok-read' "$GHCALLS" && ! grep -q 'actions-token=tok-update' "$GHCALLS" \
       || fail "carried: a pass that holds was not carried, or not asked with the read token: rc $rc $(cat out) $(cat err) $(cat "$GHCALLS")"
     # As merge-gate's prior job runs it: a shallow checkout of main, the commits fetched by hash.
     rm -rf shallow && git clone -q --depth 1 "file://$PWD/remote.git" shallow 2>/dev/null
-    (cd shallow && GH_RUNS=$(passed "$h0b") bash "$fu" carried flake-update/site-b "$h1b") >out 2>err \
+    (cd shallow && GH_RUNS=$(both "$(passed "$h0b")" "$(mainpass "$m1")") bash "$fu" carried flake-update/site-b "$h1b") >out 2>err \
       || fail "carried: from a shallow checkout: $(cat err)"
     ok "flake-update.sh carried: the new head carries a merge-gate pass of the old one, read with the job's token, from a shallow checkout too"
     for why in \
@@ -487,7 +500,7 @@ pkgs.runCommand "ci-workflows-checks"
       "a fork's run|$(passed "$h0b" '.head_repository.full_name = "fork/site"')" \
       "another workflow|$(passed "$h0b" '.path = ".github/workflows/other.yml"')" \
       "a run on another commit|$(passed "$h0a")"; do
-      GH_RUNS=''${why#*|} fu_run carried flake-update/site-b "$h1b"
+      GH_RUNS=$(both "''${why#*|}" "$(mainpass "$m1")") fu_run carried flake-update/site-b "$h1b"
       [ "$rc" != 0 ] || fail "carried: carried with ''${why%%|*}: $(cat out)"
     done
     ok "flake-update.sh carried: not without a successful merge-gate run of this repository's pull request on that commit"
@@ -499,16 +512,16 @@ pkgs.runCommand "ci-workflows-checks"
     git -C work commit -qam "chore(flake): update site-b" -m "Merge-gate-carried-from: $h0b"
     git -C work push -q -f origin forged:flake-update/site-b
     git -C work fetch -q origin
-    GH_RUNS=$(passed "$h0b") fu_run carried flake-update/site-b "$(sha flake-update/site-b)"
+    GH_RUNS=$(both "$(passed "$h0b")" "$(mainpass "$m1")") fu_run carried flake-update/site-b "$(sha flake-update/site-b)"
     [ "$rc" != 0 ] && grep -q 'besides flake.lock, README.md' err || fail "carried: a head changing another file carried: $(cat out) $(cat err)"
     git -C work checkout -q -f -B forged "$h1b"
     jq '.nodes["site-b"].locked.rev = "6"' work/flake.lock >lock.new && mv lock.new work/flake.lock
     git -C work commit -qam "chore(flake): update site-b" -m "Merge-gate-carried-from: $h0b"
     git -C work push -q -f origin forged:flake-update/site-b
     git -C work fetch -q origin
-    GH_RUNS=$(passed "$h0b") fu_run carried flake-update/site-b "$(sha flake-update/site-b)"
+    GH_RUNS=$(both "$(passed "$h0b")" "$(mainpass "$m1")") fu_run carried flake-update/site-b "$(sha flake-update/site-b)"
     [ "$rc" != 0 ] && grep -q "site-b's closure in the lock changed" err || fail "carried: a head moving the input itself carried: $(cat err)"
-    GH_RUNS=$(passed "$h0b") fu_run carried flake-update/site-a "$h1b"
+    GH_RUNS=$(both "$(passed "$h0b")" "$(mainpass "$m1")") fu_run carried flake-update/site-a "$h1b"
     [ "$rc" != 0 ] || fail "carried: a pass carried for another input's branch"
     git -C work push -q -f origin "$h1b:refs/heads/flake-update/site-b"
     git -C work fetch -q origin
@@ -532,6 +545,61 @@ pkgs.runCommand "ci-workflows-checks"
     [ "$(git -C work log -1 --format='%(trailers:key=Merge-gate-carried-from,valueonly)' origin/flake-update/site-b)" = "$h1b" ] \
       || fail "sync: the library moving carried no pass for an input outside it: $(cat err)"
     h2b=$(sha flake-update/site-b)
+
+    # The gap a carry once fell through: the library moved under the pull request and main
+    # no longer evaluated; site-b's closure was unchanged, its pass was carried onto that
+    # main, and it merged without building. Now main's part needs main's own full pass.
+    mc=$(sha main)
+    [ "$(git -C work rev-parse "$h2b~1")" = "$mc" ] || fail "carried: the test's carry is not on main"
+    GH_RUNS=$(passed "$h1b") fu_run carried flake-update/site-b "$h2b"
+    [ "$rc" != 0 ] && grep -q "$mc, the main this head is made on, has no merge-gate pass in full" err \
+      || fail "carried: a pass carried onto a main with no gate of its own: rc $rc $(cat out) $(cat err)"
+    for why in \
+      "main's gate failed|$(mainpass "$mc" '.conclusion = "failure"')" \
+      "main's gate a dispatch|$(mainpass "$mc" '.event = "workflow_dispatch"')" \
+      "main's gate another workflow|$(mainpass "$mc" '.path = ".github/workflows/other.yml"')" \
+      "main's gate a fork's|$(mainpass "$mc" '.head_repository.full_name = "fork/site"')" \
+      "a gate on another commit|$(mainpass "$m1")"; do
+      GH_RUNS=$(both "$(passed "$h1b")" "''${why#*|}") fu_run carried flake-update/site-b "$h2b"
+      [ "$rc" != 0 ] || fail "carried: carried onto main with ''${why%%|*}: $(cat out)"
+    done
+    GH_JOBS_43=$skipped GH_RUNS=$(both "$(passed "$h1b")" "$(mainpass "$mc")") fu_run carried flake-update/site-b "$h2b"
+    [ "$rc" != 0 ] || fail "carried: carried onto a main whose own gate carried a pass rather than building: $(cat out)"
+    GH_RUNS=$(both "$(passed "$h1b")" "$(mainpass "$mc")") fu_run carried flake-update/site-b "$h2b"
+    [ "$rc" = 0 ] && grep -q 'on a main that passed in full (https://ci.invalid/run/43)' out \
+      || fail "carried: main passed in full, and the pass was not carried: rc $rc $(cat err)"
+    ok "flake-update.sh carried: a pass carries only onto a main that passed merge-gate in full itself, never a red, carried, dispatched or foreign run"
+
+    # main's commit as merged from a pull request: GitHub's own push gate on it comes
+    # later, so the pull request's head, with the very same tree, speaks for it.
+    pt=$(git -C work commit-tree "$mc^{tree}" -p "$mc~1" -m "the pull request's head")
+    git -C work push -q -f origin "$pt:refs/heads/pr-head" && git -C work fetch -q origin
+    pulls() { # head, then the head's repository
+      printf '[{"number":4,"merge_commit_sha":"%s","merged_at":"2026-01-01T00:00:00Z","head":{"sha":"%s","repo":{"full_name":"%s"}},"base":{"repo":{"full_name":"o/site"}}}]' "$mc" "$1" "''${2:-o/site}"
+    }
+    GH_READ_TOKEN=tok-read GH_PULLS=$(pulls "$pt") GH_RUNS=$(both "$(passed "$h1b")" "$(mainpass "$pt" '.event = "pull_request"')") \
+      fu_run carried flake-update/site-b "$h2b"
+    [ "$rc" = 0 ] && grep -q "commits/$mc/pulls" "$GHCALLS" && grep -qx 'pulls-token=tok-read' "$GHCALLS" \
+      || fail "carried: main's pull request head, same tree, passed in full, and nothing carried: rc $rc $(cat err) $(cat "$GHCALLS")"
+    GH_PULLS=$(pulls "$h1b") GH_RUNS=$(both "$(passed "$h1b")" "$(mainpass "$h1b" '.event = "pull_request"')") \
+      fu_run carried flake-update/site-b "$h2b"
+    [ "$rc" != 0 ] || fail "carried: a pull request head of another tree spoke for main"
+    GH_PULLS=$(pulls "$pt" fork/site) GH_RUNS=$(both "$(passed "$h1b")" "$(mainpass "$pt" '.event = "pull_request"')") \
+      fu_run carried flake-update/site-b "$h2b"
+    [ "$rc" != 0 ] || fail "carried: a fork's pull request head spoke for main"
+    ok "flake-update.sh carried: main's pass may be its pull request head's, of the very same tree, from this repository"
+
+    # A head that is not its input's update alone on its parent carries nothing: main's
+    # tree now with site-b's update, made on the older main that passed, so it moves the
+    # library too. Its lock against the old head's differs outside site-b alone, so only
+    # this rule stops it.
+    fg=$(git -C work commit-tree "$h2b^{tree}" -p "$m1" -m "chore(flake): update site-b" -m "Merge-gate-carried-from: $h1b")
+    git -C work push -q -f origin "$fg:refs/heads/forged" && git -C work fetch -q origin
+    GH_RUNS=$(both "$(passed "$h1b")" "$(mainpass "$m1")") fu_run carried flake-update/site-b "$fg"
+    [ "$rc" != 0 ] && grep -q "moves cluster too, not site-b alone" err \
+      || fail "carried: a head moving more than its input on its parent carried: rc $rc $(cat out) $(cat err)"
+    ok "flake-update.sh carried: a head that is not its input's update alone on its parent carries nothing"
+
     on_main "docs: a file of main's" file
     GH_OPEN_PRS=flake-update/site-b NEW_REV=5 fu_run sync site-b
     [ "$rc" = 0 ] && grep -q 'besides flake.lock, README.md' err \
@@ -555,8 +623,6 @@ pkgs.runCommand "ci-workflows-checks"
     # commit on main; its pull request is number 5.
     pr() { printf '[{"number":5,"headRefOid":"%s","baseRefName":"%s","isCrossRepository":%s}]' "$1" "''${2:-main}" "''${3:-false}"; }
     full() { printf '{"head_sha":"%s","path":".github/workflows/merge-gate.yml","conclusion":"success"}' "$1"; }
-    alljobs='{"jobs":[{"name":"prior","conclusion":"success"},{"name":"boot-install","conclusion":"success"},{"name":"merge-gate","conclusion":"success"}]}'
-    skipped='{"jobs":[{"name":"prior","conclusion":"success"},{"name":"boot-install","conclusion":"skipped"},{"name":"merge-gate","conclusion":"success"}]}'
     GH_OPEN_PRS=flake-update/site-b NEW_REV=8 fu_run sync site-b
     b=$(sha flake-update/site-b)
     GH_PR_LIST=$(pr "$b") GH_RUN=$(full "$b") GH_JOBS=$alljobs GH_READ_TOKEN=tok-read fu_run merge flake-update/site-b "$b" 77
@@ -580,7 +646,7 @@ pkgs.runCommand "ci-workflows-checks"
     GH_OPEN_PRS=flake-update/site-b NEW_REV=8 fu_run sync site-b
     c1=$(sha flake-update/site-b)
     [ "$(git -C work log -1 --format='%(trailers:key=Merge-gate-carried-from,valueonly)' "$c1")" = "$b" ] || fail "merge: the test's carry was not made"
-    GH_PR_LIST=$(pr "$c1") GH_RUN=$(full "$c1") GH_JOBS=$skipped GH_RUNS=$(passed "$b") fu_run merge flake-update/site-b "$c1" 78
+    GH_PR_LIST=$(pr "$c1") GH_RUN=$(full "$c1") GH_JOBS=$skipped GH_RUNS=$(both "$(passed "$b")" "$(mainpass "$(sha main)")") fu_run merge flake-update/site-b "$c1" 78
     [ "$rc" = 0 ] && grep -qx "pr merge 5 --squash --match-head-commit $c1" "$GHCALLS" && grep -q 'carried the pass https://ci.invalid/run/42' out \
       || fail "merge: a carried pass that holds was not merged: rc $rc $(cat out) $(cat err)"
     GH_PR_LIST=$(pr "$c1") GH_RUN=$(full "$c1") GH_JOBS=$skipped fu_run merge flake-update/site-b "$c1" 78
@@ -610,7 +676,7 @@ pkgs.runCommand "ci-workflows-checks"
     git -C work push -q -f origin "$a:refs/heads/flake-update/site-a" && git -C work fetch -q origin
     GH_PR_LIST=$(pr "$a") nomerge "a commit not up to date with main" merge flake-update/site-a "$a" 77
     grep -q 'not up to date' out || fail "merge: $(cat out)"
-    GH_PR_LIST=$(pr "$b") nomerge "a hold" merge flake-update-hold/site-b "$b" 77
+    GH_PR_LIST=$(pr "$b") nomerge "a hold's branch, left by an earlier template" merge flake-update-hold/site-b "$b" 77
     [ "$rc" != 0 ] || fail "merge: a hold's branch passed"
     GH_PR_LIST=$(pr "$b") nomerge "a branch not its own" merge some-branch "$b" 77
     [ "$rc" != 0 ] || fail "merge: a branch not its own passed"
@@ -646,35 +712,74 @@ pkgs.runCommand "ci-workflows-checks"
     ok "flake-update.sh merge: not when opted out, nor a moved head, a fork's, another base, a stale commit, a hold, a foreign branch, another file, another input or a held one"
 
     # ── blame ──
-    # site-b's branch fails the gate. Its pull request stays open; an issue, and a hold
-    # proposed. What it moved is against the commit it was made from: main moving since
-    # is not its doing.
+    # site-b's branch fails the gate. Its pull request (number 5) stays open, red, and
+    # what failed is a comment on it: no issue, no hold. What it moved is against the
+    # commit it was made from: main moving since is not its doing.
+    export GH_COMMENTS=$PWD/ghcomments
+    : >"$GH_COMMENTS"
     mk flake-update/site-b '.nodes["site-b"].locked.rev = "9"'
     b_before=$x
     on_main "chore(flake): update site-a (#6)" '.nodes["site-a"].locked.rev = "10"'
-    NEW_REV=1 fu_run blame flake-update/site-b https://ci.invalid/run/2
+    failjobs='{"jobs":[{"name":"prior","conclusion":"success"},{"name":"boot-install","conclusion":"skipped"},
+      {"name":"toplevel (node-`1`)","conclusion":"failure","html_url":"https://ci.invalid/job/9"},{"name":"merge-gate","conclusion":"failure"}]}'
+    GH_PR_LIST=$(pr "$x") GH_JOBS_2=$failjobs GH_READ_TOKEN=tok-read GH_TOKEN=tok-update \
+      fu_run blame flake-update/site-b "$x" 2 https://ci.invalid/run/2
     [ "$rc" = 0 ] || fail "blame: rc $rc: $(cat err)"
-    grep -q '^issue create --title flake input site-b fails the merge gate' "$GHCALLS" || fail "blame: no issue: $(cat "$GHCALLS")"
-    ! grep -q '^pr \(close\|merge\)' "$GHCALLS" || fail "blame: the input's own pull request was closed or merged: $(cat "$GHCALLS")"
+    grep -qx "pr comment 5 --body <!-- flake-update:merge-gate-failed $x -->" "$GHCALLS" \
+      || fail "blame: no comment on the input's pull request: $(cat "$GHCALLS")"
+    grep -q '/actions/runs/2/jobs' "$GHCALLS" && grep -qx 'actions-token=tok-read' "$GHCALLS" \
+      || fail "blame: the failed jobs not read with the job's token: $(cat "$GHCALLS")"
+    grep -qxF "**merge-gate failed** on \`''${x:0:7}\` ($x): [run 2](https://ci.invalid/run/2)." "$GH_COMMENTS" \
+      && grep -qxF -- "- \`toplevel (node-'1')\` ([log](https://ci.invalid/job/9))" "$GH_COMMENTS" \
+      && grep -qxF -- "- \`merge-gate\`" "$GH_COMMENTS" \
+      && ! grep -q 'prior\|boot-install' "$GH_COMMENTS" \
+      && grep -qF "so the failure is most likely \`site-b\`'s" "$GH_COMMENTS" \
+      || fail "blame: the comment does not name the commit, the run and the failed jobs alone: $(cat "$GH_COMMENTS")"
+    ! grep -q '^issue\|^pr \(create\|close\|merge\|edit\)' "$GHCALLS" \
+      || fail "blame: opened an issue or a pull request, or closed or merged one: $(cat "$GHCALLS")"
     [ "$(sha flake-update/site-b)" = "$b_before" ] || fail "blame: the failed branch was made again"
-    git -C work show origin/flake-update-hold/site-b:.github/flake-update-hold \
-      | grep -qx 'site-b  # fails the merge gate: https://ci.invalid/run/2' || fail "blame: no hold proposed"
-    grep -q '^pr create --base main --head flake-update-hold/site-b' "$GHCALLS" || fail "blame: the hold has no pull request"
-    ! grep -q '^pr merge flake-update-hold' "$GHCALLS" || fail "blame: a hold was auto-merged"
-    ok "flake-update.sh blame: an input failing the gate gets an issue and a proposed hold, for a person to merge"
-    GH_ISSUE=7 fu_run blame flake-update/site-b https://ci.invalid/run/3
-    [ "$rc" = 0 ] && grep -q '^issue comment 7 ' "$GHCALLS" && ! grep -q '^issue create' "$GHCALLS" \
-      || fail "blame: a second failure opened a second issue: $(cat "$GHCALLS")"
-    ok "flake-update.sh blame: a second failure comments on the open issue"
-    git -C work push -q -f origin "$(sha main):refs/heads/flake-update/cluster" && git -C work fetch -q origin
-    fu_run blame flake-update/cluster https://ci.invalid/run/4
-    [ "$rc" = 0 ] && ! grep -q '^issue' "$GHCALLS" && grep -q 'nothing to blame' out \
-      || fail "blame: blamed an input its branch did not move: $(cat "$GHCALLS")"
-    for bad in some-branch flake-auto-update flake-update-hold/site-b flake-update/a/b; do
-      fu_run blame "$bad" https://ci.invalid/run/5
-      [ "$rc" != 0 ] && ! grep -q '^issue' "$GHCALLS" || fail "blame: ran on $bad"
+    ! git -C work rev-parse -q --verify origin/flake-update-hold/site-b >/dev/null \
+      && ! git -C work show origin/main:.github/flake-update-hold | grep -q site-b \
+      || fail "blame: a hold was written or proposed"
+    ok "flake-update.sh blame: a failed gate is a comment on the input's own pull request, naming the commit, the run and the failed jobs; no issue, no hold"
+
+    GH_PR_LIST=$(pr "$x") GH_JOBS_2=$failjobs fu_run blame flake-update/site-b "$x" 2 https://ci.invalid/run/2
+    [ "$rc" = 0 ] && ! grep -q '^pr comment' "$GHCALLS" && grep -q 'said already' out \
+      && [ "$(grep -c "flake-update:merge-gate-failed $x" "$GH_COMMENTS")" = 1 ] \
+      || fail "blame: the gate re-run on the same head commented again: $(cat "$GHCALLS")"
+    mk flake-update/site-b '.nodes["site-b"].locked.rev = "11"'
+    y=$x
+    GH_PR_LIST=$(pr "$b_before") fu_run blame flake-update/site-b "$y" 3 https://ci.invalid/run/3
+    [ "$rc" = 0 ] && ! grep -q '^pr comment' "$GHCALLS" && grep -q 'no longer' out \
+      || fail "blame: commented on a head that is no longer the pull request's: $(cat "$GHCALLS")"
+    GH_PR_LIST=$(pr "$y") GH_JOBS_3='not json' fu_run blame flake-update/site-b "$y" 3 https://ci.invalid/run/3
+    [ "$rc" = 0 ] && grep -qx "pr comment 5 --body <!-- flake-update:merge-gate-failed $y -->" "$GHCALLS" \
+      && [ "$(grep -c '^<!-- flake-update:merge-gate-failed ' "$GH_COMMENTS")" = 2 ] \
+      && grep -qF "The jobs could not be read with this workflow's token: see the run." "$GH_COMMENTS" \
+      || fail "blame: a new head that failed got no comment of its own: $(cat "$GHCALLS")"
+    GH_PR_LIST='[]' fu_run blame flake-update/site-b "$y" 3 https://ci.invalid/run/3
+    [ "$rc" = 0 ] && ! grep -q '^pr comment' "$GHCALLS" || fail "blame: no open pull request, and it commented or failed"
+    GH_PR_LIST=$(pr "$y" main true) fu_run blame flake-update/site-b "$y" 3 https://ci.invalid/run/3
+    [ "$rc" = 0 ] && ! grep -q '^pr comment' "$GHCALLS" || fail "blame: commented on a fork's pull request"
+    ok "flake-update.sh blame: one comment per head that failed, none again for a re-run, none for a stale head, a fork's or none"
+
+    # A branch that does not move its input: the failure is not the input's, and the
+    # comment says so (main itself is broken, as when the library moved under it).
+    m=$(sha main)
+    git -C work push -q -f origin "$m:refs/heads/flake-update/cluster" && git -C work fetch -q origin
+    GH_PR_LIST=$(pr "$m") GH_JOBS_4=$failjobs fu_run blame flake-update/cluster "$m" 4 https://ci.invalid/run/4
+    [ "$rc" = 0 ] && grep -qx "pr comment 5 --body <!-- flake-update:merge-gate-failed $m -->" "$GHCALLS" \
+      && grep -qF "does not move \`cluster\` against the \`main\` it was made from, so the failure is not \`cluster\`'s: \`main\` itself, or the gate, is what failed." "$GH_COMMENTS" \
+      || fail "blame: a failure not the input's was not said to be so: $(cat "$GH_COMMENTS")"
+    for bad in "some-branch $y 5 https://ci.invalid/run/5" "flake-auto-update $y 5 https://ci.invalid/run/5" \
+      "flake-update-hold/site-b $y 5 https://ci.invalid/run/5" "flake-update/a/b $y 5 https://ci.invalid/run/5" \
+      "flake-update/site-b main 5 https://ci.invalid/run/5" "flake-update/site-b $y x https://ci.invalid/run/5" \
+      "flake-update/site-b $y 5 javascript:x" "flake-update/site-b $y 5"; do
+      # shellcheck disable=SC2086
+      GH_PR_LIST=$(pr "$y") fu_run blame $bad
+      [ "$rc" != 0 ] && ! grep -q '^pr comment' "$GHCALLS" || fail "blame: ran on $bad"
     done
-    ok "flake-update.sh blame: nothing to blame when the input did not move; refuses a branch it did not make"
+    ok "flake-update.sh blame: says when the failure is not the input's; refuses a branch it did not make, a hold's included, and a bad commit, run or link"
 
     # GitHub keeps one pending run per concurrency group. Two inputs dispatched together
     # each run, in a group of their own (the matrix and its group are ci-workflows.py's).
