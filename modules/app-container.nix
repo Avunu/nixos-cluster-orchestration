@@ -371,7 +371,7 @@ let
 
               It adds no user namespace and no access to /dev/zfs. Root in an app
               container is effectively root on its node whether or not this is on
-              (README, "Residual risks"), so an app that runs
+              (docs/security/residual-risks.md), so an app that runs
               code of its users' belongs on a node of its own: `nomad.constraints`.
             '';
           };
@@ -779,7 +779,7 @@ in
             "clusterApps.${n}: homeNode is gone. Nomad chooses the node an app runs on, and"
             + " an app's local state follows it (modules/app-state.nix). Remove the line; the"
             + " app's data on ${toString a.homeNode} is taken into a dataset the next time it"
-            + " starts there (README, \"Upgrading a running cluster\").";
+            + " starts there (docs, \"Upgrading a running cluster\").";
         }) config.clusterApps
         # hostAccess (design 1.12): the identity is nspawn's vb-<name>, exact only up
         # to 12 characters. A container reaches the mesh address of the node it is on,

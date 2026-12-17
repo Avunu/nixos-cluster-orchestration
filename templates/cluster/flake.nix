@@ -88,7 +88,7 @@
 
       # What .github/workflows/merge-gate.yml builds before anything reaches `main`. The
       # library's boot tests, re-exported, so they run at THIS flake.lock, which is what
-      # the nodes run, not at the library's own. Build one at a time (README.md); a plain
+      # the nodes run, not at the library's own. Build one at a time (the library's docs, "Testing"); a plain
       # `nix flake check` here evaluates every node too.
       checks.x86_64-linux = {
         inherit (cluster.checks.x86_64-linux) boot-install boot-fallback;

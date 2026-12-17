@@ -49,7 +49,7 @@ rec {
   #            node that has not switched yet and one that has verify each other.
   #   null     the new CA's files are copied over `nomad-ca`'s, and only it is
   #            trusted. Certificates are reissued once more, by the same key.
-  # README, "Upgrading a running cluster", has the operator's steps.
+  # docs/operations/upgrading.md has the operator's steps.
   rolloverStages = [
     "trust"
     "issue"

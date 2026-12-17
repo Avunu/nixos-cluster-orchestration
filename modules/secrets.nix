@@ -31,7 +31,7 @@
 #   tpm     anything else (`age1tag1…`): an age-plugin-tpm key, whose private half is
 #           in the TPM and whose identity file is a handle to it. P-256, which a quantum
 #           computer opens from the committed recipient; `avc boot identity <node> --pq`
-#           moves a node off it (README, "Post-quantum").
+#           moves a node off it (docs/security/encryption.md, "Post-quantum").
 #
 # Either way nothing that opens the node's secrets is of any use off the machine.
 #

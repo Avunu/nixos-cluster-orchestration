@@ -20,7 +20,7 @@
 # applies a declarative plan before every start: the kind's own settings, then `plan`. The
 # database (RocksDB: mail, accounts and settings) is local state, in the app's own dataset, so
 # it follows the app from node to node, and loses at most the replication interval on a node's
-# death (README, "Where an app runs"). Mail the relay pushed in that interval is still in the
+# death (docs/architecture.md, "Where an app runs"). Mail the relay pushed in that interval is still in the
 # relay's R2 bucket for the tenant's retention, and its ops API can push it again.
 #
 # No preview: a copy of the app would be a second mail server with the same accounts and the

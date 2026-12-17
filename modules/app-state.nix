@@ -1,7 +1,7 @@
 # modules/app-state.nix — an app's local state follows the app.
 #
 # Nomad chooses the node an app runs on; no app names one. A database's directory is on
-# local disk all the same (README, "Storage has two tiers"), so it has to be on whichever
+# local disk all the same (docs/architecture.md, "Storage has two tiers"), so it has to be on whichever
 # node that turns out to be. This module is what puts it there (modules/app-state.py):
 #
 #   - Each app with `localState` has a ZFS dataset of its own, <state>/apps/<app>, where

@@ -25,8 +25,8 @@
 # included, so a node installed later finds its links' keys already there.
 #
 # A pair is down while one end has a key the other has not (a first rollout, or a
-# rotation): WireGuard's handshake fails both ways and says nothing more. The README
-# (Secrets, rotation notes; and Upgrading a running cluster) has the order.
+# rotation): WireGuard's handshake fails both ways and says nothing more. The docs
+# (docs/operations/secrets.md, rotation notes; and docs/operations/upgrading.md) have the order.
 {
   config,
   lib,

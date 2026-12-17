@@ -1,4 +1,4 @@
-# The library's releases (README.md, "Releases"), cut as python-devops-nix, frappe-nix and
+# The library's releases (docs/maintaining/releases.md), cut as python-devops-nix, frappe-nix and
 # odoo-nix cut theirs, on GITHUB_TOKEN alone:
 #
 #   release-please  keeps one release pull request open on main, and on its merge tags

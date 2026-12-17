@@ -120,7 +120,7 @@ pkgs.writeShellApplication {
         [ -n "$key" ] || continue
         if [ ! -s "$key" ]; then
           echo "cluster-upgrade: REFUSING $new: its initrd is built with the SSH host key $key, which is not on this node." \
-            "Place it first (README, Post-quantum SSH); nothing was activated"
+            "Place it first (docs, Post-quantum SSH); nothing was activated"
           metric "cluster_deploy_contract_blocked 1" "cluster_deploy_activation_failed 0"
           exit 0
         fi
@@ -137,7 +137,7 @@ pkgs.writeShellApplication {
         on_node_sha=$(printf '%s' "$on_node" | sha256sum | cut -d' ' -f1)
         if [ -z "$on_node" ] || [ "$on_node_sha" != "$hybrid_sha" ]; then
           echo "cluster-upgrade: REFUSING $new: the SSH host key $hybrid_key on this node is not the one its initrd is to present (the repository's initrd-ssh-pq)." \
-            "Place the repository's key first (README, Post-quantum SSH); nothing was activated"
+            "Place the repository's key first (docs, Post-quantum SSH); nothing was activated"
           metric "cluster_deploy_contract_blocked 1" "cluster_deploy_activation_failed 0"
           exit 0
         fi
@@ -155,7 +155,7 @@ pkgs.writeShellApplication {
       # back on the ESP. The operator has to hear that here, where the approval is asked for.
       case " $changed " in
         *" authorizedKeysSha256 "*)
-          echo "cluster-upgrade: the initrd's authorized keys change. A key removed here still opens every older signed generation anyone kept a copy of, with PCR 7 intact. Retiring it for good needs new Secure Boot signing keys and a rebind (README)."
+          echo "cluster-upgrade: the initrd's authorized keys change. A key removed here still opens every older signed generation anyone kept a copy of, with PCR 7 intact. Retiring it for good needs new Secure Boot signing keys and a rebind (docs, Residual risks)."
           ;;
       esac
       metric "cluster_deploy_contract_blocked 1" "cluster_deploy_activation_failed 0"

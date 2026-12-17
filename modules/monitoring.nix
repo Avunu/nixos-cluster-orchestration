@@ -2,8 +2,8 @@
 #
 # EVERY node: prometheus-node-exporter with the systemd + cgroups collectors —
 # each nspawn container is a `container@<name>.service` unit, so per-container
-# CPU/memory surfaces without any in-container agent (see README's
-# "Operational loop", step 1).
+# CPU/memory surfaces without any in-container agent (see docs/operations/monitoring.md;
+# the alerts and what reads them).
 #
 # The scraping half (Prometheus, and with it Alertmanager and Loki) is
 # modules/monitoring-server.nix, on every node as well.

@@ -217,7 +217,7 @@ let
         && c.age.ageBin == real.config.age.ageBin;
     }
     {
-      # A site holds both kinds and moves one node at a time (README, "Post-quantum").
+      # A site holds both kinds and moves one node at a time (docs/security/encryption.md, "Post-quantum").
       name = "the identity's kind follows the committed recipient: a new node's and an age1pq1 one's is sealed by the TPM, an age-plugin-tpm one's stays";
       ok =
         let

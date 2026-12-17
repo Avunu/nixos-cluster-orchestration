@@ -196,7 +196,7 @@ in
         # initrd-ssh: a generator with a file missing is made again whole, and a new
         # ed25519 key would no longer be the one on the node. Optional: a node is built
         # with it once it is in the repository. One installed before it is given it by
-        # hand before the generation that names it can install (README, "Post-quantum
+        # hand before the generation that names it can install (docs/security/encryption.md, "Post-quantum
         # SSH"); the boot contract and cluster-upgrade make sure of that.
         initrd-ssh-pq = {
           files."ssh_host_mldsa44_ed25519_key".neededFor = "partitioning";

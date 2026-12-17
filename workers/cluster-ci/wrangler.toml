@@ -1,4 +1,4 @@
-# cluster-ci — deploy: see README "Previews and continuous deployment".
+# cluster-ci — deploy: see docs/operations/previews.md.
 name = "cluster-ci"
 main = "src/index.ts"
 compatibility_date = "2026-09-01"

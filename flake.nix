@@ -1086,7 +1086,7 @@
             }
           );
 
-          # The README held to the code: the check table, the commands, the topology, alert
+          # The docs (README.md and docs/) held to the code: the check table, the commands, the topology, alert
           # and secrets tables, and no private address (design WS16). Reads check names
           # only, so no check is forced.
           checks.docs = detach (

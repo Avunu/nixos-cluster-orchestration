@@ -38,7 +38,7 @@
 #     `ipa` CLI and the web UI in the reference.
 #
 # ── how clients reach Kerberos and LDAP ─────────────────────────────────────
-# Not over the internet: nothing reaches a container inbound (README
+# Not over the internet: nothing reaches a container inbound (docs/architecture.md,
 # "Ingress"). The server's address is a private one, privateIp4 from
 # topology.privateServices, on a dummy interface inside the container.
 # Cloudflare routes it to the app's tunnel (WARP private network):

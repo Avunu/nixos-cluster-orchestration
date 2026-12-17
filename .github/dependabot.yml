@@ -33,7 +33,7 @@ updates:
         patterns: ["*"]
 
   # flake.nix and flake.lock at the root. `fix(deps)`, unlike the rest, so a bump cuts a
-  # release (README.md, "Releases"): a site's nixpkgs follows this lock's, so the bump
+  # release (docs/maintaining/releases.md): a site's nixpkgs follows this lock's, so the bump
   # reaches every node, and a site takes it only from the release branch.
   - package-ecosystem: nix
     directory: /

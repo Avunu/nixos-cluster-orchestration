@@ -20,7 +20,7 @@
 #             key deleted. The header holds two slots: the TPM's and the recovery key's.
 #             Secure Boot is not enrolled yet, so there is no PCR 7 worth sealing to:
 #             until `bind`, anything booted on this machine can ask its TPM for the
-#             disk key (README, "Installing a node").
+#             disk key (docs/nodes/installing.md).
 #   sealed    `cluster-boot-seal bind`, under enforcing Secure Boot, enrolls a slot
 #             sealed to PCR 7 and removes the install's. The TPM slot that is there
 #             authorises it (`--unlock-tpm2-device`), so the recovery key stays where
@@ -525,7 +525,7 @@ let
     # and hashes leaves no authority anyone else holds, so no foreign code can run before
     # our stub to replay PCR 7; and PCR 7 measures db itself, so a db changed later is a
     # PCR 7 this seal does not open. What it gives up is the log's word on which entry
-    # verified this boot: README, Residual risks. Any other entry, or a db that can't be
+    # verified this boot: docs/security/residual-risks.md. Any other entry, or a db that can't be
     # read or parsed, is a refusal.
     need_db_own_only() {
       local hex own pos type lsize hsize ssize body end s data certs=0 hashes=0 foreign=()
@@ -717,7 +717,7 @@ let
               if ! oproms=$(measured_oproms); then
                 # Nothing to enroll by hash that can be named. The node's own keys alone:
                 # an option ROM the next boot needs is then refused, and the firmware goes
-                # back to Setup Mode at the BIOS (README, S4). A bind then needs db to hold
+                # back to Setup Mode at the BIOS (docs/nodes/installing.md, "S4"). A bind then needs db to hold
                 # nothing but ours (need_db_own_only), which this keeps true.
                 echo "The TPM event log does not replay PCR 2 to the TPM's value: it can't say which option ROMs ran. Enrolling this node's own keys and nothing else; if the next boot stops at the firmware, put it back in Setup Mode."
                 sbctl enroll-keys
@@ -936,7 +936,7 @@ in
           `avc boot unlock` pins once the repository has it. Like hostKeyPath, read by the
           bootloader installer at every new generation, so it must be on the root before a
           generation that names it is installed: the disko hook places it at install, and
-          on a node installed before it the operator does (README, "Post-quantum SSH").
+          on a node installed before it the operator does (docs, "Post-quantum SSH").
           Null: the initrd has the ed25519 key only.
         '';
       };

@@ -29,7 +29,7 @@
 # unprivileged Incus container inside the app's own. That needs what the generic
 # `incus.enable` option gives the container and the nodes (modules/app-container.nix),
 # and the kind turns it on. It adds no isolation: root in an app container is effectively
-# root on its node (README, "Residual risks"), so an app that
+# root on its node (docs/security/residual-risks.md), so an app that
 # runs its users' code belongs on a node of its own (`nomad.constraints`).
 #
 # What this asks of rakazo-nix: nixosModules.server, with services.rakazo-nix's

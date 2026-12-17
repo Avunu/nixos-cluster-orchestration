@@ -1,7 +1,7 @@
 """Boot: install, unlock and seal an encrypted node (modules/boot-security.nix), and keep
 a node off a closure that did not survive a reboot.
 
-The order of a fresh install is the README's "Installing a node": preflight, install (which
+The order of a fresh install is docs/nodes/installing.md: preflight, install (which
 makes the node's age identity, sealed by its TPM, and leaves each leg a TPM slot bound to no PCR and
 a slot for the recovery key), a first boot nobody types into, enroll, reboot, bind (the TPM
 slot sealed to PCR 7), reboot. Each command runs one step and says what comes next.
@@ -806,7 +806,7 @@ def identity(ctx: Ctx, node: str, pq: bool = False) -> None:
         ui.say(
             f"Its age-plugin-tpm identity stays where it is, and the closure {node} runs keeps decrypting with it, until "
             f"the closure built from this change is deployed (merge it, or `avc deploy break-glass {node}`). Leave the old "
-            "identity file there while a rollback to an older generation may be wanted; README, \"Post-quantum\"."
+            "identity file there while a rollback to an older generation may be wanted; docs, \"Post-quantum\"."
         )
         message = f"feat(secrets): {node}'s post-quantum age identity, sealed by its TPM, and what it reads rekeyed to it"
     else:
@@ -1069,7 +1069,7 @@ def reboot_verdict(text: str) -> tuple[list[str], list[str]]:
         why = "; ".join(line.removeprefix("identity: ") for line in lines if line.startswith("identity: "))
         refusals.append(
             f"the volume identity secret is missing or wrong ({why or 'no answer'}): the node would halt at its next "
-            "boot. Restore it first (README, Recovery: 'Identity secret damaged')"
+            "boot. Restore it first (docs, Recovery: 'Identity secret damaged')"
         )
     m = _metrics(text)
     tpm, expected = m.get("cluster_boot_unlock_tpm_devices"), m.get("cluster_boot_unlock_expected_devices")
@@ -1098,7 +1098,7 @@ def reboot_verdict(text: str) -> tuple[list[str], list[str]]:
 # container stops at shutdown and its release snapshot stays on this node, the servers
 # place the app elsewhere, and that node waits out the fence and starts from the newest
 # replica, up to an interval older, while the newer copy is orphaned when this node
-# returns (README, "Where an app runs"). A drain is the move instead: Nomad stops each
+# returns (docs/architecture.md, "Where an app runs"). A drain is the move instead: Nomad stops each
 # app here while this node can still be asked, and the node taking it over pulls the
 # release snapshot. Nomad's own drain_on_shutdown would do it at every agent stop too,
 # and the agent restarts on many deploys (modules/cluster-common.nix), so avc does it,

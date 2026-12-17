@@ -5,7 +5,7 @@
 #
 # Why not `nix flake check`: it evaluates every check in ONE process and keeps much of
 # it until the end. This flake's measured peak for that is 16 to 32 GB single-threaded,
-# and 53 GB with Determinate Nix's parallel evaluation (README, "Testing"). And
+# and 53 GB with Determinate Nix's parallel evaluation (docs/maintaining/testing.md). And
 # `nix build .#x` holds its evaluator's heap for as long as a VM test runs. One check at
 # a time costs at most about 9 GB to evaluate (container-isolation) and almost nothing
 # while it builds, which fits a 16 GB runner.

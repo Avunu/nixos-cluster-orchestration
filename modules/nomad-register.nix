@@ -18,7 +18,7 @@
 # used to be.
 #
 # A job an operator stopped (`nomad job stop`, which is how an app is held down for a
-# state restore, README "Backups and restore") stays stopped. Nomad says so with the
+# state restore, docs/operations/backups.md) stays stopped. Nomad says so with the
 # job's `Stop`, and a stopped job is dead, so without the check every server reboot
 # would start it again, and so would any deploy. A deploy still gives such a job its
 # new jobspec, submitted stopped, so that `nomad job start` starts what the generation

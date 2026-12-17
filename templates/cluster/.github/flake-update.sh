@@ -81,7 +81,7 @@
 #
 # `.github/flake-update-hold` holds inputs out of the update: one name per line, each
 # with a comment saying why (`cluster  # stay on this release`). It is a person's pin,
-# written by hand; nothing here writes it. The library's README uses it to keep `cluster`
+# written by hand; nothing here writes it. The library's docs use it to keep `cluster`
 # on the release a site has. A flake-update-hold/* branch or pull request left by an
 # earlier version of this script is never touched: close it by hand.
 #

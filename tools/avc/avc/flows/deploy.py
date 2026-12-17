@@ -87,7 +87,7 @@ def push_argv(root: Path, node: str, host: str) -> list[str]:
 
 @action("deploy", "break-glass", "Break-glass push from this working tree", Arg("node", "Node", choices=_nodes))
 def break_glass(ctx: Ctx, node: str) -> None:
-    """README "break-glass": hold → nixos-rebuild switch --target-host → pull request → release.
+    """docs/operations/deploying.md, "break-glass": hold → nixos-rebuild switch --target-host → pull request → release.
 
     The push builds this working tree here and activates it on the node over SSH. The node
     needs nothing from this machine but the closure: its secrets are the rekeyed files in

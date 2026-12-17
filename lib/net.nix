@@ -32,7 +32,7 @@ rec {
   controlIps = topology: map (n: n.controlIp) (nodeList topology);
 
   # ── Role membership by tag ──────────────────────────────────────────────────
-  # Cluster roles live in `topology.nodes.<n>.tags` (see README.md "Topology schema").
+  # Cluster roles live in `topology.nodes.<n>.tags` (see docs/reference/topology.md).
   # Everything quorum- or singleton-shaped derives from these, so adding a
   # client-only or storage-only node is a data change rather than a code change.
   #

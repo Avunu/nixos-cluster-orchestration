@@ -5,7 +5,7 @@
 # evaluated by its own process, the .drv built, and every failure loud.
 #
 # What this cannot prove: that GitHub runs it, that a runner has KVM, or that branch
-# protection is set. The README and the template say how; a real run is the proof.
+# protection is set. The docs and the template say how; a real run is the proof.
 {
   pkgs,
   lib,
