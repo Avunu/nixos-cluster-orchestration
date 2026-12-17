@@ -1,0 +1,218 @@
+---
+title: "Kinds"
+description: "An app file and the kinds that fill it in: an app's files, its database, WordPress, Rakazo, mail, and adding an app."
+order: 3
+---
+
+# Kinds
+
+An app is one file in `appsDir`, named after the app. It is a function of `{ inputs, lib, pkgs, name }`, or JSON for what tooling writes. A `.nix` and a `.json` of the same name merge. The file holds only what differs:
+
+```nix
+# apps/shop.nix
+{ inputs, ... }:
+{
+  odoo = {
+    package = inputs.my-odoo-project.packages.x86_64-linux.default;
+    hostname = "shop.example.com";
+    workers = 4;
+  };
+  tunnel.id = "<tunnel uuid>";
+  resources = { cpu = 2000; memoryMB = 4096; };
+}
+```
+
+| Kind | Parameters | What it derives |
+| --- | --- | --- |
+| `odoo` | `package`, `hostname`, `workers`, `maxCronThreads`, `serverWideModules` | Odoo and nginx on a socket, local PostgreSQL, the filestore on JuiceFS, an admin password var. |
+| `frappe` | `package`, `site`, `webThreads`, `settings` | A bench, local MariaDB and Redis, the site directory on JuiceFS, its secrets. |
+| `freeipa` | `hostname`, `domain`, `realm`, `privateIp4`, `image`, `authelia` | The upstream FreeIPA image under podman, a private address reachable only over WARP, optional Authelia as an OIDC provider, nightly upgrades. |
+| `grafana` | `hostname`, `loginName`, `adminGroup`, `editorGroup`, with `oidc.idp` | Grafana on whichever node Nomad picks, signed in through an identity provider's Authelia, reaching Loki and Prometheus through `network.hostAccess`. |
+| `niks3` | `hostname`, `caches.<cache>` (`bucket`, `push`, `retentionDays`, `priority`, `keyName`), `nodeCache`, `readRedirectTtl` | The site's binary caches ([Project caches](../operations/caches.md)): a [niks3](https://github.com/Mic92/niks3) server per cache in one container on whichever node Nomad picks, each with its own bucket, database, signing key and OIDC rule, all at one hostname, each under a random path; and for `nodeCache`, on every node the substituter, the push after each switch, and the proxy that finds it. One per site. |
+| `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `devRestoreRecipients`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and the dev-restore dump, encrypted to a post-quantum age recipient, from the host. |
+| `rakazo` | `hostname`, `computers.provider`, `computers.max`, `computers.memoryMB`, `settings`, `package` | A [Rakazo](https://github.com/Avunu/rakazo-nix) server ([Rakazo](#rakazo)): rakazo-nix's api, worker and web, the web on a unix socket, a local PostgreSQL 18, one secret (the env file the server reads), the tunnel to that socket, signups off, no preview, and with `computers.provider = "incus"` each bot's computer as an unprivileged Incus container inside the app's own. |
+| `stalwart` | `hostname`, `domains`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, the web UI and JMAP on the tunnel, no preview. |
+
+The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix) and [rakazo-nix](https://github.com/Avunu/rakazo-nix). Your project flake supplies the `package`, except for `rakazo`, which builds its own, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
+
+Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a FreeIPA app>"; }` makes any app a client of that provider's Authelia. `enable = false;` keeps a file without deploying it.
+
+## An app's files
+
+An app with `juicefsPaths` has a JuiceFS volume of its own: a bucket (`<appBucketPrefix>-<app>`), an S3 pair that opens that bucket and no other, an encryption key, and a database and role of its own in the [metadata database](#the-juicefs-metadata-database). Nothing of one app's files is in another's bucket or database.
+
+- **Mounted where the app runs.** The app's container starts its mount (`juicefs-mount-<app>`, at `/mnt/jfs-app/<app>`) and the mount goes when the container does. The first start anywhere formats the volume; every later one finds it formatted. A mount that dies takes its container with it, and Nomad starts the app again, mount and all.
+- **One process per mount.** The JuiceFS client is its unit's main process. `juicefs mount` would otherwise run a supervisor in front of it, a second process of about 20 MiB per mount that restarts the client and kills one whose mount has hung. systemd does the restarts (the cluster volume's unit restarts its client itself, an app's goes with its container), and gives the client the open-file limit, OOM score and I/O-flusher mark the supervisor gave it. Nothing kills a hung client now: on `/mnt/jfs` the write probe times out and `JuiceFSUnwritable` fires, and an app's mount is watched by nothing but the app.
+- **A new app needs its bucket first.** `avc cloud apply` makes the bucket and writes the S3 pair into the site's secrets ([Providers](../operations/providers.md)); without `topology.cloud`, make the bucket and its key by hand and `avc secrets provision` prompts for them. The key and role password are generated. Until the pair and the key are in the repository no node builds a system with the app ("Not built without it", under Secrets), so the merge gate refuses the pull request that adds it: run both commands, which commit to the same branch, and the one pull request passes. Until the bucket exists the app's start fails and Nomad retries it.
+- **A preview's files are a clone inside the app's volume** (`previews/<slot>` beside `data`), so a preview needs no bucket and shares none of its writes with production.
+- **Two apps can share one volume** by naming it (`juicefsVolume`).
+- **Removing an app** leaves its Nomad job, bucket and database. Nothing deregisters a job: once every Nomad server is on a generation without the app, `nomad job stop -purge app-<name>` (before that, a server still on an older generation registers it again when it restarts). The app's local state stays on every node too, `<pool>/state/apps/<app>`, to `zfs destroy -r` when you no longer want it. The bucket carries `prevent_destroy`, so `avc cloud plan` fails on it and names it; delete it by hand once you are sure, and its database with `dropdb -p 5433 jfs_<app>` on the primary.
+- **Every node still holds every app's keys**, because any node may be the one an app runs on. A volume per app bounds a leaked S3 key, a mistake and a restore to one app; it does not bound a lost node.
+
+The cluster keeps one small volume for itself (`/mnt/jfs`, on every node): the deploy's canary marker, the write probe and the canary scan. No app's files are in it.
+
+Not watched per app: the age of a volume's metadata dump. `JuiceFSMetaDumpStale` is about the cluster's own volume. An app's dumps are written while it is mounted, and matter only if every copy of the metadata database is lost.
+
+## The JuiceFS metadata database
+
+JuiceFS keeps file names, sizes and the map from files to objects in PostgreSQL. On a site with an etcd, every node runs a member of one PostgreSQL cluster (`modules/storage-juicefs-pg.nix`), and Patroni keeps one of them the primary by a lock in etcd.
+
+- **Every member has the data as it is written.** The replicas stream from the primary, and a commit is not acknowledged until one of them has it (`synchronous_mode: quorum`). A node that dies takes no acknowledged write with it.
+- **The primary's node can die.** Its lock runs out after 20 seconds, a replica that holds every acknowledged write is promoted, and the mounts on the other nodes carry on: 23 to 27 seconds from the kill to the next write in `checks.cluster`. Acknowledged writes are not lost. A file operation in flight at that moment can come back to the app as an I/O error; the ones after it stall until there is a primary. A member is given up only after about ten seconds without an answer, so a shorter hiccup of the mesh is a stall and nothing else.
+- **No node is named.** Each mount asks its own node's loopback (`127.0.0.1:5432`), where HAProxy asks every member's Patroni which one is the primary and passes the connection there. A member that stops being the primary has its connections cut.
+- **A reinstalled node's member copies the database back** from the primary, by itself.
+- **A primary left alone keeps writing.** With every replica gone, the primary carries on without waiting for one (Patroni records that, and promotes nobody who missed those writes). The other choice would stop every app on a three-node site that is down to one node.
+- **It needs etcd's quorum.** With etcd down to a minority there is no primary, by design: that is what keeps two sides of a partition from both writing.
+
+`patronictl list` on any node shows the members (`Leader`, `Quorum Standby`), and `patronictl switchover` moves the primary by hand, before planned work on its node. Patroni's settings are in `modules/storage-juicefs-pg.nix`; each node applies them, so don't `patronictl edit-config`.
+
+A site with one Nomad server and no `etcd` tag has one PostgreSQL, on that server, in the same place and with the same roles. [Growing to three voters](topology.md#growing-to-three-voters) turns it into the first member.
+
+**Moving a site from the `juicefs-meta` tag.** The node that carried the tag has the database, and its member starts the cluster from it; the others, with nothing, wait until it has (a member with no data creates no database while the bucket holds a volume). Remove the tag in the same commit. This path is the one `checks.voter-growth` covers for a one-server site; on a site that already had an etcd it has not been run.
+
+## WordPress
+
+A site is one stock [Roots Bedrock](https://roots.io/bedrock/) project in a repository of its own, built by [wordpress-nix](https://github.com/Avunu/wordpress-nix) from its `composer.lock` into a store path: core, plugins and themes from Composer, premium code committed. Production never writes code: the tree is read-only, with Bedrock's `DISALLOW_FILE_MODS`. A plugin update is a commit to the site, which reaches the cluster as a bump of its flake input. One container per site, with its own MariaDB; there is no shared database.
+
+```nix
+# flake.nix: the site follows the library's wordpress-nix, so the module here and the
+# build there are one version (and one nixpkgs). The site has no nixpkgs input.
+site-acme = {
+  url = "git+https://github.com/OWNER/site-acme.git?ref=main";
+  inputs.wordpress-nix.follows = "cluster/wordpress-nix";
+};
+
+# apps/acme.nix
+{ inputs, ... }:
+{
+  wordpress = {
+    package = inputs.site-acme.packages.x86_64-linux.default;
+    domain = "acme.example";
+    extraDomains = [ "www.acme.example" ];
+    stagingDomain = "staging.acme.example";
+    media = {
+      bucket = "wp-acme-media";
+      endpoint = "https://<account id>.r2.cloudflarestorage.com";
+      publicUrl = "https://media.acme.example";
+    };
+  };
+}
+```
+
+- **Its tunnel is in the client's account.** `wordpress-nix edge provision` makes the tunnel where the site's zone is, with its DNS, cache and WAF rules, and writes `tunnel.id` and `tunnel.accountId` into `apps/<name>.json`. `avc cloud` leaves that tunnel and its records alone ([Providers](../operations/providers.md)), and a client zone is never in `cloud.cloudflare.zones`. Every hostname is routed from the first deploy, so a cutover is a DNS change.
+- **Secrets.** `<name>/env` holds Bedrock's eight salts (generated). `<name>-cloud-files/cloud-files` is an env file with `S3_KEY`, `S3_SECRET` (the site's bucket-scoped R2 key) and `CLOUDFLARE_EMAIL_*`, prompted. `<name>-media-ro/{access-key,secret-key}` is a read-only key to the bucket, for the mirror, on the host only. `<name>-cf/cloudflared` is the tunnel's. Run `avc secrets provision` before the app's file is merged: a secret the app mounts that was never generated is a build error.
+- **Sizing.** `profile` sets PHP's threads and limits and the InnoDB pool, and the app's `resources.memoryMB` with them, so the worst case fits the reservation:
+
+  | Profile | PHP threads | `memory_limit` | InnoDB pool | `memoryMB` |
+  | --- | --- | --- | --- | --- |
+  | `brochure` | 3 | 192M | 256M | 1280 |
+  | `woocommerce` | 4 | 384M | 384M | 2560 |
+
+  Forty sites at that size are about 56 GB of reservations, which must fit on two of three nodes while one is down.
+- **Backups.** The nightly backup takes MariaDB's dump and the uploads, as for any app, and rehearses the restore against an options table. After it, on the same node, with deploys no longer held, the host copies the site's R2 bucket into the fleet's versioned media mirror (`rclone copy`, never `sync`: R2 keeps no versions, so this copy is what brings back a deleted file), and uploads the dump to the dev-restore bucket for a developer's `wp restore`: gzipped, then encrypted with age to the `wordpress-dev-restore-key` recipient, a post-quantum one (`age1pq1`, ML-KEM-768 + X25519), in the pipe, so no plaintext copy is written and the bucket holds only `<prefix>/wordpress/<name>/<YYYYMMDD-HHMMSS>.sql.gz.age` (UTC). Neither the provider nor whoever holds the bucket's key reads a dump without an identity, now or with a quantum computer later. Each dump is also encrypted to the site's `devRestoreRecipients`: each developer who restores makes their own identity (`age-keygen -pq -o ~/.config/age/dev-restore.key`, kept on their machine) and gives only its `age1pq1` recipient, which goes in the list; a classical `age1...` one is refused. Taking someone off the list stops the next night's dump from opening for them; the ones already uploaded do until they age out, in 30 days. The fleet's identity is the operators' (`avc -y secrets reveal wordpress-dev-restore-key/identity` needs a master identity), not something to hand out: whoever holds it opens every site's dumps until it is rotated, and rotating it leaves the last 30 days of dumps to the old one. Either identity decrypts with `age -d -i <identity>` (a `wp restore` that lists and decrypts them by itself is python-devops-nix's layout and wordpress-nix's to ship). A node with a `devRestore` site is not built until `avc secrets provision` has made the key, and a host step that somehow runs without it uploads nothing and fails. Objects are kept 30 days. The two buckets are named like the apps' JuiceFS buckets (`<prefix>-wordpress-media`, `<prefix>-wordpress-dev-restore`), so no app's JuiceFS volume may be called `wordpress-media` or `wordpress-dev-restore`; the node fails to evaluate if one is. `cluster-restore <name> --db-only` puts back a database a migration broke.
+- **Previews.** `preview.slots` works as for the other kinds: a slot gets production's salts and database copy, `WP_ENV=staging` (no mail, no indexing, production-only plugins off), no cron, its home and its theme and plugin URLs from the request, and the bucket's name without a key, so it serves production's media and cannot change it.
+- **Releases.** The nodes build every site with the library's wordpress-nix, whatever the site's own lock says. A wordpress-nix release reaches the library's lock first, then a library release and the site's `cluster` input, whose merge gate builds every site and boots one (`wordpress-site-smoke`), and only then the sites' own locks. `project-inputs-follow` refuses a site input that does not follow the library's payload flake.
+
+The site is not created here: `wordpress-nix site import` loads its converted database after the first start, and every deploy after that migrates it (`wp core update-db`).
+
+## Rakazo
+
+[Rakazo](https://github.com/Avunu/rakazo-nix) is a server (an API, a worker and a web UI) with a PostgreSQL database, and bots that work on computers of their own. rakazo-nix builds it from its pinned upstream release and ships the NixOS module the kind imports, so an app file names no package:
+
+```nix
+# apps/rakazo.nix
+{ ... }:
+{
+  rakazo = {
+    hostname = "rakazo.example.com";
+    computers = {
+      provider = "incus";   # "none" (the default) runs bots without computers
+      max = 2;              # computers at once; each adds computers.memoryMB (2048) to the app
+    };
+  };
+  tunnel.id = "<tunnel uuid>";
+}
+```
+
+- **One allocation.** PostgreSQL's data, the server's state directory (`DATA_DIR` is its `appdata/`: the bots' homes and files, and the database snapshots before each migration), and, with Incus, `/var/lib/incus` and the certificate the server uses to reach it are directories of the app's one dataset. Nothing is on JuiceFS: Incus mounts each bot's home into its computer, which a FUSE mount cannot be.
+- **Ingress.** The tunnel's origin is the web server's unix socket (rakazo-nix's `webSocketPath`, `unix:/run/rakazo-web/web.sock`), which systemd holds, so a request that arrives while the web server restarts waits instead of failing; the connector reaches it through the `rakazo-web` group. Probed at `/api/auth/ok`. The server's own `cloudflare` option stays off: the app's tunnel is the library's.
+- **Secrets.** `<name>/env` is one env file, bind-mounted at `/run/secrets/env`, with the five names the server reads (`POSTGRES_APP_PASSWORD`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `SCREEN_PROXY_SECRET`, `SANDBOX_SUPERVISOR_TOKEN`), generated as hex and shared, so the server keeps its sessions and what it encrypted (connector tokens) on whichever node it runs. Never rotate it: `ENCRYPTION_KEY` changing makes that data unreadable. A model provider's key is not one of them; the kind has no place for one yet.
+- **No preview, and signups off.** A preview's database is a clone of the app's, with its connector tokens and routines, which Rakazo would run, so `preview.slots` is refused. The first account is made on the node with `rakazo first-account-link` or `rakazo bootstrap-owner`.
+- **Stops.** The worker lets running jobs end for up to 600 s, so `stopTimeoutSeconds` and `nomad.killTimeoutSeconds` are 600. Upstream can drain for 45 minutes: a longer job is handed back as if the worker had crashed.
+- **Sizing.** 6 GiB for the server and PostgreSQL, and `computers.memoryMB` (2 GiB) for each of `computers.max`: `resources.memoryMB` is 10 GiB for the example. The container's `MemoryMax` is that, and the computers are inside it.
+- **Backups.** The database is dumped as for any app. `backup.localSnapshot` is on, so the state directory (the homes and files) is snapshotted too; Incus's state and the database's own files are excluded. A restore of the state directory has not been rehearsed.
+- **Releases.** Upstream's migrations are one-way, and every node builds the server on each bump of the input (the cluster's cache is off). So `rakazo-nix` is out of Dependabot's `nix` group (`.github/dependabot.yml`): a bump is a pull request of its own, read before it merges, and no workflow of this repository merges one by itself. A site that follows the library's `rakazo-nix` (`follows`) gets the bump inside a bump of `cluster`, which its flake-update workflow proposes on its own branch and merges once merge-gate passes: a hold on `rakazo-nix` does nothing there. To read each one first, set the repository variable `FLAKE_UPDATE_MERGE` to `off`, or hold `cluster`; a site with its own `rakazo-nix` input puts that in `.github/flake-update-hold`.
+
+**Bot computers on Incus.** `computers.provider = "incus"` runs [Incus](https://linuxcontainers.org/incus/) inside the app's container, and starts each bot's computer as an unprivileged Incus container of its own (rakazo-nix's docs, `production/computers.md`, say how the module sets Incus up). Incus needs things a container cannot give itself, so the kind turns on the generic `incus.enable` of the app, which is opt-in for every other app:
+
+| Where | What `incus.enable` adds | Why |
+| --- | --- | --- |
+| The container | `/dev/fuse`, allowed (`rwm`) and bound in | lxcfs; without it instances do not start |
+| The container | `CAP_BPF` | Incus applies each instance's device limits with a cgroup BPF program, which nspawn's seccomp filter blocks |
+| Every node | The kernel modules `fuse`, `veth`, `bridge`, `nf_conntrack`, `nf_nat` and the `nft_*` and `xt_*` ones Incus's bridge and NAT use | A container cannot load modules; Nomad may place the app anywhere |
+| Every node | Incus's sysctls (NixOS's Incus module's list: `fs.aio-max-nr`, `fs.inotify.*`, `kernel.keys.*`, the neighbour table sizes, `net.core.bpf_jit_limit`, `kernel.dmesg_restrict`) | Many instances; `mkDefault`, so a node's own value wins |
+| Every node | `br_netfilter` refused (an assertion) | With it loaded, the container's firewall drops an instance's DHCP request as invalid |
+
+It gives no user namespace and no `/dev/zfs`, and the instances' own isolation is the unprivileged Incus container and the kernel: AppArmor does not confine instances inside a container. The guest side (the proc and sysfs mounts Incus's nesting needs, nftables, UDP 53 and 67 on the bot bridge, `ipv6.address = none`) is the rakazo-nix module's. What no one has run: the module's own VM tests (rakazo-nix's `incus-nspawn`) put the stack and Incus in an nspawn container set up as above and start a computer in it; a real node, and a node reboot or move with Incus's state on the dataset, are not covered.
+
+A bot's code runs in an instance, in a container, whose root is effectively the node's root ([Residual risks](../security/residual-risks.md)). Put such an app on a node of its own with a constraint:
+
+```nix
+nomad.constraints = [
+  { LTarget = "\${node.unique.name}"; Operand = "="; RTarget = "node4"; }
+];
+```
+
+That keeps this app on `node4` (and gives up its failover: its state is still replicated to every node, but Nomad places it nowhere else). It does not keep any other app off that node: for that, every other app needs the opposite constraint (`Operand = "!="`). The library has no node taint or reservation, and no `affinity`, which Nomad has and the job spec here does not render.
+
+## Mail
+
+The `stalwart` kind is a mail server that, like every app, opens no port: mail comes in and goes out through Cloudflare.
+
+```nix
+# apps/mail.nix
+{ ... }:
+{
+  stalwart = {
+    hostname = "mail.example.com";
+    domains = [ "example.com" ];
+    plan = [
+      {
+        "@type" = "upsert";
+        object = "Account";
+        matchOn = [ "name" "domainId" ];
+        value.alice = {
+          "@type" = "User";
+          name = "alice";
+          domainId = "#domain0";
+          credentials."0" = { "@type" = "Password"; secret = "$6$..."; };
+        };
+      }
+    ];
+  };
+  tunnel.id = "...";
+}
+```
+
+- **In.** The domains' MX is Cloudflare Email Routing, routed to the [Cloudflare email relay](https://docs.avunu.net/cloudflare-email/). The relay stores each message and pushes it, signed, to `https://<hostname>/inbound/<relay-key>`. In the container, [cloudflare-email-lmtp](https://docs.avunu.net/cloudflare-email/docs/adapters/mail-servers/) checks the signature and hands the message to Stalwart over LMTP on loopback. Give the relay's tenant `"platform": "lmtp"`, the app's domains, that inbound URL, and the app's `relay-secret` as its secret: `avc secrets reveal <app>/relay-key` and `avc secrets reveal <app>/relay-secret` print them.
+- **Out.** Mail for any domain that is not local goes to `smtp.mx.cloudflare.net:465` with the API token the app's `<app>-email` generator asks for (Email Sending: Edit). Cloudflare signs it, so Stalwart signs nothing. Each domain has to be onboarded for Email Sending, and Cloudflare's daily quota and 50 recipients per message apply.
+- **Clients.** The web UI, JMAP, CalDAV and CardDAV are on the tunnel at `hostname`. IMAP and SMTP submission are not, because a tunnel carries HTTP only. `plan` can add listeners for them, but they stay unreachable until the cluster can give an app an inbound port ([#70](https://github.com/Avunu/nixos-cluster-orchestration/issues/70)).
+- **Settings.** Stalwart 1.x keeps its settings in its own database. Before each start the guest brings the server up in recovery mode on loopback, runs `stalwart-cli apply` with the plan, and restarts it normally. The plan holds the kind's own operations (the domains, the LMTP and HTTP listeners, the routes, no DKIM signing, no SMTP AUTH on the loopback LMTP listener, the web UI from the bundle nixpkgs pairs with the package rather than GitHub's latest) followed by `plan`. `upsert` matches objects by name, so applying a plan twice changes nothing, and nothing is ever deleted: to remove an object, add a `destroy` to the plan. Anything in `plan` ends up in the Nix store, so give account passwords as crypt hashes. The server reads its secrets from files each time it uses them. `admin` with the app's `admin-password` is the break-glass administrator, and the account the plan is applied with.
+- **State.** The RocksDB (mail, accounts, settings) and the receiver's record of what it delivered live in the app's dataset, and are snapshotted. A node's death loses at most the replication interval. Anything the relay pushed in that interval is still in its bucket, and the relay's ops API can push it again.
+
+`checks.stalwart` checks the wiring. `checks.stalwart-vm` runs the guest on a real Stalwart: the plan is applied and accepted, re-applying it creates nothing, and a relay push through the tunnel's socket lands in a mailbox.
+
+## Adding an app
+
+1. Add its flake input if it has one.
+2. Write `apps/<name>.nix`, `git add` it, and run `avc secrets provision` for the kind's generated secrets: it generates them, rekeys them for the nodes and ships the lot. Nomad starts the app. With no `tunnel.id` it has no ingress yet.
+3. Wire the tunnel:
+   ```sh
+   cloudflared tunnel create <name>
+   # set tunnel.id in the file and `git add` it; the secret exists once the id is set
+   avc secrets set <name>-cf/cloudflared      # "A file": ~/.cloudflared/<id>.json
+   cloudflared tunnel route dns <name> <hostname>
+   ```
+4. `avc secrets set` ships the id and the credentials together, and the deploy restarts the app on the node that runs it, because the credentials are a new bind mount ([How a container runs](../architecture.md#how-a-container-runs), item 9). With `topology.cloud`, `avc cloud apply` does steps 3 and 4.
+
+Odoo and Frappe databases are not initialised for you. Restore or create one after the first start. Deploys then migrate it.

@@ -25,7 +25,7 @@
 # and never ships an entry twice.
 #
 # Labels are the contract Grafana, the dashboards and lib/log-alert-rules.nix
-# query by; see the README ("Logs"). The payload flakes supply APP_SERVICE and
+# query by; see docs/operations/monitoring.md, "Logs". The payload flakes supply APP_SERVICE and
 # APP_SITE as journal fields (systemd LogExtraFields=), and write <N> syslog
 # prefixes so PRIORITY is right; this normalizes whatever arrives.
 {

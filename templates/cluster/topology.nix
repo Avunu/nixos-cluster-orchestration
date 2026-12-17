@@ -1,6 +1,6 @@
 # The single source of truth for the cluster, as pure data. Every module derives
 # its networkd units, nftables ruleset, Nomad settings, Prometheus targets and
-# quorum membership from it. README.md in the library has the full schema.
+# quorum membership from it. The library's docs have the full schema.
 #
 # Replace every example value: the addresses here are documentation-only.
 {
@@ -69,7 +69,7 @@
     # initrdSshPort = 2222;    # not 22: the initrd host key is a different key.
     # nomadTlsRotation = 0;    # bump to reissue every Nomad agent certificate.
     # nomadCaRollover = null;  # "trust", then "issue", then null: a new Nomad CA
-    #                          # with no hard cut (the library's README).
+    #                          # with no hard cut (the library's docs).
   };
 
   # Every node rebuilds itself from this flake on this timer.
@@ -81,7 +81,7 @@
     # withoutCanary = "<reason>";
   };
 
-  # The cluster-ci Worker, a GitHub App's endpoint (README.md in the library, "Previews
+  # The cluster-ci Worker, a GitHub App's endpoint (the library's docs, "Previews
   # and continuous deployment"). With it set, every node deploys the moment this
   # repository's branch moves, an app with `preview.slots` gets a container per
   # pull request of its project, and the nodes read this repository and its private
@@ -89,7 +89,7 @@
   # public repositories only.
   # ci.url = "https://cluster-ci.example.workers.dev";
   # The merge gate's runners read the private inputs through the same Worker, with a
-  # token of their own (`avc ci reader`; the README's "GitHub access").
+  # token of their own (`avc ci reader`; the library's docs, "GitHub access").
   # ci.reader = true;
 
   # S3-compatible storage for JuiceFS. Credentials: the `ovh-s3` secret. Loki keeps its logs
@@ -153,7 +153,7 @@
   # carries every singleton role until more exist. A single voter has no HA, and no
   # etcd: etcd is created once, from its tags, and never grows. To form a quorum, tag
   # two more nodes `nomad-server` and all three `etcd` in ONE commit, the commit that
-  # fills in their real addressing (README.md, the tags under "Topology schema").
+  # fills in their real addressing (the library's docs, the tags under "Topology schema").
   # Nomad grows from one voter safely; etcd tagged a node at a time would split or
   # never form, and modules/storage-etcd.nix refuses any count but 0 or an odd
   # number from 3.
@@ -198,7 +198,7 @@
       # whichever bump) activates here first, and every other node waits until this one has been
       # rebooted into it, with someone watching, and unlocked from its TPM on its own. A new app
       # (the site's first aside) or secret is not a new boot stack and waits for nothing.
-      # Exactly one node, a real one with boot security. README.md, "Deploying".
+      # Exactly one node, a real one with boot security. The library's docs, "Deploying".
       canary = true;
       deployHost = "192.0.2.11"; # SSH target
       roleTag = "worker";

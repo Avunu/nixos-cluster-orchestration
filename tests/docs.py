@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""What the README claims about the code, held to the code (design WS16).
+"""What the documentation claims about the code, held to the code (design WS16).
 
 Usage: docs.py FACTS_JSON
 
-FACTS_JSON (written by tests/docs.nix) names the two READMEs, the flake's check names,
+FACTS_JSON (written by tests/docs.nix) names the repository root (its README and docs/
+are the library's documentation) and the template's README, the flake's check names,
 the topology field paths of the template and the fixtures, and the source files and
 directories read below. Every claim checked here is one a reader acts on: a check that
 is not in the test table, a command that does not exist, a field, alert or secret the
-README does not explain. Each failure names what is missing. The script stops at the
+docs do not explain, a link to a page or heading that is not there. Each failure names what is missing. The script stops at the
 end with every failure listed, not at the first.
 
 What this cannot check: that the prose is right. That is read, not tested; the
-procedures it describes are each pinned by the VM test the README names beside them.
+procedures it describes are each pinned by the VM test the docs name beside them.
 """
 
 from __future__ import annotations
@@ -23,11 +24,20 @@ import re
 import sys
 
 facts = json.loads(pathlib.Path(sys.argv[1]).read_text())
-readme = pathlib.Path(facts["readme"]).read_text()
-template_readme = pathlib.Path(facts["templateReadme"]).read_text()
-docs = {"README.md": readme, "templates/cluster/README.md": template_readme}
+root = pathlib.Path(facts["root"])
+# Every page of the library's documentation, by its path in the repository. The tables
+# below may be on any page: `library` is all of them, one after another.
+docs = {"README.md": (root / "README.md").read_text()}
+for page in sorted((root / "docs").rglob("*.md")):
+    docs[str(page.relative_to(root))] = page.read_text()
+library = "\n\n".join(docs.values())
+docs["templates/cluster/README.md"] = (root / "templates/cluster/README.md").read_text()
+if len(docs) < 10:
+    failures_early = f"only {len(docs)} documentation files found under {root}: this test proves nothing"
+else:
+    failures_early = None
 
-failures: list[str] = []
+failures: list[str] = [failures_early] if failures_early else []
 passed = 0
 
 
@@ -87,11 +97,11 @@ def expand(span: str) -> list[str]:
 
 # ── 1. the test table ────────────────────────────────────────────────────────
 
-rows = table(readme, "Check")
+rows = table(library, "Check")
 listed = [s for r in rows for s in SPAN.findall(r[0])]
 checks = set(facts["checks"])
 check(
-    "every check in the flake has a row in the README's test table, and every row is a check",
+    "every check in the flake has a row in the docs' test table, and every row is a check",
     [f"no row for checks.{c}" for c in sorted(checks - set(listed))]
     + [f"row `{c}` is not a check" for c in sorted(set(listed) - checks)]
     + [f"`{c}` has two rows" for c in sorted({c for c in listed if listed.count(c) > 1})],
@@ -143,7 +153,7 @@ check("every avc and cluster-boot-seal command in the docs exists, with its flag
 
 # ── 3. topology fields ──────────────────────────────────────────────────────
 
-schema_rows = [r for h in ("Field", "Node field") for r in table(readme, h)]
+schema_rows = [r for h in ("Field", "Node field") for r in table(library, h)]
 
 
 def covered(path: str, node_field: bool) -> bool:
@@ -166,23 +176,23 @@ for path in sorted(set(facts["topologyPaths"])):
     node_field = path.startswith("nodes.<n>.")
     p = path.removeprefix("nodes.<n>.") if node_field else path
     if not covered(p, node_field):
-        problems.append(f"topology field `{path}` is in no row of the README's topology tables")
-check("every topology field in the template and the fixtures is documented in the README", problems)
+        problems.append(f"topology field `{path}` is in no row of the docs' topology tables")
+check("every topology field in the template and the fixtures is documented in the docs", problems)
 
 # ── 4. alerts ────────────────────────────────────────────────────────────────
 
 rules = "\n".join(read_tree(f) for f in facts["alertRules"])
 alerts = set(re.findall(r'alert = "([A-Za-z0-9]+)"', rules))
-documented = {s for r in table(readme, "Alert") for s in SPAN.findall(r[0])}
+documented = {s for r in table(library, "Alert") for s in SPAN.findall(r[0])}
 check(
-    "every alert rule has a row in the README's alert table, and every row is a rule",
+    "every alert rule has a row in the docs' alert table, and every row is a rule",
     [f"no row for alert {a}" for a in sorted(alerts - documented)]
     + [f"row `{a}` is not an alert rule" for a in sorted(documented - alerts)]
     + ([] if len(alerts) > 40 else [f"only {len(alerts)} alert rules parsed: this test proves nothing"]),
 )
 
 # What an alert email or an avc refusal tells the operator to read must be something they
-# have: the README. The design and the planning notes are not published with the library.
+# have: the docs. The design and the planning notes are not published with the library.
 problems = []
 for m in re.finditer(r'(summary|description) = "((?:[^"\\]|\\.)*)"', rules):
     if re.search(r"\bdesign\b|plans/", m.group(2), re.I):
@@ -191,7 +201,7 @@ avc_text = read_tree(facts["avcFlows"]) + read_tree(facts["avcCore"])
 for bad in ("design section", "design's section", "plans/"):
     if bad in avc_text:
         problems.append(f"avc's source says `{bad}`, a document the operator does not have")
-check("alert texts and avc point at the README, not at the design or plans/", problems)
+check("alert texts and avc point at the docs, not at the design or plans/", problems)
 
 # ── 5. secrets ───────────────────────────────────────────────────────────────
 
@@ -217,10 +227,10 @@ gens = set()
 for f in facts["generatorFiles"]:
     gens |= generators(read_tree(f))
 print(f"parsed: {len(gens)} generators: {' '.join(sorted(gens))}")
-secret_rows = table(readme, "Generator")
+secret_rows = table(library, "Generator")
 in_table = {re.split(r"[/ ]", s)[0] for r in secret_rows for s in SPAN.findall(r[0])}
 check(
-    "every generator the modules declare has a row in the README's secrets table",
+    "every generator the modules declare has a row in the docs' secrets table",
     [f"no row for generator {g}" for g in sorted(gens - in_table)]
     # A row with a placeholder names a family the modules declare per app or per pair
     # (`<app>-jfs`, `wg-ctrl-psk-<a>-<b>`), which no literal here can name.
@@ -244,7 +254,7 @@ for where, text in docs.items():
                 problems.append(f"{where}: metric {metric} is produced nowhere")
 check("every cluster-upgrade path and cluster_* metric in the docs is in the code", problems)
 
-# ── 7. every link inside a README goes somewhere ─────────────────────────────
+# ── 7. every link in the docs goes somewhere ─────────────────────────────────
 
 
 def slug(heading: str) -> str:
@@ -252,14 +262,27 @@ def slug(heading: str) -> str:
     return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
 
 
+def anchors_of(text: str) -> set[str]:
+    return {slug(h) for h in re.findall(r"^#+\s+(.*)$", FENCE.sub("", text), re.M)}
+
+
 problems = []
 for where, text in docs.items():
     body = FENCE.sub("", text)
-    anchors = {slug(h) for h in re.findall(r"^#+\s+(.*)$", body, re.M)}
-    for target in re.findall(r"\]\(#([^)]+)\)", body):
-        if target not in anchors:
-            problems.append(f"{where}: link to #{target}, which no heading makes")
-check("every in-page link in the docs points at a heading", problems)
+    for target in re.findall(r"\]\(([^)\s]+)\)", body):
+        if re.match(r"^[a-z]+:", target):
+            continue
+        path, _, anchor = target.partition("#")
+        if not path:
+            if anchor not in anchors_of(text):
+                problems.append(f"{where}: link to #{anchor}, which no heading makes")
+            continue
+        dest = (root / where).parent / path
+        if not dest.exists():
+            problems.append(f"{where}: link to {path}, which is not in the repository")
+        elif anchor and dest.suffix == ".md" and anchor not in anchors_of(dest.read_text()):
+            problems.append(f"{where}: link to {path}#{anchor}, which no heading of that page makes")
+check("every link in the docs points at a file of the repository, and at a heading there", problems)
 
 # ── 8. nothing private ──────────────────────────────────────────────────────
 

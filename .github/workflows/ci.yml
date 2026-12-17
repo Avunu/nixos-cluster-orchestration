@@ -1,5 +1,5 @@
 # The library's merge gate: every check in `checks.x86_64-linux`, the boot-* VM tests
-# included, built on a self-hosted runner with KVM (README.md, "Continuous integration").
+# included, built on a self-hosted runner with KVM (docs/maintaining/testing.md, "Continuous integration").
 #
 # Each check is its own job, evaluated by its own nix process (tools/ci/build.sh), never
 # `nix flake check`: one whole-flake evaluation takes 16 to 53 GB, one check at most about
@@ -18,7 +18,7 @@ on:
   push:
     branches: [main]
     # A release's merge changes only these; the release pull request's run tested the
-    # same tree, and release.yml's promote checks that (README.md, "Releases").
+    # same tree, and release.yml's promote checks that (docs/maintaining/releases.md).
     paths-ignore: [CHANGELOG.md, version.txt, .release-please-manifest.json]
   pull_request:
   merge_group:

@@ -76,7 +76,7 @@ in
     # Credentials for topology.backup.target -- issued by whoever runs the
     # target (for MinIO: a user limited to the backup bucket, WITHOUT
     # s3:DeleteObjectVersion, so versioning keeps history this cluster cannot
-    # erase; see README "Backups"). Prompted, so swapping targets is
+    # erase; see docs/operations/backups.md). Prompted, so swapping targets is
     # `agenix edit secrets/shared/backup-target/access-key.age` + `secret-key.age`.
     backup-target = {
       share = true;

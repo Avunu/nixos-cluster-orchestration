@@ -35,7 +35,7 @@ def generators(cache: str) -> list[str]:
 def _served(ctx: Ctx) -> dict[str, Any]:
     c = ctx.index.caches
     if not c:
-        raise AvcError("no app serves binary caches: add one of kind `niks3` (README, \"Project caches\")")
+        raise AvcError("no app serves binary caches: add one of kind `niks3` (docs, \"Project caches\")")
     return c
 
 

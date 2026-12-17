@@ -8,7 +8,7 @@
 # PostgreSQL's data is on the node's local ZFS, never JuiceFS.
 #
 # The database is not initialised (autoInit stays off): it is restored once
-# from the development instance after the first start -- README "Adding an
+# from the development instance after the first start -- docs/reference/kinds.md, "Adding an
 # app". Deploys migrate it (odoo-nix's odoo-migrate, changed modules only).
 {
   inputs,

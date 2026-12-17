@@ -57,7 +57,7 @@ in
     }
     {
       assertion = caRollover != null || promoted;
-      message = "security.nomadCaRollover is off, and secrets/shared/nomad-ca-next/ is still there but not copied over secrets/shared/nomad-ca/: copy its ca.key.age and ca.crt.age over nomad-ca's (README, \"Upgrading a running cluster\"), or remove the directory if that rollover never reached \"issue\".";
+      message = "security.nomadCaRollover is off, and secrets/shared/nomad-ca-next/ is still there but not copied over secrets/shared/nomad-ca/: copy its ca.key.age and ca.crt.age over nomad-ca's (docs, \"Upgrading a running cluster\"), or remove the directory if that rollover never reached \"issue\".";
     }
   ];
 

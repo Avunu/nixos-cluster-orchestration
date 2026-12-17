@@ -1,4 +1,4 @@
-# Fresh install to a sealed node, in the order a real node goes through it (README,
+# Fresh install to a sealed node, in the order a real node goes through it (docs/nodes/installing.md,
 # "Installing a node"): the real disko script on the machine's own TPM, with the keys it
 # makes on the node; a first boot in Setup Mode that nobody types into, on the TPM slot the
 # install left; keys enrolled from the running OS; a boot that enforces them, still on that

@@ -48,7 +48,7 @@
 # That covers the growth above, a site moving from the `juicefs-meta` tag, and a
 # cluster whose etcd was lost. When every member's data is gone the bucket still
 # holds a volume and nobody has its database: all of them wait, and an operator
-# says which one starts empty (README, "Total loss").
+# says which one starts empty (docs/nodes/recovery.md, "Total loss").
 {
   config,
   lib,

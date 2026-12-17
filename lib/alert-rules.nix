@@ -261,7 +261,7 @@ in
           expr = "nomad_agent_tls_ca_expiration_seconds < ${days 90}";
           severity = "critical";
           summary = "the Nomad CA expires in {{ $value | humanizeDuration }}";
-          description = "Move to a new CA with topology.security.nomadCaRollover, in stages (the library's README, Upgrading a running cluster). Regenerating nomad-ca instead reissues every machine's certificate at once: a hard cut.";
+          description = "Move to a new CA with topology.security.nomadCaRollover, in stages (the library's docs, Upgrading a running cluster). Regenerating nomad-ca instead reissues every machine's certificate at once: a hard cut.";
         })
       ];
     }
@@ -305,7 +305,7 @@ in
           expr = "cluster_boot_secure_boot_enabled != 1 or cluster_boot_setup_mode != 0";
           severity = "critical";
           summary = "{{ $labels.instance }} booted without Secure Boot enforcing";
-          description = "Firmware reset or tampered with. The TPM cannot have unlocked this boot. Check the BIOS, then the README's 'Who can do what, once sealed' (Recovery), its firmware rows.";
+          description = "Firmware reset or tampered with. The TPM cannot have unlocked this boot. Check the BIOS, then the docs' 'Who can do what, once sealed' (Recovery), its firmware rows.";
         })
         # A leg sealed to a PCR 7 that is not the one this boot has: the firmware's Secure
         # Boot state changed since the bind, and the TPM will not open that leg again. From
@@ -323,7 +323,7 @@ in
           expr = "cluster_boot_seal_pcr7_match == 0";
           severity = "critical";
           summary = "{{ $labels.device }} on {{ $labels.instance }} is sealed to a PCR 7 this boot does not have";
-          description = "Keys enrolled, cleared or added in firmware, or Secure Boot turned off, since the bind. The TPM will not open this leg until the change is explained and the node rebound: `avc boot bind <node> --replace --recovery-key`, the key because this slot no longer opens. The README's 'Who can do what, once sealed' (Recovery) has each firmware change. If the firmware did not change, `cryptsetup luksDump {{ $labels.device }}`: the audit reports a header it cannot read this way too.";
+          description = "Keys enrolled, cleared or added in firmware, or Secure Boot turned off, since the bind. The TPM will not open this leg until the change is explained and the node rebound: `avc boot bind <node> --replace --recovery-key`, the key because this slot no longer opens. The docs' 'Who can do what, once sealed' (Recovery) has each firmware change. If the firmware did not change, `cryptsetup luksDump {{ $labels.device }}`: the audit reports a header it cannot read this way too.";
         })
         # From the boot report: the TPM opened every expected leg. The unlock that really ran
         # is the producer, not a trial of the TPM slot in stage 2 (design D24).
@@ -355,7 +355,7 @@ in
           expr = "cluster_volume_identity_ok == 0";
           severity = "critical";
           summary = "{{ $labels.instance }}: the volume identity secret is missing or wrong";
-          description = "The next boot halts at volume-identity-check, on every generation. `cluster-boot-seal identity`; the repair is the README's 'Identity secret damaged' (Recovery).";
+          description = "The next boot halts at volume-identity-check, on every generation. `cluster-boot-seal identity`; the repair is the docs' 'Identity secret damaged' (Recovery).";
         })
         # A leg with no TPM binding holds the next boot at the prompt. A rebind in progress
         # is minutes, hence the `for`.
@@ -377,7 +377,7 @@ in
           for = "6h";
           severity = "critical";
           summary = "{{ $labels.device }} on {{ $labels.instance }} has a TPM slot that is not sealed to PCR 7";
-          description = "Anything booted on this machine can ask its TPM for the disk key. Finish the install: `avc boot enroll <node>`, reboot, `avc boot bind <node>` (README, Installing a node).";
+          description = "Anything booted on this machine can ask its TPM for the disk key. Finish the install: `avc boot enroll <node>`, reboot, `avc boot bind <node>` (docs, Installing a node).";
         })
         (rule {
           alert = "CoreDumpsNotOff";
@@ -531,7 +531,7 @@ in
           for = "5m";
           severity = "warning";
           summary = "{{ $labels.instance }} has had no GitHub tokens from the cluster-ci Worker for {{ $value | humanizeDuration }}";
-          description = "The tokens it holds last an hour from when they were made, and then its pull loop and its previews can read public repositories only. `journalctl -u cluster-github-token` on the node says what the Worker answered: 401 is its `ci/token` missing from the Worker's AGENT_TOKENS (`avc ci tokens`), 502 is the Worker's own trouble with GitHub or its SITE_FLAKE, and no answer is the Worker or the node's way out. README, Previews and continuous deployment.";
+          description = "The tokens it holds last an hour from when they were made, and then its pull loop and its previews can read public repositories only. `journalctl -u cluster-github-token` on the node says what the Worker answered: 401 is its `ci/token` missing from the Worker's AGENT_TOKENS (`avc ci tokens`), 502 is the Worker's own trouble with GitHub or its SITE_FLAKE, and no answer is the Worker or the node's way out. Docs: Previews and continuous deployment.";
         })
       ];
     }

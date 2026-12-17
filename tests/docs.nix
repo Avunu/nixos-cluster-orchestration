@@ -1,4 +1,4 @@
-# The README, held to the code (design WS16): the check table against the flake's checks,
+# The documentation (README.md and docs/), held to the code (design WS16): the check table against the flake's checks,
 # the commands against avc's registry and the seal tool's usage line, the topology,
 # alert and secrets tables against the template, the fixtures, the alert rules and the
 # generators, the paths and metrics against the modules, and no address or email outside
@@ -31,8 +31,9 @@ let
     map (lib.concatStringsSep ".") (walk [ ] topo);
 
   facts = {
-    readme = ../README.md;
-    templateReadme = ../templates/cluster/README.md;
+    # The repository: the docs' links are checked against it, and its README, docs/ and
+    # the template's README are what is read.
+    root = ../.;
     checks = checkNames;
     topologyPaths = lib.unique (
       lib.concatMap paths [

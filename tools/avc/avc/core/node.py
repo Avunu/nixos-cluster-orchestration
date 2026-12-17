@@ -1,6 +1,6 @@
 """One cluster node, over `ssh root@<deployHost>`.
 
-Everything here is a thin, named wrapper around what README.md has the
+Everything here is a thin, named wrapper around what the docs have the
 operator type by hand: the pull-deploy hold files and unit
 (modules/pull-deploy.nix), nomad with the node's scoped `avc` token, and the
 cluster-backup / cluster-restore commands (modules/backup-core.nix).

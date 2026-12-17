@@ -81,7 +81,7 @@ def _pending(ctx: Ctx) -> None:
 
 
 def _hygiene(ctx: Ctx) -> None:
-    """Leftovers the README says should go, surfaced rather than removed."""
+    """Leftovers the docs say should go, surfaced rather than removed."""
     if (ctx.root / "tmp" / "cloud-storage.json").exists():
         ui.warn("tmp/cloud-storage.json holds plaintext S3 credentials — delete it once they are stored (`avc secrets set`)")
 

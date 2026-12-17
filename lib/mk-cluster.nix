@@ -12,7 +12,7 @@
 #   # site.{nixosConfigurations,agenix-rekey,secrets,machineModules,installers,apps,
 #   #       githubRepos,checks}
 #
-# See README.md "The interface".
+# See docs/reference/interface.md.
 #
 # A node's disks are encrypted, and it boots through Secure Boot and unlocks from its TPM. A node
 # that does not end up that way fails to evaluate (modules/boot-security.nix). The

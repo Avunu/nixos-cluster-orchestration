@@ -1,6 +1,6 @@
 // What a preview needs from Cloudflare: a tunnel of its own and one DNS record.
 //
-// A tunnel per preview, like a tunnel per app (README, "Ingress"): connectors on one
+// A tunnel per preview, like a tunnel per app (docs/architecture.md, "Ingress"): connectors on one
 // tunnel must serve identical routes, so two previews sharing one would serve each
 // other's traffic. The tunnel is locally configured: the node writes the ingress rule
 // beside the credentials, and this Worker never learns a socket path.

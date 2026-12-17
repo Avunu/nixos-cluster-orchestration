@@ -9,7 +9,7 @@
 #
 # What it proves:
 #   - a bucket that exists already, with an object in it, is adopted with
-#     `tofu import`, as the README says, and keeps what it holds;
+#     `tofu import`, as docs/operations/providers.md says, and keeps what it holds;
 #   - the configuration applies with an admin account, and a second plan changes
 #     nothing; a second apply does not change the nodes' secret;
 #   - the outputs are exactly what writeback.vars names, the nightly target's pair and

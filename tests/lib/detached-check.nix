@@ -9,7 +9,7 @@
 # peak grew with the number of checks: 57 GB for 31 checks whose largest alone is 9 GB.
 # Detached, the peak is what stays shared anyway (the fixture's nixosConfigurations,
 # which the flake exports), the check being evaluated, and what the evaluator's
-# conservative collector has not yet let go of: see the README for the figures.
+# conservative collector has not yet let go of: see docs/maintaining/testing.md for the figures.
 # The same goes for tests/run-mutants.sh, which evaluates every mutant at once.
 #
 # How. `summary` forces the strings in place (deepSeq of the set it returns, so

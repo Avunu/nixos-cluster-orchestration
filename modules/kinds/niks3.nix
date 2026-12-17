@@ -57,7 +57,7 @@
 #   apps/cache.nix with niks3.hostname and the caches
 #   avc cloud apply              # the tunnel, a bucket per cache and its key pair
 #   avc secrets provision        # cache-<cache>-{signing,admin,path}
-#   -> deploy. A project then commits its URL and key (README, "Project caches").
+#   -> deploy. A project then commits its URL and key (docs/operations/caches.md).
 {
   config,
   lib,
@@ -865,7 +865,7 @@ in
     {
       assertions = lib.mapAttrsToList (n: a: {
         assertion = (a.attic or null) == null;
-        message = "clusterApps.${n}: the `attic` kind was removed. Serve the nodes' cache from a `niks3` app instead (README, \"Project caches\"): `niks3.caches.cluster = { };`, then `avc cloud apply` and `avc secrets provision`. Its old secrets (cache-token, cache-push, cache-signing, cache-s3) and its bucket can go once nothing needs them.";
+        message = "clusterApps.${n}: the `attic` kind was removed. Serve the nodes' cache from a `niks3` app instead (docs, \"Project caches\"): `niks3.caches.cluster = { };`, then `avc cloud apply` and `avc secrets provision`. Its old secrets (cache-token, cache-push, cache-signing, cache-s3) and its bucket can go once nothing needs them.";
       }) hostApps;
     }
     (lib.mkIf enabled (

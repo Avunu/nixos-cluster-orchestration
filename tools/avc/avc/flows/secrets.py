@@ -101,12 +101,12 @@ BOUND_TO_DATA = {
     "juicefs-rsa": (
         "the JuiceFS volume's key: its PEM is in the volume's metadata, encrypted with this passphrase, and every "
         "mount after the next restart could not open it. Changing it means a new volume: "
-        "`avc secrets replace juicefs-rsa`, by the README's Recovery, 'A node left your control'"
+        "`avc secrets replace juicefs-rsa`, by the docs' Recovery, 'A node left your control'"
     ),
     "restic": (
         "every app's restic repository password: a new one opens none of the existing repositories (rc 12). "
         "Per repository, `restic key add` / `restic key remove` instead; after a lost node, new repositories: "
-        "`avc secrets replace restic`, by the README's Recovery, 'A node left your control'"
+        "`avc secrets replace restic`, by the docs' Recovery, 'A node left your control'"
     ),
 }
 
@@ -116,7 +116,7 @@ FIRST_MADE_ON_INSTALLED = {
     "initrd-ssh-pq": (
         "Its pull request is opened and not put on auto-merge: before it merges, put it on each installed node "
         "(the commands are printed below), then `avc deploy ship`. Merged first, the pull deploy refuses every "
-        "closure until the key is placed (README, Post-quantum SSH)"
+        "closure until the key is placed (docs, Post-quantum SSH)"
     ),
 }
 
@@ -495,10 +495,10 @@ def replaceable(ctx: Ctx) -> list[str]:
 def replace(ctx: Ctx, generator: str) -> None:
     """The one way to a new `juicefs-rsa`, `restic` or `<app>-jfs`. `rotate` and
     `provision` refuse them on an installed node, because a new value opens nothing that
-    exists. After a lost node that is the purpose (README, Recovery: 'A node left your
+    exists. After a lost node that is the purpose (docs/nodes/recovery.md: 'A node left your
     control'): the old value is disclosed, so the data moves to a new volume, or to new
     repositories, under a key the lost machine never held. This makes that key and
-    nothing else: the steps before and after it are the README's, and they are what keep
+    nothing else: the steps before and after it are the docs', and they are what keep
     the data."""
     why = bound_to_data(generator)
     if why is None:
@@ -684,5 +684,5 @@ def postquantum(ctx: Ctx, strict: bool = False) -> None:
         "operators: a hybrid YubiKey identity (`age-plugin-yubikey --generate --type tagpq`) for every key in "
         "masterIdentities in one commit, then `avc secrets fix`. Nodes: an age-plugin-tpm recipient is P-256; "
         "`avc boot identity <node> --pq` seals a post-quantum one with the node's TPM and rekeys to it, one node at a "
-        "time (README, Post-quantum)"
+        "time (docs, Post-quantum)"
     )

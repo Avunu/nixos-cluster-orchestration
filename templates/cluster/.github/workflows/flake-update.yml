@@ -19,7 +19,7 @@
 # a release that passed the library's own CI. An input pinned by revision is left alone.
 #
 # Run weekly, for every input, and by the cluster-ci Worker the moment a project's branch
-# moves, for the inputs it names alone (the library's README, "Previews and continuous
+# moves, for the inputs it names alone (the library's docs, "Previews and continuous
 # deployment"). Updating a lock takes Nix, which is why the Worker asks this workflow and
 # does not write the lock itself. `plan` turns the run into a list of inputs, and `sync`
 # is one job per input, in a concurrency group of that input's own: GitHub keeps one

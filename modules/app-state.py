@@ -577,7 +577,7 @@ def restore(app: str, argv: list[str]) -> int:
         if exists(d):
             zfs("set", f"{RESTORING}={ME}", d)
         try:
-            # The app running on a peer is the operator's to stop (README: the job
+            # The app running on a peer is the operator's to stop (docs/operations/backups.md: the job
             # stopped first), not this restore's.
             take(app, stop=False)
         except BaseException:

@@ -1,4 +1,4 @@
-# cluster-watchdog — deploy: see README "Monitoring and alerting" -> "Dead-man".
+# cluster-watchdog — deploy: see docs/operations/monitoring.md, "Dead-man".
 name = "cluster-watchdog"
 main = "src/index.js"
 compatibility_date = "2026-09-01"

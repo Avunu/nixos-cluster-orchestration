@@ -79,7 +79,7 @@ let
       detail = [ ];
     }
     {
-      # README: nix run .#checks.<system>.cluster.driverInteractive. `alerting` because it
+      # docs/maintaining/testing.md: nix run .#checks.<system>.cluster.driverInteractive. `alerting` because it
       # is the cheapest VM test to evaluate again.
       name = "a VM test's interactive driver is still reachable";
       ok = lib.hasPrefix "/nix/store/" checks.alerting.driverInteractive.drvPath;

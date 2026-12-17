@@ -12,7 +12,7 @@
 # data, and a VM here has neither the disks nor the TPM for it. tests/fixtures/secure
 # is this same topology with node1 not opted out, for the tests that need that.
 #
-# See README.md "Topology schema" for what each field means.
+# See docs/reference/topology.md for what each field means.
 {
   datacenter = "dc1";
   region = "fixture-1";

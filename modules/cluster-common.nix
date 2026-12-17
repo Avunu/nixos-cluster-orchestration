@@ -278,10 +278,10 @@ in
         # a fixed fleet that is paid for whether used or not, so an app goes to the
         # emptiest one that can run it. Read when the cluster is first bootstrapped
         # only; on one that exists, `nomad operator scheduler set-config
-        # -scheduler-algorithm=spread` (README, "Upgrading a running cluster").
+        # -scheduler-algorithm=spread` (docs/operations/upgrading.md).
         default_scheduler_config.scheduler_algorithm = "spread";
         # A job stopped with `nomad job stop` is how an operator holds an app down (a
-        # state restore, README "Backups and restore"), and nomad-bootstrap leaves a
+        # state restore, docs/operations/backups.md), and nomad-bootstrap leaves a
         # stopped job stopped. Nomad garbage-collects a stopped job once it is older
         # than this, 4h by default; after that the job is gone, nomad-bootstrap finds it
         # absent and registers it running at the next server restart or deploy, and
