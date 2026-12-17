@@ -1,5 +1,23 @@
 # Changelog
 
+## [4.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v3.0.0...v4.0.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cloud:** the new resources use the OVH API v2 routes. The consumer key in cloud-ovh/consumer-key needs GET, POST, PUT and DELETE on /publicCloud/project/<project>/* as well as /cloud/project/<project>/*; without them `avc cloud plan` fails (nothing is changed) until a key with both is set.
+
+### Features
+
+* **template:** a failed flake-update gate is a comment on its pull request; a pass carries only onto a main that passed ([#90](https://github.com/Avunu/nixos-cluster-orchestration/issues/90)) ([7afe493](https://github.com/Avunu/nixos-cluster-orchestration/commit/7afe493a9bc0e0ae433d6a75f744cf78ff3f3300))
+
+
+### Bug Fixes
+
+* **avc:** a multi-line secret from a file, and a paste that says how much arrived ([#91](https://github.com/Avunu/nixos-cluster-orchestration/issues/91)) ([403a652](https://github.com/Avunu/nixos-cluster-orchestration/commit/403a652228df2dfd60f4fb97f5c561ab73fa6bb9))
+* **avc:** decrypt with the operator YubiKey that is plugged in, chosen once per run ([#94](https://github.com/Avunu/nixos-cluster-orchestration/issues/94)) ([ffbf465](https://github.com/Avunu/nixos-cluster-orchestration/commit/ffbf4652cb15b018f6475adcb30ec2d945e72f7b))
+* **cloud:** move the OVH buckets to ovh_cloud_storage_object_bucket by import, never by destroy ([#93](https://github.com/Avunu/nixos-cluster-orchestration/issues/93)) ([8c878bb](https://github.com/Avunu/nixos-cluster-orchestration/commit/8c878bb44edbeed9836254742790dbcf65d1434a))
+
 ## [3.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v2.2.0...v3.0.0) (2026-12-15)
 
 
