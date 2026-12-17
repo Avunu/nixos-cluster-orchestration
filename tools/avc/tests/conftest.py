@@ -34,7 +34,7 @@ INDEX = {
     },
     "apps": {
         "demo-erp": {"kind": "frappe", "job": "app-demo-erp", "tunnel": "t1", "hostnames": ["erp.example.com"], "generators": ["demo-erp", "demo-erp-cf"]},
-        "demo-idm": {"kind": "freeipa", "job": "app-demo-idm", "tunnel": "t2", "hostnames": [], "generators": ["demo-idm", "demo-idm-authelia"]},
+        "demo-idm": {"kind": "sambaDc", "job": "app-demo-idm", "tunnel": "t2", "hostnames": [], "generators": ["demo-idm", "demo-idm-authentik"]},
         "blog": {"kind": "wordpress", "job": "app-blog", "tunnel": "t3", "hostnames": [], "generators": ["wp-blog", "wp-blog-api"]},
     },
 }

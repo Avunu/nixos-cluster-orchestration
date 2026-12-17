@@ -24,7 +24,7 @@ let
     "wordpress"
     "odoo"
     "frappe"
-    "freeipa"
+    "sambaDc"
     "grafana"
     "niks3"
     "rakazo"

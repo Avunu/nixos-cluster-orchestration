@@ -2,7 +2,7 @@
 # cluster's logs (Loki) and metrics (Prometheus), signed in through the IdP.
 #
 #   grafana = { hostname; adminGroup; editorGroup; };
-#   oidc.idp = "<the FreeIPA app whose Authelia signs users in>";
+#   oidc.idp = "<the sambaDc app whose authentik signs users in>";
 #
 # One container, on whichever node Nomad picks: each has Loki and Prometheus, with
 # its own tunnel. Nothing about it is special to the platform: it is one more
@@ -10,14 +10,15 @@
 # nothing else on the host (network.hostAccess; modules/overlay-network.nix).
 #
 # ── sign-in ─────────────────────────────────────────────────────────────────
-# OpenID Connect against Authelia in the IdP's container, which checks
-# FreeIPA passwords plus a second factor. The app's `oidc` registers the
-# client there (modules/kinds/freeipa.nix collects every app's) -- redirect
-# URI, secret generator and all -- so declaring the app is the whole change.
+# OpenID Connect against authentik in the IdP's container, which signs users in
+# over the Samba directory: Kerberos, a passkey, or authentik's own accounts. The
+# app's `oidc` registers the client there (modules/kinds/samba-dc.nix collects
+# every app's) -- redirect URI, secret generator and all -- so declaring the app
+# is the whole change.
 #
-# Access control is IPA group membership and nothing else: `adminGroup` ->
+# Access control is directory group membership and nothing else: `adminGroup` ->
 # Admin, `editorGroup` -> Editor (Explore needs Editor), anyone else is
-# refused (role_attribute_strict). No Cloudflare Access in front: Authelia is
+# refused (role_attribute_strict). No Cloudflare Access in front: authentik is
 # the gate, and Grafana calls it back over the public hostname, as any
 # client does.
 #
@@ -31,7 +32,7 @@
 #   cloudflared tunnel route dns <name> <hostname>
 #   generate the secrets             # <name>/*, <idp>-oidc-<name>/*
 #   -> deploy, `nomad job run` app-<name>; and `nomad job restart app-<idp>`
-#      so Authelia mounts the new client secret.
+#      so authentik mounts the new client secret.
 {
   config,
   lib,
@@ -90,7 +91,7 @@ let
 
         auth = {
           disable_login_form = true;
-          signout_redirect_url = "https://${authHost}/logout";
+          signout_redirect_url = "https://${authHost}/application/o/${name}/end-session/";
         };
         "auth.anonymous".enabled = false;
 
@@ -100,14 +101,13 @@ let
           icon = "signin";
           client_id = name;
           client_secret = "$__file{${creds}/oidc-client-secret}";
-          scopes = "openid profile email groups";
-          auth_url = "https://${authHost}/api/oidc/authorization";
-          token_url = "https://${authHost}/api/oidc/token";
-          # Authelia releases email/groups from userinfo, not the ID token,
-          # unless a claims policy says otherwise.
-          api_url = "https://${authHost}/api/oidc/userinfo";
-          # Authelia's clients are rendered with require_pkce, and a
-          # confidential one authenticates with client_secret_basic.
+          # authentik's profile scope carries the user's groups.
+          scopes = "openid profile email";
+          auth_url = "https://${authHost}/application/o/authorize/";
+          token_url = "https://${authHost}/application/o/token/";
+          api_url = "https://${authHost}/application/o/userinfo/";
+          # authentik takes PKCE, and a confidential client's secret in the
+          # Authorization header (client_secret_basic).
           use_pkce = true;
           auth_style = "InHeader";
           login_attribute_path = "preferred_username";
@@ -185,12 +185,12 @@ let
       adminGroup = mkOption {
         type = types.str;
         default = "grafana-admins";
-        description = "IPA group whose members are Grafana Admins.";
+        description = "Directory group whose members are Grafana Admins.";
       };
       editorGroup = mkOption {
         type = types.str;
         default = "developers";
-        description = "IPA group whose members are Grafana Editors (Explore needs Editor). Anyone in neither group is refused.";
+        description = "Directory group whose members are Grafana Editors (Explore needs Editor). Anyone in neither group is refused.";
       };
     };
   };
@@ -258,7 +258,7 @@ in
               appUnits = [ "grafana.service" ];
               verifyCommand = ''test -s "$ROOT${dataDir}/data/grafana.db"'';
             };
-            module = guestModule name g (hostApps.${config.oidc.idp}.freeipa.authelia.hostname);
+            module = guestModule name g (hostApps.${config.oidc.idp}.sambaDc.authentik.hostname);
           };
         }
       )
@@ -270,9 +270,9 @@ in
       assertion =
         a.oidc != null
         && hostApps ? ${a.oidc.idp}
-        && (idpOf a).freeipa != null
-        && (idpOf a).freeipa.authelia.enable;
-      message = "clusterApps.${n}: Grafana signs in through oidc.idp, which must name a FreeIPA app with authelia.enable.";
+        && (idpOf a).sambaDc != null
+        && (idpOf a).sambaDc.authentik.enable;
+      message = "clusterApps.${n}: Grafana signs in through oidc.idp, which must name a sambaDc app with authentik.enable.";
     }) apps;
 
     cluster.secrets.generators = lib.mapAttrs (_: _: {

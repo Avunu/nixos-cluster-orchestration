@@ -212,7 +212,7 @@ pkgs.testers.runNixOSTest {
             localSnapshot = true;
             appUnits = [ "zfsapp-web.service" ];
             exclude = [ "*/cache" ];
-            # The app exporting itself into its own state, as ipa-backup does.
+            # The app exporting itself into its own state, as samba-tool's backup does.
             preCommand = "date +%s > /var/lib/zfsapp/export.txt";
             verifyCommand = ''
               test -s "$ROOT/var/lib/zfsapp/export.txt"

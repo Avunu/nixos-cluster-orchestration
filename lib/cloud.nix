@@ -28,7 +28,7 @@
 #                `s3:DeleteObjectVersion` or any change to the bucket's own settings.
 #   Cloudflare   per app with a hostname: its tunnel (locally configured, as the
 #                container expects), a proxied CNAME per hostname in a zone the
-#                topology lists, and for FreeIPA the private route to its address. The
+#                topology lists, and for a Samba DC the private route to its address. The
 #                audit trail's R2 bucket, locked, when the topology names one. Not for
 #                an app whose tunnel.accountId is another account: that tunnel and its
 #                records are made where the zone is (a WordPress site's, by
@@ -456,7 +456,7 @@ let
     ) tunneled
   );
   managedHosts = lib.filter (h: h.zone != null) hostnames;
-  privateRoutes = lib.filterAttrs (_: a: (a.freeipa or null) != null) tunneled;
+  privateRoutes = lib.filterAttrs (_: a: (a.sambaDc or null) != null) tunneled;
 
   cfResources =
     lib.optionalAttrs (tunneled != { }) {
@@ -500,14 +500,14 @@ let
       );
     }
     // lib.optionalAttrs (privateRoutes != { }) {
-      # WARP clients reach the server's private address through its tunnel
-      # (modules/kinds/freeipa.nix).
+      # WARP clients reach the DC's private address through its tunnel
+      # (modules/kinds/samba-dc.nix).
       cloudflare_zero_trust_tunnel_cloudflared_route = lib.mapAttrs' (
         app: a:
         lib.nameValuePair (slug app) {
           account_id = cf.accountId;
           tunnel_id = ref "cloudflare_zero_trust_tunnel_cloudflared" (slug app) "id";
-          network = "${a.freeipa.privateIp4}/32";
+          network = "${a.sambaDc.privateIp4}/32";
           comment = "${clusterName}: ${app}";
         }
       ) privateRoutes;

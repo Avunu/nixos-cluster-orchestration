@@ -1,4 +1,4 @@
-# demo-grafana — the grafana kind, signing in through demo-idm's Authelia.
+# demo-grafana — the grafana kind, signing in through demo-idm's authentik.
 { ... }:
 {
   grafana.hostname = "grafana.example.com";

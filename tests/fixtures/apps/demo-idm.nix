@@ -1,20 +1,24 @@
-# demo-idm — the freeipa kind, with Authelia in front of it.
+# demo-idm — the sambaDc kind: a Samba AD DC, with authentik in front of it.
 { ... }:
 {
-  freeipa = {
-    hostname = "idm.example.com";
-    domain = "example.com";
-    realm = "EXAMPLE.COM";
+  sambaDc = {
+    realm = "AD.EXAMPLE.COM";
+    netbiosName = "EXAMPLE";
     privateIp4 = "10.21.0.10";
-    authelia = {
+    server = {
+      groups.grafana-admins = {
+        gidNumber = 10100;
+        members = [ "alice" ];
+      };
+      users.alice = {
+        mail = "alice@example.com";
+        uidNumber = 10001;
+        gidNumber = 10100;
+      };
+    };
+    authentik = {
       enable = true;
       hostname = "auth.example.com";
-      smtpSender = "Sign-in <auth@example.com>";
-      oidcClients.oidc-smoke = {
-        name = "OIDC smoke test";
-        public = true;
-        redirectUris = [ "https://oidc.example.net/debug" ];
-      };
     };
   };
   tunnel.id = "00000000-0000-4000-8000-000000000003";

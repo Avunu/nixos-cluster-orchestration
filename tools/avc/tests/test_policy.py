@@ -16,12 +16,12 @@ never = ["encryption-key"]
 reason = "encrypts data"
 
 [[rule]]
-kind = "freeipa"
-suffix = "-authelia"
-never = ["storage-key"]
+kind = "sambaDc"
+suffix = "-authentik"
+never = ["env"]
 
 [[rule]]
-kind = "freeipa"
+kind = "sambaDc"
 manual = true
 
 [[rule]]
@@ -43,9 +43,9 @@ def test_kind_rule_matches_the_generator_named_after_the_app(pol, index):
 
 
 def test_kind_rule_with_suffix(pol, index):
-    assert pol.verdict("demo-idm-authelia", index).never == ("storage-key",)
-    # The suffix-less freeipa rule is about the app's own generator only.
-    assert not pol.verdict("demo-idm-authelia", index).manual
+    assert pol.verdict("demo-idm-authentik", index).never == ("env",)
+    # The suffix-less sambaDc rule is about the app's own generator only.
+    assert not pol.verdict("demo-idm-authentik", index).manual
     assert pol.verdict("demo-idm", index).manual
 
 

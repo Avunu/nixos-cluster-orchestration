@@ -60,7 +60,7 @@ types.submodule {
     preCommand = mkOption {
       type = types.nullOr types.lines;
       default = null;
-      example = "podman exec freeipa ipa-backup --data --online";
+      example = "samba-tool domain backup offline --targetdir=/var/lib/samba-dc-backup";
       description = ''
         Shell run INSIDE the container (as root, as a transient unit of its
         systemd, so `podman exec` works) before the backup reads anything -- to have the app write its

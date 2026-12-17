@@ -118,9 +118,9 @@ in
   # Group systemd-journal, mode 0750, for both: Vector (a DynamicUser holding
   # systemd-journal, modules/logging.nix) must still traverse them to the journals
   # it ships: every container's under /var/lib/nixos-containers/<app>/var/log/journal,
-  # and an app's declared journalDirs, which FreeIPA keeps under /state/clients
-  # (modules/kinds/freeipa.nix). 0700 root on /state/clients would have silenced
-  # FreeIPA's logs. Neither group includes nomad-apps or root's group.
+  # and an app's declared journalDirs, which an app may keep under /state/clients
+  # (clusterApps.<n>.logging.journalDirs). 0700 root on /state/clients would
+  # silence those. Neither group includes nomad-apps or root's group.
   #
   # Containers are unaffected: nspawn binds each source in as root, and inside the
   # container the bound directory is reached through its own mount, not these.

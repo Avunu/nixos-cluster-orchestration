@@ -153,8 +153,8 @@ let
         };
 
         # Pinned to node2, with local state and a host-decrypted secret. Its journal
-        # is kept under /state/clients and declared, as FreeIPA's is
-        # (modules/kinds/freeipa.nix), so `vector-still-ships` covers both places a
+        # is kept under /state/clients and declared (logging.journalDirs), as an image's
+        # own journal would be, so `vector-still-ships` covers both places a
         # container journal can live behind a directory a task can't read.
         pinned = {
           # Nomad's own way to say where; nothing in the library names a node.

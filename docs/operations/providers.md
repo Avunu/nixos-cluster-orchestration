@@ -25,7 +25,7 @@ avc cloud tofu "state list"    # OpenTofu itself, same configuration, state and 
 | MinIO | The same for the state backup's bucket | `backup.state.target.bucket` when it is on that server too |
 | Cloudflare | A tunnel per app, locally configured | every app with a hostname whose `tunnel.accountId` is unset or `cloud.cloudflare.accountId` |
 | Cloudflare | A proxied CNAME per hostname, to the app's tunnel | hostnames in a zone of `cloud.cloudflare.zones` |
-| Cloudflare | The private route to a FreeIPA server's address | `freeipa.privateIp4` |
+| Cloudflare | The private route to a Samba DC's address | `sambaDc.privateIp4` |
 | Cloudflare | The audit trail's R2 bucket, with a lock rule | `cloud.cloudflare.auditBucket` |
 
 No user may delete an object version, so on the versioned bucket a node that is taken over can hide backups and not destroy them. On the MinIO server the users' policy names exactly what restic needs, on the bucket's bare ARN and on its objects (`arn:aws:s3:::<bucket>` and `<bucket>/*`, which Silo requires for a bucket-level action): get, put and delete an object, list the bucket, its uploads and an upload's parts, find the bucket's location, abort an upload. Not `s3:DeleteObjectVersion`, and nothing that changes the bucket's versioning, lifecycle or policy (`checks.cloud`, `checks.cloud-accounts`, `checks.cloud-minio`).

@@ -438,7 +438,7 @@ let
           journalDirs = mkOption {
             type = types.listOf types.str;
             default = [ ];
-            example = [ "/state/clients/idm/ipa/var/log/journal" ];
+            example = [ "/state/clients/myapp/image/var/log/journal" ];
             description = ''
               HOST paths of journals this app writes besides its container's
               own, shipped to Loki as this app's (modules/logging.nix). For a
@@ -872,7 +872,7 @@ in
       # conflicting definitions rather than deep-merge (unlike containers /
       # systemd.services, which are attrsOf). Union them into ONE definition.
       system.build.nomadJobs = lib.foldl' (acc: f: acc // (f.system.build.nomadJobs or { })) { } frags;
-      # What tests read the runner's text from (tests/freeipa.nix).
+      # What tests read the runner's text from (tests/samba-dc.nix).
       system.build.appRunner = appRunner;
       environment.systemPackages = [ appRunner ];
       system.build.nomadJobSpecs = lib.foldl' (
