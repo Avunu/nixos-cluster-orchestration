@@ -1956,11 +1956,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797541337,
-        "narHash": "sha256-1kP4E+rhIcdcDdBXrVaz0h5w76U03J+9I2eIhm9YwFM=",
+        "lastModified": 1797546803,
+        "narHash": "sha256-3Jmoyc0Dqg6NJD9/1Dv6SbUs92FwIw5jEupP7tCT/Fo=",
         "owner": "Avunu",
         "repo": "nixos-samba-dc",
-        "rev": "66a10e7e330a1a4311840748b1be3cf2de2e4231",
+        "rev": "3b7de231394aa65d3f1578a237d67894f862cb8b",
         "type": "github"
       },
       "original": {
