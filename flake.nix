@@ -756,6 +756,14 @@
                 site = fixtureCluster;
                 topology = fixtureTopology;
               };
+              # The same site with OVH alone: what tests/cloud-ovh-migration.py plans
+              # against a stand-in for the OVH API.
+              ovhOnly = mkCloud {
+                site = fixtureCluster;
+                topology = fixtureTopology // {
+                  cloud = { inherit (fixtureTopology.cloud) ovh; };
+                };
+              };
               tofu = pkgs.opentofu.withPlugins (ps: [
                 ps.ovh_ovh
                 ps.aminueza_minio
@@ -768,11 +776,14 @@
                 nativeBuildInputs = [
                   tofu
                   pkgs.jq
+                  pkgs.python3
                 ];
                 config = builtins.toJSON cloud.config;
+                ovhConfig = builtins.toJSON ovhOnly.config;
                 writeback = builtins.toJSON cloud.writeback;
                 passAsFile = [
                   "config"
+                  "ovhConfig"
                   "writeback"
                 ];
               }
@@ -782,10 +793,20 @@
                 export HOME=$PWD TF_IN_AUTOMATION=1
                 tofu init -input=false -backend=false >/dev/null
                 tofu validate -no-color
+                # No resource the providers have deprecated (`ovh_cloud_project_storage`
+                # was, for ovh_cloud_storage_object_bucket).
+                tofu validate -json | jq -e '.warning_count == 0' >/dev/null \
+                  || { tofu validate -no-color >&2; echo "the configuration has warnings" >&2; exit 1; }
                 want() { jq -e "$1" main.tf.json >/dev/null || { echo "missing: $2" >&2; exit 1; }; }
-                want '.resource.ovh_cloud_project_storage.juicefs.name == "${fixtureTopology.objectStorage.juicefsBucket}"' "the JuiceFS bucket"
-                want '.resource.ovh_cloud_project_storage.juicefs.lifecycle.prevent_destroy' "a bucket that cannot be destroyed by a plan"
-                want '.resource.ovh_cloud_project_storage.state_backup.versioning.status == "enabled"' "a versioned state backup bucket"
+                want '.resource.ovh_cloud_storage_object_bucket.juicefs.name == "${fixtureTopology.objectStorage.juicefsBucket}"' "the JuiceFS bucket"
+                want '.resource.ovh_cloud_storage_object_bucket | to_entries | all(.value.lifecycle.prevent_destroy)' "buckets that cannot be destroyed by a plan"
+                want '.resource.ovh_cloud_storage_object_bucket.state_backup.versioning.status == "ENABLED"' "a versioned state backup bucket"
+                want '.resource.ovh_cloud_storage_object_bucket_lifecycle.state_backup.rules == [{"id": "expire-hidden-versions", "status": "ENABLED", "noncurrent_version_expiration": {"noncurrent_days": 30}, "abort_incomplete_multipart_upload": {"days_after_initiation": 7}}]' "hidden versions expired after noncurrentDays"
+                want '.resource | keys | map(select(startswith("ovh_cloud_project_storage"))) == []' "no legacy bucket or lifecycle resource"
+                want '(.resource.ovh_cloud_storage_object_bucket | keys) as $b | [.import[] | select(.to | startswith("ovh_cloud_storage_object_bucket.")) | .to | ltrimstr("ovh_cloud_storage_object_bucket.")] | sort == $b' "an import of each bucket that exists already"
+                want '(.resource.ovh_cloud_storage_object_bucket | keys) as $b | (.resource.ovh_cloud_storage_object_bucket_lifecycle | keys) as $l
+                  | [.removed[] | select(.lifecycle.destroy == false) | .from] | sort == ([$b[] | "ovh_cloud_project_storage.\(.)"] + [$l[] | "ovh_cloud_project_storage_object_bucket_lifecycle_configuration.\(.)"] | sort)' \
+                  "every legacy bucket and lifecycle forgotten, never destroyed"
                 want '.resource.ovh_cloud_project_user_s3_policy.state_backup.policy | fromjson | .Statement[0].Action | index("s3:DeleteObjectVersion") | not' "a user that cannot delete a version"
                 want '.resource.ovh_cloud_project_user_s3_policy.juicefs.policy | fromjson | .Statement[0].Resource | all(test("fixture-juicefs|${fixtureTopology.objectStorage.juicefsBucket}"))' "a policy for its own bucket only"
                 want '.resource.cloudflare_zero_trust_tunnel_cloudflared."demo_odoo".config_src == "local"' "a locally configured tunnel per app"
@@ -795,9 +816,9 @@
                 want '.resource.cloudflare_r2_bucket_lock.audit.rules[0].condition.max_age_seconds == 31536000' "the audit bucket's lock"
                 want '.resource.cloudflare_zero_trust_tunnel_cloudflared | has("demo_site") | not' "no tunnel for an app whose tunnel is in another account"
                 want '[.import[].to] | index("cloudflare_zero_trust_tunnel_cloudflared.demo_site") | not' "no import of a tunnel in another account"
-                want '.resource.ovh_cloud_project_storage.wordpress_media.versioning.status == "enabled"' "a versioned WordPress media mirror"
+                want '.resource.ovh_cloud_storage_object_bucket.wordpress_media.versioning.status == "ENABLED"' "a versioned WordPress media mirror"
                 want '.resource.ovh_cloud_project_user_s3_policy.wordpress_media.policy | fromjson | .Statement[0].Action | index("s3:DeleteObjectVersion") | not' "a mirror user that cannot delete a version"
-                want '.resource.ovh_cloud_project_storage.wordpress_dev_restore.name == "fixture-juicefs-wordpress-dev-restore"' "the WordPress dev-restore bucket"
+                want '.resource.ovh_cloud_storage_object_bucket.wordpress_dev_restore.name == "fixture-juicefs-wordpress-dev-restore"' "the WordPress dev-restore bucket"
                 want '.provider.minio == {"minio_server": "backup.example.net", "minio_ssl": true, "minio_region": "us-east-1"}' "the MinIO server, from its endpoint, and no account"
                 want '.resource.minio_s3_bucket.backup == {"bucket": "${fixtureTopology.backup.target.bucket}", "lifecycle": {"prevent_destroy": true}}' "the nightly backup's bucket on the MinIO server"
                 want '.resource.minio_s3_bucket_versioning.backup.versioning_configuration == [{"status": "Enabled"}] and .resource.minio_s3_bucket_versioning.backup.lifecycle.prevent_destroy' "a versioned backup bucket that stays versioned"
@@ -816,6 +837,9 @@
                   and .vars."s3_wordpress_media_access_key" == "wordpress-media-mirror/access-key"
                   and (.tunnels | has("demo-site") | not) and (.unmanagedHosts | index("demo-site.example.org"))' "$writebackPath" >/dev/null \
                   || { echo "the write-back map is wrong: $(cat "$writebackPath")" >&2; exit 1; }
+                # The move to ovh_cloud_storage_object_bucket, planned against a stand-in
+                # for the OVH API: from a state of the legacy types, from none, and again.
+                python3 -I ${./tests/cloud-ovh-migration.py} "$ovhConfigPath"
                 touch $out
               ''
           );

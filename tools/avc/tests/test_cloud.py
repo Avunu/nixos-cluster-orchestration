@@ -40,6 +40,93 @@ def test_nothing_is_destroyed_unless_named():
     assert cloud.refused(ch, ["cloudflare_dns_record.old_example_com", "ovh_cloud_project_user_s3_credential.juicefs"]) == []
 
 
+# The first plan after the move off the provider's deprecated bucket type (lib/cloud.nix):
+# each bucket imported under its new address, the legacy one forgotten, the lifecycle
+# put again under its new type.
+MIGRATION = {
+    "resource_changes": [
+        {"address": "ovh_cloud_storage_object_bucket.juicefs", "change": {"actions": ["no-op"], "importing": {"id": "p/US-EAST-VA_site-juicefs"}}},
+        {"address": "ovh_cloud_storage_object_bucket.state_backup", "change": {"actions": ["no-op"], "importing": {"id": "p/US-EAST-VA_site-state"}}},
+        {"address": "ovh_cloud_project_storage.juicefs", "change": {"actions": ["forget"]}},
+        {"address": "ovh_cloud_project_storage.state_backup", "change": {"actions": ["forget"]}},
+        {"address": "ovh_cloud_project_storage_object_bucket_lifecycle_configuration.state_backup", "change": {"actions": ["forget"]}},
+        {"address": "ovh_cloud_storage_object_bucket_lifecycle.state_backup", "change": {"actions": ["create"]}},
+        {"address": "ovh_cloud_project_user_s3_credential.juicefs", "change": {"actions": ["no-op"]}},
+    ]
+}
+
+
+def test_a_bucket_moved_to_the_new_type_is_imported_and_forgotten_never_destroyed():
+    ch = cloud.changes(MIGRATION)
+    assert ch["import"] == ["ovh_cloud_storage_object_bucket.juicefs", "ovh_cloud_storage_object_bucket.state_backup"]
+    assert ch["forget"] == [
+        "ovh_cloud_project_storage.juicefs",
+        "ovh_cloud_project_storage.state_backup",
+        "ovh_cloud_project_storage_object_bucket_lifecycle_configuration.state_backup",
+    ]
+    assert ch["create"] == ["ovh_cloud_storage_object_bucket_lifecycle.state_backup"]
+    assert ch["delete"] == ch["replace"] == ch["update"] == []
+    # Forgetting is not destroying: nothing to name, nothing refused.
+    assert cloud.refused(ch, []) == []
+    assert cloud.remade(ch) == []
+
+
+def test_a_bucket_forgotten_and_made_anew_is_refused():
+    # The provider did not list the bucket (another region, a key without the v2 routes),
+    # so there is no import: the plan would let go of the bucket and ask for a new one.
+    plan = {
+        "resource_changes": [
+            {"address": "ovh_cloud_project_storage.juicefs", "change": {"actions": ["forget"]}},
+            {"address": "ovh_cloud_storage_object_bucket.juicefs", "change": {"actions": ["create"]}},
+            {"address": "ovh_cloud_storage_object_bucket.jfs_shop", "change": {"actions": ["create"]}},
+        ]
+    }
+    ch = cloud.changes(plan)
+    # A bucket that is new to the site (jfs_shop) is made, as ever.
+    assert cloud.remade(ch) == ["ovh_cloud_storage_object_bucket.juicefs"]
+
+
+def test_apply_refuses_a_bucket_made_anew_whatever_is_named(ctx, monkeypatch):
+    plan = {
+        "resource_changes": [
+            {"address": "ovh_cloud_project_storage.juicefs", "change": {"actions": ["forget"]}},
+            {"address": "ovh_cloud_storage_object_bucket.juicefs", "change": {"actions": ["create"]}},
+        ]
+    }
+    applied = []
+    monkeypatch.setattr(cloud, "load", lambda ctx: {})
+    monkeypatch.setattr(cloud, "make_plan", lambda ctx, c: (ctx.root, {}, cloud.changes(plan)))
+    monkeypatch.setattr(cloud, "tofu", lambda d, env, *args, capture=False: applied.append(args) or "{}")
+    monkeypatch.setattr(cloud.ui, "confirm", lambda q, default=False: True)
+    with pytest.raises(AvcError, match="makes a new one in its place"):
+        cloud.apply(ctx, "ovh_cloud_storage_object_bucket.juicefs,ovh_cloud_project_storage.juicefs")
+    assert applied == []
+
+
+def test_apply_takes_the_move_to_the_new_type(ctx, monkeypatch):
+    applied = []
+    monkeypatch.setattr(cloud, "load", lambda ctx: {})
+    monkeypatch.setattr(cloud, "make_plan", lambda ctx, c: (ctx.root, {}, cloud.changes(MIGRATION)))
+    monkeypatch.setattr(cloud, "tofu", lambda d, env, *args, capture=False: applied.append(args[0]) or "{}")
+    monkeypatch.setattr(cloud.ui, "confirm", lambda q, default=False: True)
+    monkeypatch.setattr(cloud, "write_back", lambda ctx, c, outputs: [])
+    monkeypatch.setattr(cloud.ship, "ship", lambda ctx, msg, paths: None)
+    cloud.apply(ctx, None)
+    assert applied == ["apply", "output"]
+
+
+def test_an_ovh_key_without_the_v2_routes_is_named(ctx, monkeypatch):
+    monkeypatch.setattr(cloud, "environment", lambda ctx, c: {})
+    monkeypatch.setattr(cloud, "init", lambda d, env: None)
+
+    def tofu(d, env, *args, capture=False):
+        raise AvcError("tofu plan failed (1)")
+
+    monkeypatch.setattr(cloud, "tofu", tofu)
+    with pytest.raises(AvcError, match="/publicCloud/project/<project>/"):
+        cloud.make_plan(ctx, minio_site({"ovh": {"source": "ovh/ovh"}}))
+
+
 def test_the_state_is_encrypted_or_nothing_runs():
     hcl = cloud.encryption("0123456789abcdef" * 4)
     assert 'passphrase = "0123456789abcdef' in hcl

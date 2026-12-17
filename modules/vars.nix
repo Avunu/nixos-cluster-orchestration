@@ -94,7 +94,7 @@ in
         persist = true;
       };
       prompts.consumer-key = {
-        description = "OVH API consumer key, with GET, POST, PUT and DELETE on /cloud/project/<project>/*";
+        description = "OVH API consumer key, with GET, POST, PUT and DELETE on /cloud/project/<project>/* and /publicCloud/project/<project>/*";
         type = "hidden";
         persist = true;
       };

@@ -18,7 +18,9 @@ because it holds every key the providers issued; it is committed like any other 
                         credentials: `import`, `state list`, `output`.
 
 A plan that deletes anything is refused unless asked for by name (`--destroy`):
-a bucket that left the topology is client data, not garbage.
+a bucket that left the topology is client data, not garbage. So is one that makes a
+bucket anew where the state held it under the provider's legacy type: the move to the
+new type is an import, and a bucket made instead would be another bucket, or none.
 """
 
 from __future__ import annotations
@@ -146,8 +148,11 @@ def init(d: Path, env: dict[str, str]) -> None:
 
 
 def changes(plan: dict[str, Any]) -> dict[str, list[str]]:
-    """Resource addresses by what the plan does to them, from `tofu show -json`."""
-    out: dict[str, list[str]] = {"create": [], "update": [], "delete": [], "replace": [], "import": []}
+    """Resource addresses by what the plan does to them, from `tofu show -json`.
+
+    `forget` is a `removed` block's: the state lets go of the address and the provider
+    is not asked to do anything (lib/cloud.nix, the move off ovh_cloud_project_storage)."""
+    out: dict[str, list[str]] = {"create": [], "update": [], "delete": [], "replace": [], "import": [], "forget": []}
     for rc in plan.get("resource_changes", []):
         change = rc.get("change", {})
         actions = change.get("actions", [])
@@ -159,6 +164,8 @@ def changes(plan: dict[str, Any]) -> dict[str, list[str]]:
             out["create"].append(rc["address"])
         elif "update" in actions:
             out["update"].append(rc["address"])
+        elif "forget" in actions:
+            out["forget"].append(rc["address"])
         if change.get("importing"):
             out["import"].append(rc["address"])
     return {k: sorted(v) for k, v in out.items()}
@@ -167,6 +174,26 @@ def changes(plan: dict[str, Any]) -> dict[str, list[str]]:
 def refused(ch: dict[str, list[str]], allowed: list[str]) -> list[str]:
     """What the plan would destroy that nobody asked for by name."""
     return sorted(a for a in [*ch["delete"], *ch["replace"]] if a not in allowed)
+
+
+# The provider's legacy resource for a bucket, and the one it moved to: lib/cloud.nix
+# imports the bucket under the new address and forgets the old one.
+SUCCESSORS = {"ovh_cloud_project_storage": "ovh_cloud_storage_object_bucket"}
+
+
+def remade(ch: dict[str, list[str]]) -> list[str]:
+    """Buckets the state holds under a legacy type that the plan would make anew rather
+    than import: the provider did not list the bucket (its region, its name or the API
+    key's rights are not what the configuration says), so OpenTofu would forget the
+    bucket it has and ask for a new one of the same name. Refused whatever is named:
+    nothing is to be made there until the plan imports it."""
+    out = []
+    for address in ch["forget"]:
+        type_, _, name = address.partition(".")
+        successor = f"{SUCCESSORS[type_]}.{name}" if type_ in SUCCESSORS else None
+        if successor in ch["create"]:
+            out.append(successor)
+    return sorted(out)
 
 
 def make_plan(ctx: Ctx, cloud: dict[str, Any]) -> tuple[Path, dict[str, str], dict[str, list[str]]]:
@@ -178,11 +205,21 @@ def make_plan(ctx: Ctx, cloud: dict[str, Any]) -> tuple[Path, dict[str, str], di
     try:
         tofu(d, env, "plan", "-input=false", f"-out={PLAN}")
     except AvcError as e:
-        if "minio" in cloud["config"]["terraform"]["required_providers"]:
-            raise AvcError(
-                f"{e}\nIf it failed at data.minio_iam_users.admin_rights (Access Denied), `cloud-minio` is "
+        providers = cloud["config"]["terraform"]["required_providers"]
+        hints = []
+        if "ovh" in providers:
+            hints.append(
+                "If OVH answered `This call has not been granted`, `cloud-ovh/consumer-key` lacks the API v2 "
+                "routes the buckets are managed with: it needs GET, POST, PUT and DELETE on "
+                "/publicCloud/project/<project>/* as well as /cloud/project/<project>/*."
+            )
+        if "minio" in providers:
+            hints.append(
+                "If it failed at data.minio_iam_users.admin_rights (Access Denied), `cloud-minio` is "
                 "not an admin of the MinIO server: it needs the consoleAdmin policy, or one as wide."
-            ) from e
+            )
+        if hints:
+            raise AvcError("\n".join([str(e), *hints])) from e
         raise
     ch = changes(json.loads(tofu(d, env, "show", "-json", PLAN, capture=True)))
     return d, env, ch
@@ -236,10 +273,16 @@ def write_back(ctx: Ctx, cloud: dict[str, Any], outputs: dict[str, Any]) -> list
     return done
 
 
+VERBS = ("import", "create", "update", "forget", "replace", "delete")
+
+
 def show(ch: dict[str, list[str]]) -> None:
-    rows = [[verb, a] for verb in ("import", "create", "update", "replace", "delete") for a in ch[verb]]
+    rows = [[verb, a] for verb in VERBS for a in ch[verb]]
     if rows:
         ui.table("OpenTofu's plan", ["", "resource"], rows)
+        ui.info(", ".join(f"{len(ch[verb])} to {verb}" for verb in VERBS))
+        if ch["forget"]:
+            ui.info("to forget: let go of in the state only; nothing at the provider is touched")
     else:
         ui.ok("the providers have everything the topology and the apps call for")
 
@@ -250,6 +293,8 @@ def plan(ctx: Ctx) -> None:
     show(ch)
     for address in refused(ch, []):
         ui.warn(f"{address} would be destroyed: `avc cloud apply` refuses that unless it is named with --destroy")
+    for address in remade(ch):
+        ui.warn(f"{address} would be made anew, not imported: `avc cloud apply` refuses that")
 
 
 @action(
@@ -262,6 +307,15 @@ def apply(ctx: Ctx, destroy: str | None) -> None:
     cloud = load(ctx)
     d, env, ch = make_plan(ctx, cloud)
     show(ch)
+    again = remade(ch)
+    if again:
+        raise AvcError(
+            "the plan forgets a bucket the state holds and makes a new one in its place:\n  "
+            + "\n  ".join(again)
+            + "\nThe provider did not list it in topology.cloud.ovh's project and region, so it is not imported. "
+            "Check that the bucket is there, in that region, and that `cloud-ovh/consumer-key` may read "
+            "/publicCloud/project/<project>/*."
+        )
     allowed = [a.strip() for a in (destroy or "").split(",") if a.strip()]
     doomed = refused(ch, allowed)
     if doomed:
