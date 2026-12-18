@@ -1956,16 +1956,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797546803,
-        "narHash": "sha256-3Jmoyc0Dqg6NJD9/1Dv6SbUs92FwIw5jEupP7tCT/Fo=",
+        "lastModified": 1797564136,
+        "narHash": "sha256-Sjzw1o4Fk+lDbXFf2T0HPBGQH37sPhVFjUALpU0hLNM=",
         "owner": "Avunu",
         "repo": "nixos-samba-dc",
-        "rev": "3b7de231394aa65d3f1578a237d67894f862cb8b",
+        "rev": "b1784bbc75d6093cae0310035ab00c0e950e13ec",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
-        "ref": "feat/authentik-oidc",
+        "ref": "v1.1.0",
         "repo": "nixos-samba-dc",
         "type": "github"
       }

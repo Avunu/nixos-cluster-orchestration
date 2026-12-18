@@ -91,7 +91,7 @@
       inputs.flake-parts.follows = "flake-parts";
     };
     nixos-samba-dc = {
-      url = "github:Avunu/nixos-samba-dc/feat/authentik-oidc";
+      url = "github:Avunu/nixos-samba-dc/v1.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.authentik-nix.follows = "authentik-nix";
