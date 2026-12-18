@@ -1,6 +1,6 @@
 ---
 title: "Kinds"
-description: "An app file and the kinds that fill it in: an app's files, its database, WordPress, Rakazo, mail, and adding an app."
+description: "An app file and the kinds that fill it in: an app's files, its database, WordPress, Rakazo, mail, the directory, and adding an app."
 order: 3
 ---
 
@@ -26,8 +26,8 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | --- | --- | --- |
 | `odoo` | `package`, `hostname`, `workers`, `maxCronThreads`, `serverWideModules` | Odoo and nginx on a socket, local PostgreSQL, the filestore on JuiceFS, an admin password var. |
 | `frappe` | `package`, `site`, `webThreads`, `settings` | A bench, local MariaDB and Redis, the site directory on JuiceFS, its secrets. |
-| `freeipa` | `hostname`, `domain`, `realm`, `privateIp4`, `image`, `authelia` | The upstream FreeIPA image under podman, a private address reachable only over WARP, optional Authelia as an OIDC provider, nightly upgrades. |
-| `grafana` | `hostname`, `loginName`, `adminGroup`, `editorGroup`, with `oidc.idp` | Grafana on whichever node Nomad picks, signed in through an identity provider's Authelia, reaching Loki and Prometheus through `network.hostAccess`. |
+| `sambaDc` | `realm`, `netbiosName`, `hostName`, `privateIp4`, `server`, `authentik` | The [directory](#the-directory): a Samba Active Directory domain controller from [nixos-samba-dc](https://github.com/Avunu/nixos-samba-dc), at a private address reachable only over WARP, with its own CA for LDAPS, and optional authentik as the web sign-in and OIDC provider. |
+| `grafana` | `hostname`, `loginName`, `adminGroup`, `editorGroup`, with `oidc.idp` | Grafana on whichever node Nomad picks, signed in through an identity provider's authentik, reaching Loki and Prometheus through `network.hostAccess`. |
 | `niks3` | `hostname`, `caches.<cache>` (`bucket`, `push`, `retentionDays`, `priority`, `keyName`), `nodeCache`, `readRedirectTtl` | The site's binary caches ([Project caches](../operations/caches.md)): a [niks3](https://github.com/Mic92/niks3) server per cache in one container on whichever node Nomad picks, each with its own bucket, database, signing key and OIDC rule, all at one hostname, each under a random path; and for `nodeCache`, on every node the substituter, the push after each switch, and the proxy that finds it. One per site. |
 | `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `devRestoreRecipients`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and the dev-restore dump, encrypted to a post-quantum age recipient, from the host. |
 | `rakazo` | `hostname`, `computers.provider`, `computers.max`, `computers.memoryMB`, `settings`, `package` | A [Rakazo](https://github.com/Avunu/rakazo-nix) server ([Rakazo](#rakazo)): rakazo-nix's api, worker and web, the web on a unix socket, a local PostgreSQL 18, one secret (the env file the server reads), the tunnel to that socket, signups off, no preview, and with `computers.provider = "incus"` each bot's computer as an unprivileged Incus container inside the app's own. |
@@ -35,7 +35,7 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 
 The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix) and [rakazo-nix](https://github.com/Avunu/rakazo-nix). Your project flake supplies the `package`, except for `rakazo`, which builds its own, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
-Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a FreeIPA app>"; }` makes any app a client of that provider's Authelia. `enable = false;` keeps a file without deploying it.
+Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a sambaDc app>"; redirectUris = [ ... ]; }` makes any app a client of that directory's authentik. `enable = false;` keeps a file without deploying it.
 
 ## An app's files
 
@@ -201,6 +201,40 @@ The `stalwart` kind is a mail server that, like every app, opens no port: mail c
 - **State.** The RocksDB (mail, accounts, settings) and the receiver's record of what it delivered live in the app's dataset, and are snapshotted. A node's death loses at most the replication interval. Anything the relay pushed in that interval is still in its bucket, and the relay's ops API can push it again.
 
 `checks.stalwart` checks the wiring. `checks.stalwart-vm` runs the guest on a real Stalwart: the plan is applied and accepted, re-applying it creates nothing, and a relay push through the tunnel's socket lands in a mailbox.
+
+## The directory
+
+The `sambaDc` kind is the site's directory: a Samba Active Directory domain controller for Kerberos and LDAP, and, with `authentik.enable`, [authentik](https://goauthentik.io) for web sign-in and as the OpenID Connect provider for the other apps. Both come from [nixos-samba-dc](https://github.com/Avunu/nixos-samba-dc)'s NixOS modules, so a deploy upgrades them like any other app, and the container needs no capability beyond nspawn's own.
+
+```nix
+# apps/idm.nix
+{ ... }:
+{
+  sambaDc = {
+    realm = "AD.EXAMPLE.COM";
+    netbiosName = "EXAMPLE";
+    privateIp4 = "10.21.0.10";
+    server = {
+      groups.staff = { gidNumber = 10100; members = [ "alice" ]; };
+      users.alice = { mail = "alice@example.com"; uidNumber = 10001; gidNumber = 10100; };
+    };
+    authentik = {
+      enable = true;
+      hostname = "auth.example.com";
+    };
+  };
+  tunnel.id = "...";
+}
+```
+
+- **Reaching it.** Kerberos (88) and LDAPS (636) are on `privateIp4`, from `topology.privateServices`, on a dummy interface inside the container, and Samba binds to it alone. Cloudflare routes that address to the app's tunnel for WARP clients (`avc cloud apply` makes the route), and cloudflared reaches it over loopback, so the container's firewall opens nothing. WARP clients resolve the DC's name, `<hostName>.<realm in lower case>` (`dc1.ad.example.com` above), to that address through a Gateway DNS override.
+- **Its certificate.** LDAPS presents a certificate from the app's own CA, made once by the `<app>-tls` generator: the CA for 20 years, the DC's certificate for 10, naming the DC and its address. It is made again when either changes. Clients trust `ca.pem`, which is public: `avc secrets reveal <app>-tls/ca.pem`.
+- **The directory.** `server` is the rest of nixos-samba-dc's `services.samba-dc.server` ([its options](https://github.com/Avunu/nixos-samba-dc/blob/main/docs/options.md)): users, groups, password policy, smart cards (`pkinit`). The DC's reconciler makes the directory match it at every start. A declared user without a smart card gets no password from it: set one with `nixos-container run <app> -- samba-tool user setpassword <login>`. The Administrator's password is `<app>/admin-password`, read when the domain is first provisioned.
+- **authentik.** At `authentik.hostname` on the app's tunnel, not behind Cloudflare Access, because apps call it back. It syncs the declared users and groups over LDAPS, checked against the app's CA. It signs users in with a Kerberos ticket (a WARP client's browser), a passkey, or a password for its own accounts. `akadmin` is its administrator, with the password `<app>-authentik/admin-password`. Every app with `oidc.idp = "<app>"` is an application there: the client id is that app's name, the secret `<app>-oidc-<client>/secret`, which both mount, and groups come in the `profile` scope. A new client's secret reaches authentik at the directory's next restart (`nomad job restart app-<app>`).
+- **State and backups.** Samba's state, samba-tool's nightly offline backup of it, and authentik's PostgreSQL and media are in the app's dataset. The backup dumps authentik's database, and reads the rest from a ZFS snapshot. The weekly rehearsal checks the restored `sam.ldb` and that the newest samba-tool backup holds one.
+- **Health.** Every node checks the DCs it runs every 15 minutes: the DC's KDC and LDAP server are running, and authentik answers ready. `SambaDCDown`, `AuthentikDown`, `SambaDCHealthStale` and `SambaDCHealthNeverRan` alert on it.
+
+`checks.samba-dc` checks the wiring. `checks.samba-dc-container` runs the fixture's directory in a NixOS container: the domain provisions under nspawn, the Administrator gets a ticket and LDAPS presents a certificate valid for the DC's name, authentik syncs the declared user and group and has Grafana's application, the health check and the backup's export work from the host, and a restart keeps the provisioned domain.
 
 ## Adding an app
 

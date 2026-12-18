@@ -17,8 +17,8 @@
   lib,
   backupApps ? [ ],
   verifiedApps ? backupApps,
-  # FreeIPA servers (modules/kinds/freeipa.nix), whose health the node reports.
-  freeipaApps ? [ ],
+  # Samba DCs (modules/kinds/samba-dc.nix), whose health the node reports.
+  sambaDcApps ? [ ],
   # Apps whose local state goes to topology.backup.state (modules/state-backup-core.nix),
   # and how old the newest such backup may be: a few runs of its schedule.
   stateBackupApps ? [ ],
@@ -741,55 +741,48 @@ in
       ];
     }
     {
-      # From cluster-freeipa-health (modules/kinds/freeipa.nix), every 15 minutes.
-      name = "freeipa";
+      # From cluster-samba-dc-health (modules/kinds/samba-dc.nix), every 15 minutes.
+      name = "samba-dc";
       rules = [
         (rule {
-          alert = "FreeIPADown";
-          # Every node reports every server, and all but the one running it say 0.
-          expr = "max by (app) (cluster_freeipa_up) == 0";
-          # A first install takes about five minutes, an upgrade longer.
+          alert = "SambaDCDown";
+          # Every node reports every DC, and all but the one running it say 0.
+          expr = "max by (app) (cluster_samba_dc_up) == 0";
+          # A first start provisions the domain, which takes a minute or two.
           for = "20m";
           severity = "critical";
-          summary = "{{ $labels.app }}: FreeIPA is not running (ipactl status)";
-          description = "`nixos-container run {{ $labels.app }} -- journalctl -u podman-freeipa`; Kerberos and LDAP are down for every client.";
+          summary = "{{ $labels.app }}: the Samba DC is not answering (no KDC or LDAP server)";
+          description = "`nixos-container run {{ $labels.app }} -- journalctl -u samba-dc -u samba-dc-provision`; Kerberos and LDAP are down for every client.";
         })
         (rule {
-          alert = "FreeIPAUnhealthy";
-          expr = "max by (app) (cluster_freeipa_healthcheck_errors) > 0";
-          for = "30m";
-          severity = "warning";
-          summary = "{{ $labels.app }}: ipa-healthcheck reports {{ $value }} error(s)";
-          description = "`machinectl shell {{ $labels.app }}`, then `podman exec freeipa ipa-healthcheck --failures-only` -- expiring certificates show up here first.";
+          alert = "AuthentikDown";
+          expr = "max by (app) (cluster_samba_dc_authentik_up) == 0";
+          # A first start runs authentik's migrations, which take several minutes.
+          for = "20m";
+          severity = "critical";
+          summary = "{{ $labels.app }}: authentik is not ready";
+          description = "`nixos-container run {{ $labels.app }} -- journalctl -u authentik -u authentik-worker -u authentik-migrate`; no app can sign its users in.";
         })
         (rule {
-          alert = "FreeIPARestartPending";
-          expr = "max by (app) (cluster_freeipa_restart_pending) == 1";
-          for = "24h";
-          severity = "warning";
-          summary = "{{ $labels.app }}: a deployed FreeIPA change has not been applied for a day";
-          description = "Deploys never restart the server (a restart is an upgrade); the nightly cluster-freeipa-autoupgrade-{{ $labels.app }} applies it, so this means that is failing or off. `journalctl -u cluster-freeipa-autoupgrade-{{ $labels.app }}`, or run `cluster-freeipa-upgrade {{ $labels.app }}` on its node.";
-        })
-        (rule {
-          alert = "FreeIPAHealthStale";
-          expr = "time() - max by (app) (cluster_freeipa_health_last_run_timestamp_seconds) > ${hours 1}";
+          alert = "SambaDCHealthStale";
+          expr = "time() - max by (app) (cluster_samba_dc_health_last_run_timestamp_seconds) > ${hours 1}";
           for = "15m";
           severity = "warning";
-          summary = "{{ $labels.app }}: the FreeIPA health check has not run for {{ $value | humanizeDuration }}";
+          summary = "{{ $labels.app }}: the Samba DC health check has not run for {{ $value | humanizeDuration }}";
         })
       ]
       # absent() needs a literal selector, hence one rule per app.
       ++ map (
         app:
         rule {
-          alert = "FreeIPAHealthNeverRan";
+          alert = "SambaDCHealthNeverRan";
           labels.app = app;
-          expr = ''absent(cluster_freeipa_health_last_run_timestamp_seconds{app="${app}"})'';
+          expr = ''absent(cluster_samba_dc_health_last_run_timestamp_seconds{app="${app}"})'';
           for = "1h";
           severity = "warning";
-          summary = "${app}: the FreeIPA health check has never reported";
+          summary = "${app}: the Samba DC health check has never reported";
         }
-      ) freeipaApps;
+      ) sambaDcApps;
     }
     {
       # The log pipeline (modules/logging.nix -> modules/logging-server.nix).

@@ -94,11 +94,10 @@ A weekly report emails each app's last backup, rehearsal and repository check. I
 | `FilesystemFull` | critical | A filesystem is nearly full. |
 | `FilesystemFilling` | warning | A filesystem is filling. |
 | `DiskUnhealthy` | critical | A disk fails its SMART health check. |
-| `FreeIPADown` | critical | FreeIPA is not running. |
-| `FreeIPAUnhealthy` | warning | `ipa-healthcheck` reports errors. |
-| `FreeIPARestartPending` | warning | A deployed FreeIPA change has not been applied for a day. |
-| `FreeIPAHealthStale` | warning | The FreeIPA health check has not run. |
-| `FreeIPAHealthNeverRan` | warning | The FreeIPA health check has never reported. |
+| `SambaDCDown` | critical | A directory's DC is not answering: its KDC or LDAP server is not running. |
+| `AuthentikDown` | critical | A directory's authentik is not ready, so no app can sign its users in. |
+| `SambaDCHealthStale` | warning | The Samba DC health check has not run. |
+| `SambaDCHealthNeverRan` | warning | The Samba DC health check has never reported. |
 | `StateBackupStale` | warning | An app's state has not reached the state backup target for 4 hours (`backup.state.staleHours`). |
 | `StateBackupNeverRan` | warning | An app's state has never reached the state backup target. |
 | `StateReplicaLagging` | warning | A node's copy of an app's local state is over 10 minutes behind the running one. |

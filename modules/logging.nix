@@ -6,7 +6,7 @@
 #   - each app container's persistent journal, straight from the host's
 #     filesystem at /var/lib/nixos-containers/<app>/var/log/journal;
 #   - any extra journal an app declares (clusterApps.<n>.logging.journalDirs),
-#     e.g. FreeIPA's, which lives in the image's own systemd under podman;
+#     e.g. one written by the systemd of an image an app runs under podman;
 # and pushes to the Loki on every node (modules/logging-server.nix) over
 # the control VLAN.
 #
@@ -244,14 +244,14 @@ let
   ];
 
   # Groups that own journals written by someone else's journald: a container
-  # image's systemd-journal GID need not be ours (FreeIPA's AlmaLinux uses 190).
+  # image's systemd-journal GID need not be ours (AlmaLinux's is 190).
   extraJournalGroups = lib.unique (
     lib.concatMap (app: app.logging.journalGroups) (lib.attrValues apps)
   );
   # A bare GID must exist on the host: systemd will not hand a DynamicUser a
   # group it cannot resolve, and fails the unit instead ("Failed to determine
   # supplementary groups", 216/GROUP) -- so Vector shipped nothing at all once
-  # FreeIPA's 190 was added. Each numeric GID gets a named host group.
+  # an image's GID 190 was added. Each numeric GID gets a named host group.
   isGid = g: builtins.match "[0-9]+" g != null;
   gidGroup = g: "journal-gid-${g}";
   journalGroupNames = map (g: if isGid g then gidGroup g else g) extraJournalGroups;

@@ -79,7 +79,7 @@ in
     tokenFile = config.cluster.secrets.generators.alerting.files.cf-email-token.path;
     backupApps = lib.attrNames backedUp;
     verifiedApps = lib.attrNames (lib.filterAttrs isVerified backedUp);
-    freeipaApps = lib.attrNames (lib.filterAttrs (_: a: a.freeipa != null) apps);
+    sambaDcApps = lib.attrNames (lib.filterAttrs (_: a: a.sambaDc != null) apps);
     stateBackupApps = config.cluster.stateBackup.apps or [ ];
     stateBackupStaleHours = topology.backup.state.staleHours or 4;
     # Every public hostname of every app, probed the way a user reaches it --

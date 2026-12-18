@@ -81,6 +81,21 @@
       url = "github:Avunu/cloudflare-email";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Avunu/nixos-samba-dc provides the samba-dc kind's DC (nixosModules.server) and its
+    # authentik wiring (nixosModules.authentik); nix-community/authentik-nix provides
+    # authentik itself. Its nixpkgs is not followed, as nixos-samba-dc does not: the project
+    # warns that another nixpkgs breaks its Python set, and its own pin is what the
+    # nix-community cache holds.
+    authentik-nix = {
+      url = "github:nix-community/authentik-nix";
+      inputs.flake-parts.follows = "flake-parts";
+    };
+    nixos-samba-dc = {
+      url = "github:Avunu/nixos-samba-dc/v1.1.0";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.authentik-nix.follows = "authentik-nix";
+    };
   };
 
   outputs =
@@ -130,10 +145,8 @@
         pullDeploy = ./modules/pull-deploy.nix;
         appContainer = ./modules/app-container.nix;
         # The app catalogue (apps/, one file per app) and the kinds an
-        # app can be (modules/kinds/). Keys order the module list, so
-        # `freeipa` and `grafana` keep theirs.
+        # app can be (modules/kinds/). Keys order the module list.
         apps = ./modules/apps.nix;
-        freeipa = ./modules/kinds/freeipa.nix;
         grafana = ./modules/kinds/grafana.nix;
         # The site's binary caches, one niks3 server per project, at one hostname.
         niks3 = ./modules/kinds/niks3.nix;
@@ -141,6 +154,8 @@
         frappe = ./modules/kinds/frappe.nix;
         wordpress = ./modules/kinds/wordpress.nix;
         rakazo = ./modules/kinds/rakazo.nix;
+        # The directory: a Samba AD DC, with authentik for web sign-in (Avunu/nixos-samba-dc).
+        samba-dc = ./modules/kinds/samba-dc.nix;
         stalwart = ./modules/kinds/stalwart.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;
         # Job registration, on every Nomad server.
@@ -576,14 +591,27 @@
             }
           );
 
-          # FreeIPA wiring on the fixture node1: firewall, restarts, image, stops.
-          checks.freeipa = detach (
+          # The samba-dc kind's wiring on the fixture node1: the address, the firewall, the
+          # secrets, the backup, authentik and the apps that sign in through it.
+          checks.samba-dc = detach (
             _:
-            import ./tests/freeipa.nix {
+            import ./tests/samba-dc.nix {
               inherit pkgs;
               lib = nixpkgs.lib;
               clusterLib = import ./lib { inherit (nixpkgs) lib; };
               topology = fixtureTopology;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The fixture's demo-idm guest in a NixOS container: the DC provisions under
+          # nspawn, serves Kerberos and LDAPS, and authentik syncs it and has Grafana's
+          # application; the health check and the backup work from the host.
+          checks.samba-dc-container = detach (
+            _:
+            import ./tests/samba-dc-container.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;
             }
           );
@@ -812,7 +840,7 @@
                 want '.resource.cloudflare_zero_trust_tunnel_cloudflared."demo_odoo".config_src == "local"' "a locally configured tunnel per app"
                 want '[.import[].to] | index("cloudflare_zero_trust_tunnel_cloudflared.demo_odoo")' "an import of the tunnel the app already names"
                 want '.resource.cloudflare_dns_record | to_entries | all(.value.type == "CNAME" and .value.proxied)' "proxied CNAMEs"
-                want '.resource.cloudflare_zero_trust_tunnel_cloudflared_route."demo_idm".network | endswith("/32")' "FreeIPA's private route"
+                want '.resource.cloudflare_zero_trust_tunnel_cloudflared_route."demo_idm".network | endswith("/32")' "the Samba DC's private route"
                 want '.resource.cloudflare_r2_bucket_lock.audit.rules[0].condition.max_age_seconds == 31536000' "the audit bucket's lock"
                 want '.resource.cloudflare_zero_trust_tunnel_cloudflared | has("demo_site") | not' "no tunnel for an app whose tunnel is in another account"
                 want '[.import[].to] | index("cloudflare_zero_trust_tunnel_cloudflared.demo_site") | not' "no import of a tunnel in another account"

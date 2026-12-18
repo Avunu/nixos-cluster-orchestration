@@ -7,7 +7,7 @@ A NixOS module library for running application containers on a small cluster of 
 ## What it provides
 
 - **One topology as the source of truth.** Nodes, VLANs, addressing, object storage and roles are one plain Nix attrset, and every module derives its networking, firewall, Nomad, quorum and monitoring settings from it.
-- **Apps as one short file each.** `apps/<name>.nix` names a [kind](docs/reference/kinds.md) (Odoo, Frappe, WordPress, Rakazo, Stalwart mail, FreeIPA, Grafana and niks3 binary caches), which fills in the container, paths, secrets, backups and ingress. Nomad places every app, and its state follows it.
+- **Apps as one short file each.** `apps/<name>.nix` names a [kind](docs/reference/kinds.md) (Odoo, Frappe, WordPress, Rakazo, Stalwart mail, a Samba AD directory with authentik, Grafana and niks3 binary caches), which fills in the container, paths, secrets, backups and ingress. Nomad places every app, and its state follows it.
 - **Encrypted, sealed nodes.** LUKS2 under a ZFS mirror, a signed boot with keys made on the node, and a TPM that releases the disk key only to that boot. Secrets are age files rekeyed per node, decrypted with no operator present.
 - **Pull-based deploys.** Each node builds its own closure from your flake on a timer, so deploying is merging a pull request, canary first. A GitHub App and Worker add immediate deploys and pull request previews.
 - **Backups, monitoring and an audit trail.** Nightly restic backups to a target away from the provider and hourly state backups; Prometheus, Loki and Alertmanager on every node, a dead-man Worker and a canary scan.

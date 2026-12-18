@@ -32,7 +32,7 @@ order: 1
 
 Nomad decides, each time an app starts: the emptiest node that can run it (`scheduler_algorithm = "spread"`), by the `resources` its entry declares. Nothing in an entry names a node, and one thing only narrows the choice: an app with files on JuiceFS needs a node whose mount is ready. `nomad.constraints` takes anything else in Nomad's own terms.
 
-An app with local state (a database directory, FreeIPA's data) runs as one allocation, and its state goes where it goes:
+An app with local state (a database directory, a Samba DC's data) runs as one allocation, and its state goes where it goes:
 
 - **A dataset per app.** `<pool>/state/apps/<app>`, mounted at `/state/clients/<app>` on the node running the app and kept unmounted and read-only on every other node.
 - **Replicated every minute.** The node running the app snapshots the dataset if anything was written (`cluster.state.intervalSeconds`, 60), and every other node pulls what it lacks, incrementally, over the mesh. Each node thins its own copy by its own clock: every snapshot for four hours, then one an hour for a day, then one a day for a week (`cluster.state.keep`). A replica never drops history because the running node did, so that node, taken over, cannot erase what the others hold; asked to, a replica sets its copy aside like an orphan.

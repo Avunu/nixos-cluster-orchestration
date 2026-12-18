@@ -27,7 +27,7 @@ let
     inherit (cfg)
       backupApps
       verifiedApps
-      freeipaApps
+      sambaDcApps
       stateBackupApps
       stateBackupStaleHours
       ;
@@ -321,10 +321,10 @@ in
       default = 4;
       description = "How old the newest state backup may be before StateBackupStale: a few runs of its schedule.";
     };
-    freeipaApps = lib.mkOption {
+    sambaDcApps = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
-      description = "FreeIPA servers whose health check must keep reporting.";
+      description = "Samba DCs whose health check must keep reporting.";
     };
     appProbes = lib.mkOption {
       type = lib.types.listOf (lib.types.attrsOf lib.types.str);

@@ -27,7 +27,7 @@ let
     vfat = "the two ESPs, /boot and /boot-fallback (stage 2 only: the initrd mounts no ESP)";
     fat = "what vfat is built on";
     fuse = "JuiceFS: /mnt/jfs and every app's /mnt/jfs-app/<app>";
-    overlay = "podman's storage driver in the FreeIPA guest, on the host's kernel";
+    overlay = "podman's storage driver, for an app that runs an image (none in the catalogue since the FreeIPA kind went)";
     efivarfs = "Secure Boot: sbctl, Lanzaboote, bootctl and the boot audit read EFI variables";
     autofs4 = "systemd's automounts, in the initrd and after";
     configfs = "systemd mounts it at boot";

@@ -21,10 +21,11 @@
 #
 # What it does NOT do is run the apps. The client joins a node pool no job
 # targets, so every job registers and evaluates but nothing is placed: the
-# fixture catalogue is stubs of ERPNext and Odoo, and FreeIPA, which needs the
-# internet and far more memory than a CI VM. Their containers are still BUILT
-# (the toplevel is this machine's closure), and the container lifecycle under
-# Nomad is exercised by tests/cluster.nix with probe apps.
+# fixture catalogue is stubs of ERPNext and Odoo, and a Samba DC with authentik,
+# which needs more memory than this VM has (tests/samba-dc-container.nix runs it
+# on its own). Their containers are still BUILT (the toplevel is this machine's
+# closure), and the container lifecycle under Nomad is exercised by
+# tests/cluster.nix with probe apps.
 #
 # Run: nix build .#checks.x86_64-linux.cluster-single -L   (needs KVM)
 {

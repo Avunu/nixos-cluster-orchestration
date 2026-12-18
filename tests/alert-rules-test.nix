@@ -11,7 +11,7 @@ let
   rules = import ../lib/alert-rules.nix {
     inherit lib;
     backupApps = [ "demo-odoo" ];
-    freeipaApps = [ "idm" ];
+    sambaDcApps = [ "idm" ];
     stateBackupApps = [ "demo-odoo" ];
     annotate = false;
   };
@@ -384,7 +384,7 @@ let
       ]
     ] "5h" none)
     # An app that moved: the node it left has a timestamp that stands still, and a
-    # FreeIPA it does not run. The node it is on now is the one that counts.
+    # DC it does not run. The node it is on now is the one that counts.
     (case "BackupStale" [
       [
         ''cluster_backup_last_success_timestamp_seconds{app="demo-odoo",instance="old"}''
@@ -395,13 +395,13 @@ let
         "0+60x2000"
       ]
     ] "31h" none)
-    (case "FreeIPADown" [
+    (case "SambaDCDown" [
       [
-        ''cluster_freeipa_up{app="idm",instance="old"}''
+        ''cluster_samba_dc_up{app="idm",instance="old"}''
         "0x40"
       ]
       [
-        ''cluster_freeipa_up{app="idm",instance="new"}''
+        ''cluster_samba_dc_up{app="idm",instance="new"}''
         "1x40"
       ]
     ] "25m" none)
@@ -658,11 +658,11 @@ let
       ]
     ] "30m" none)
 
-    # ── FreeIPA ─────────────────────────────────────────────────────────────
-    (case "FreeIPADown"
+    # ── Samba DC ────────────────────────────────────────────────────────────
+    (case "SambaDCDown"
       [
         [
-          ''cluster_freeipa_up{app="idm"}''
+          ''cluster_samba_dc_up{app="idm"}''
           "0x40"
         ]
       ]
@@ -674,60 +674,39 @@ let
         }
       ]
     )
-    # A first install (down for ~5 minutes) must not page.
-    (case "FreeIPADown" [
+    # A first start (down while it provisions) must not page.
+    (case "SambaDCDown" [
       [
-        ''cluster_freeipa_up{app="idm"}''
+        ''cluster_samba_dc_up{app="idm"}''
         "0x10 1x30"
       ]
     ] "25m" none)
-    (case "FreeIPAUnhealthy"
+    (case "AuthentikDown"
       [
         [
-          ''cluster_freeipa_healthcheck_errors{app="idm"}''
-          "2x40"
+          ''cluster_samba_dc_authentik_up{app="idm"}''
+          "0x40"
         ]
       ]
-      "35m"
+      "25m"
       [
         {
           app = "idm";
-          severity = "warning";
+          severity = "critical";
         }
       ]
     )
-    # Warnings alone, or a server that is down (-1: no healthcheck), are not errors.
-    (case "FreeIPAUnhealthy" [
+    # Its first migrations must not page either.
+    (case "AuthentikDown" [
       [
-        ''cluster_freeipa_healthcheck_errors{app="idm"}''
-        "-1x40"
+        ''cluster_samba_dc_authentik_up{app="idm"}''
+        "0x10 1x30"
       ]
-    ] "35m" none)
-    (case "FreeIPARestartPending"
+    ] "25m" none)
+    (case "SambaDCHealthStale"
       [
         [
-          ''cluster_freeipa_restart_pending{app="idm"}''
-          "1x1600"
-        ]
-      ]
-      "25h"
-      [
-        {
-          app = "idm";
-          severity = "warning";
-        }
-      ]
-    )
-    (case "FreeIPARestartPending" [
-      [
-        ''cluster_freeipa_restart_pending{app="idm"}''
-        "1x600 0x1000"
-      ]
-    ] "25h" none)
-    (case "FreeIPAHealthStale"
-      [
-        [
-          ''cluster_freeipa_health_last_run_timestamp_seconds{app="idm"}''
+          ''cluster_samba_dc_health_last_run_timestamp_seconds{app="idm"}''
           "0x120"
         ]
       ]
@@ -739,13 +718,13 @@ let
         }
       ]
     )
-    (case "FreeIPAHealthStale" [
+    (case "SambaDCHealthStale" [
       [
-        ''cluster_freeipa_health_last_run_timestamp_seconds{app="idm"}''
+        ''cluster_samba_dc_health_last_run_timestamp_seconds{app="idm"}''
         "0+60x120"
       ]
     ] "90m" none)
-    (case "FreeIPAHealthNeverRan"
+    (case "SambaDCHealthNeverRan"
       [
         [
           "some_other_metric"
@@ -760,9 +739,9 @@ let
         }
       ]
     )
-    (case "FreeIPAHealthNeverRan" [
+    (case "SambaDCHealthNeverRan" [
       [
-        ''cluster_freeipa_health_last_run_timestamp_seconds{app="idm"}''
+        ''cluster_samba_dc_health_last_run_timestamp_seconds{app="idm"}''
         "0+60x120"
       ]
     ] "90m" none)
@@ -1481,7 +1460,7 @@ let
       import ../lib/alert-rules.nix {
         inherit lib;
         backupApps = [ "demo-odoo" ];
-        freeipaApps = [ "idm" ];
+        sambaDcApps = [ "idm" ];
         stateBackupApps = [ "demo-odoo" ];
       }
     )
