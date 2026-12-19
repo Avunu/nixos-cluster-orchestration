@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v4.0.0...v5.0.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* the freeipa kind, its alerts and its secrets are gone. An app with `freeipa = { ... }` must move to `sambaDc`, and an app's `oidc.idp` must name a sambaDc app with authentik enabled.
+
+### Features
+
+* a Samba AD directory with authentik (the sambaDc kind); remove the freeipa kind ([#97](https://github.com/Avunu/nixos-cluster-orchestration/issues/97)) ([eec8bf9](https://github.com/Avunu/nixos-cluster-orchestration/commit/eec8bf9aa30295f586ee98326b75f051d023c974))
+
 ## [4.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v3.0.0...v4.0.0) (2026-12-17)
 
 
