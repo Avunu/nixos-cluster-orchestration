@@ -494,14 +494,14 @@
         "lastModified": 1797632324,
         "narHash": "sha256-HwIVwzs8ANuFsAaGcwM57WBrUbihn+2dn9W8dNQxPnQ=",
         "owner": "Avunu",
-        "repo": "devops-nix",
+        "repo": "nix-devops",
         "rev": "c833456d7c2e7eaee50bd76a41b3143d865a8149",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
         "ref": "release",
-        "repo": "devops-nix",
+        "repo": "nix-devops",
         "type": "github"
       }
     },
@@ -520,14 +520,14 @@
         "lastModified": 1797168223,
         "narHash": "sha256-gvbdmdoxqG64c61pwfdMFrn0BkCCLSgJ+uScxB/y378=",
         "owner": "Avunu",
-        "repo": "devops-nix",
+        "repo": "nix-devops",
         "rev": "b663e66a5c23d52f2c244b29c05999d6b5a7a060",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
         "ref": "release",
-        "repo": "devops-nix",
+        "repo": "nix-devops",
         "type": "github"
       }
     },
@@ -546,14 +546,14 @@
         "lastModified": 1797168223,
         "narHash": "sha256-gvbdmdoxqG64c61pwfdMFrn0BkCCLSgJ+uScxB/y378=",
         "owner": "Avunu",
-        "repo": "devops-nix",
+        "repo": "nix-devops",
         "rev": "b663e66a5c23d52f2c244b29c05999d6b5a7a060",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
         "ref": "release",
-        "repo": "devops-nix",
+        "repo": "nix-devops",
         "type": "github"
       }
     },
@@ -2692,14 +2692,14 @@
         "lastModified": 1796243891,
         "narHash": "sha256-w0yuV6SL8/UIITakW6GdzMThMIUucivRv9pWC4arZf4=",
         "owner": "Avunu",
-        "repo": "python-devops-nix",
+        "repo": "nix-devops",
         "rev": "48526492da9f629e286a1119100734cfe40c4fed",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
         "ref": "release",
-        "repo": "python-devops-nix",
+        "repo": "nix-devops",
         "type": "github"
       }
     },
@@ -2718,14 +2718,14 @@
         "lastModified": 1796243891,
         "narHash": "sha256-w0yuV6SL8/UIITakW6GdzMThMIUucivRv9pWC4arZf4=",
         "owner": "Avunu",
-        "repo": "python-devops-nix",
+        "repo": "nix-devops",
         "rev": "48526492da9f629e286a1119100734cfe40c4fed",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
         "ref": "release",
-        "repo": "python-devops-nix",
+        "repo": "nix-devops",
         "type": "github"
       }
     },
@@ -2744,14 +2744,14 @@
         "lastModified": 1796067428,
         "narHash": "sha256-T+11YmywMGnM3Nu56UYlMCvav3wOjNv3XuiRsxyPp1I=",
         "owner": "Avunu",
-        "repo": "python-devops-nix",
+        "repo": "nix-devops",
         "rev": "6bef34ad38ae9fa2596181d7e83a78079580863c",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
         "ref": "release",
-        "repo": "python-devops-nix",
+        "repo": "nix-devops",
         "type": "github"
       }
     },
