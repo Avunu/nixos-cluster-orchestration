@@ -75,6 +75,14 @@
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
     };
+    # autocraft-nix provides services.autocraft (nixosModules.default) and builds the
+    # AutoCraft server from its pinned upstream commit, so the autocraft kind takes no
+    # package from a project.
+    autocraft-nix = {
+      url = "github:Avunu/autocraft-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+    };
     # Avunu/cloudflare-email provides nixosModules.lmtp, cloudflare-email-lmtp: the stalwart
     # kind's inbound URL for the Cloudflare email relay, which delivers to Stalwart over LMTP.
     cloudflare-email = {
@@ -154,6 +162,8 @@
         frappe = ./modules/kinds/frappe.nix;
         wordpress = ./modules/kinds/wordpress.nix;
         rakazo = ./modules/kinds/rakazo.nix;
+        # AutoCraft: GitHub triage and review for an organization (Avunu/autocraft-nix).
+        autocraft = ./modules/kinds/autocraft.nix;
         # The directory: a Samba AD DC, with authentik for web sign-in (Avunu/nixos-samba-dc).
         samba-dc = ./modules/kinds/samba-dc.nix;
         stalwart = ./modules/kinds/stalwart.nix;
@@ -633,6 +643,16 @@
           checks.rakazo = detach (
             _:
             import ./tests/rakazo.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The autocraft kind's wiring on the fixture node1.
+          checks.autocraft = detach (
+            _:
+            import ./tests/autocraft.nix {
               inherit pkgs;
               lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;

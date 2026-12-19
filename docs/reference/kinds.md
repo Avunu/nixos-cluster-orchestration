@@ -31,9 +31,10 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `niks3` | `hostname`, `caches.<cache>` (`bucket`, `push`, `retentionDays`, `priority`, `keyName`), `nodeCache`, `readRedirectTtl` | The site's binary caches ([Project caches](../operations/caches.md)): a [niks3](https://github.com/Mic92/niks3) server per cache in one container on whichever node Nomad picks, each with its own bucket, database, signing key and OIDC rule, all at one hostname, each under a random path; and for `nodeCache`, on every node the substituter, the push after each switch, and the proxy that finds it. One per site. |
 | `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `devRestoreRecipients`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and the dev-restore dump, encrypted to a post-quantum age recipient, from the host. |
 | `rakazo` | `hostname`, `computers.provider`, `computers.max`, `computers.memoryMB`, `settings`, `package` | A [Rakazo](https://github.com/Avunu/rakazo-nix) server ([Rakazo](#rakazo)): rakazo-nix's api, worker and web, the web on a unix socket, a local PostgreSQL 18, one secret (the env file the server reads), the tunnel to that socket, signups off, no preview, and with `computers.provider = "incus"` each bot's computer as an unprivileged Incus container inside the app's own. |
+| `autocraft` | `hostname`, `homeOwner`, `operators`, `trackedRepos`, `defaultSwitches`, `repoSwitches`, `pipeline`, `mention`, `settings`, `package` | An [AutoCraft](https://github.com/Avunu/autocraft-nix) server ([AutoCraft](#autocraft)): triage and review of a GitHub organization's issues and pull requests, with autocraft-nix's dashboard, runner and periodic sync over SQLite in the app's dataset, the tunnel to the dashboard on the container's loopback, a generated session key and the GitHub App's values as asked-for secrets, review only by default, no preview. |
 | `stalwart` | `hostname`, `domains`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, the web UI and JMAP on the tunnel, no preview. |
 
-The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix) and [rakazo-nix](https://github.com/Avunu/rakazo-nix). Your project flake supplies the `package`, except for `rakazo`, which builds its own, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
+The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix), [rakazo-nix](https://github.com/Avunu/rakazo-nix) and [autocraft-nix](https://github.com/Avunu/autocraft-nix). Your project flake supplies the `package`, except for `rakazo` and `autocraft`, which build their own, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
 Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a sambaDc app>"; redirectUris = [ ... ]; }` makes any app a client of that directory's authentik. `enable = false;` keeps a file without deploying it.
 
@@ -164,6 +165,34 @@ nomad.constraints = [
 ```
 
 That keeps this app on `node4` (and gives up its failover: its state is still replicated to every node, but Nomad places it nowhere else). It does not keep any other app off that node: for that, every other app needs the opposite constraint (`Operand = "!="`). The library has no node taint or reservation, and no `affinity`, which Nomad has and the job spec here does not render.
+
+## AutoCraft
+
+[AutoCraft](https://github.com/storytold/autocraft) mirrors a GitHub organization's issues and pull requests, triages them (type, priority, duplicates) and reviews pull requests, as a GitHub App. [autocraft-nix](https://github.com/Avunu/autocraft-nix) builds it from a pinned upstream commit and ships the NixOS module the kind imports, so an app file names no package:
+
+```nix
+# apps/autocraft.nix
+{ ... }:
+{
+  autocraft = {
+    hostname = "autocraft.example.com";
+    homeOwner = "example-org";          # the organization the GitHub App is installed on
+    operators = [ "your-github-login" ];
+    trackedRepos = [ "example-org/one" "example-org/two" ];
+  };
+  tunnel.id = "<tunnel uuid>";
+}
+```
+
+- **What it runs.** autocraft-nix's dashboard (the web UI, its API and MCP, and the GitHub webhook receiver), the pipeline runner, the periodic sync and a daily copy of the database, in one container. Model calls do not run here: the server queues them for Task Runners on the operators' machines (autocraft-nix's nixosModules.task-runner), under each operator's own Claude subscription.
+- **Review only.** Each tracked repo's switches default to review on and fix, merge and mainfix off, so AutoCraft comments and labels but pushes and merges nothing. `defaultSwitches` and `repoSwitches` change that; `mainfix` can only be switched on by a person on the dashboard. `operators` and `trackedRepos` only add: remove one with `autocraft-server access remove` or `repos untrack` in the container.
+- **Ingress.** The hostname is public: the dashboard signs people in with GitHub itself, and GitHub delivers to `/webhooks/github`, which refuses a delivery without the App's signature. The tunnel's origin is the dashboard's port on the container's loopback (`http://127.0.0.1:3005`; upstream listens on TCP only, and the container's network is its own). Probed at `/`, which answers 401 without a session.
+- **Secrets.** Two generators, both shared. `<name>` is the session key, generated: it seals the App's keys in the database, so never rotate it. `<name>-github-app` is asked for: the App's ID, slug, private key, client ID and a client secret, and the webhook secret entered for it. Register the App on GitHub first (its callback `https://<hostname>/auth/callback`, its webhook `https://<hostname>/webhooks/github`, the permissions in upstream's `src/github/app.ts`, installed on the repos to track), then `avc secrets provision`. Each field is bind-mounted at `/run/secrets/<field>`, and the module assembles the file the server reads.
+- **One allocation.** The database, its daily copies and the task artifacts are `/var/lib/autocraft`, the app's dataset. The caches (checkouts, diffs, the embedding model) stay in the container and are made again after a move.
+- **Backups.** No dump: the database is SQLite. The backup runs `autocraft-backup` in the container first, which writes a consistent copy into the dataset, then snapshots the dataset (`backup.localSnapshot`). The rehearsal checks that a copy came back.
+- **No preview.** A preview's database is a clone of the app's, and its processes would act on GitHub as the same App, so `preview.slots` is refused.
+- **Sizing.** 2000 MHz and 4 GiB: three Node processes and the local embedding model. 60 s stops: the runner and the periodic process each get 30 s to end their work.
+- **Releases.** The server migrates its database at start, forward only, and every node builds it on each bump of the input. So `autocraft-nix` is out of Dependabot's `nix` group with `rakazo-nix` (`.github/dependabot.yml`), and the same holds for a site that follows it: see [Rakazo](#rakazo)'s Releases.
 
 ## Mail
 
