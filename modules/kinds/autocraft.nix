@@ -1,0 +1,303 @@
+# modules/kinds/autocraft.nix — clusterApps.<name>.autocraft: an AutoCraft server.
+#
+#   autocraft = { hostname; homeOwner; operators; trackedRepos; defaultSwitches;
+#                 repoSwitches; pipeline; mention; settings; package; };
+#
+# A Tier-0 monolith: autocraft-nix's services.autocraft (the dashboard, which also takes
+# the GitHub webhooks, the pipeline runner and the periodic sync) over one SQLite
+# database, in one container on whichever node Nomad picks. autocraft-nix builds the
+# server from its pinned upstream commit, so the app takes no package from a project
+# flake; `package` is only there to replace it (the tests' stand-in).
+#
+# AutoCraft triages and reviews a GitHub organization's issues and pull requests. Model
+# calls do not run here: the server queues them for Task Runners on its operators'
+# machines (autocraft-nix's runner module). The switches default to review only, so
+# nothing pushes or merges.
+#
+# Where it differs from the other kinds:
+#
+#   - The tunnel's origin is the dashboard's loopback port. Upstream listens on TCP only,
+#     and the container's network is its own (privateNetwork), so nothing outside it
+#     reaches the port; as samba-dc's authentik. The hostname is public: the dashboard has
+#     its own GitHub sign-in, and GitHub must reach /webhooks/github, which checks each
+#     delivery's signature. `probePath` is `/`, which answers 401 without a session.
+#   - Two generators. `<name>` makes the session key, which seals the GitHub App's keys
+#     in the database and so must never change. `<name>-github-app` holds what GitHub
+#     issues when the operator registers the App (id, slug, private key, client id and
+#     secret) and the webhook secret the operator gives it, all prompted, so the App can
+#     be re-registered without touching the session key.
+#   - No database dump: the state is SQLite. The backup is a snapshot of the app's
+#     dataset, after autocraft-backup has written a consistent copy into it.
+#   - No preview. A preview's database is a clone of the app's, and its processes would
+#     act on GitHub as the same App.
+#
+# What this asks of autocraft-nix: nixosModules.default, with services.autocraft's
+# baseUrl, listen, trustProxy, secretFiles, identity, homeOwner, operators, pipeline,
+# mention, trackedRepos, defaultSwitches, repoSwitches, environment and package.
+{
+  inputs,
+  lib,
+  pkgs,
+  config,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+
+  # The dashboard, on the container's own loopback (services.autocraft.listen).
+  port = 3005;
+
+  # The secrets JSON's fields (services.autocraft.secretFiles), and the generator file
+  # each comes from.
+  sessionField = {
+    session_key = "session-key";
+  };
+  appFields = {
+    github_app_id = "app-id";
+    github_app_slug = "app-slug";
+    github_app_private_key = "private-key";
+    github_app_client_id = "client-id";
+    github_app_client_secret = "client-secret";
+    github_app_webhook_secret = "webhook-secret";
+  };
+
+  switchesType = types.attrsOf (types.nullOr types.bool);
+
+  autocraftType = types.submodule {
+    options = {
+      hostname = mkOption {
+        type = types.str;
+        example = "autocraft.example.com";
+        description = ''
+          Public hostname, served on the app's tunnel. The server's `baseUrl` is
+          `https://<hostname>`: the GitHub App's sign-in callback is
+          `https://<hostname>/auth/callback` and its webhook `https://<hostname>/webhooks/github`.
+        '';
+      };
+      homeOwner = mkOption {
+        type = types.str;
+        example = "Avunu";
+        description = "The GitHub organization (or user) AutoCraft is for, and where the App is installed.";
+      };
+      operators = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "GitHub logins with the operator role on the dashboard. Only added: remove one with `autocraft-server access remove`.";
+      };
+      trackedRepos = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "Avunu/nixos-cluster-orchestration" ];
+        description = ''
+          owner/name of each repo to track. Tracking needs the App installed on the repo;
+          one it does not cover yet is retried every 5 minutes. Only added: untrack one
+          with `autocraft-server repos untrack`.
+        '';
+      };
+      defaultSwitches = mkOption {
+        type = types.nullOr switchesType;
+        default = null;
+        example = {
+          review = true;
+          fix = false;
+        };
+        description = ''
+          The review, fix, merge and mainfix switches of a tracked repo without an entry in
+          `repoSwitches`. null = autocraft-nix's default: review on, the rest off.
+        '';
+      };
+      repoSwitches = mkOption {
+        type = types.attrsOf switchesType;
+        default = { };
+        description = "Switches per repo (owner/name, also in trackedRepos).";
+      };
+      pipeline = mkOption {
+        type = types.enum [
+          "on"
+          "off"
+        ];
+        default = "on";
+        description = "The instance-wide pipeline switch. Each repo's switches decide what the pipeline does there.";
+      };
+      mention = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = "The name people type after @ to address the app in comments. null = the App's slug.";
+      };
+      settings = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        example = {
+          AUTOCRAFT_REVIEW_BOTS = "coderabbitai";
+        };
+        description = ''
+          More environment for the server (services.autocraft.environment), in upstream's
+          names. Never secrets: this is a Nix value and lands in the store.
+        '';
+      };
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        description = "Replaces the server autocraft-nix builds (its packages.autocraft). null = autocraft-nix's own.";
+      };
+    };
+  };
+
+  # Not the preview slots (which the kind refuses anyway).
+  apps = lib.filterAttrs (_: a: a.autocraft != null && a.preview.of == null) config.clusterApps;
+in
+{
+  options.clusterApps = mkOption {
+    type = types.attrsOf (
+      types.submodule (
+        { name, config, ... }:
+        let
+          o = config.autocraft;
+          pv = config.preview;
+          secretMounts =
+            gen: fields:
+            lib.mapAttrs (_: file: {
+              generator = gen;
+              inherit file;
+            }) fields;
+        in
+        {
+          options.autocraft = mkOption {
+            type = types.nullOr autocraftType;
+            default = null;
+            description = "An AutoCraft server (modules/kinds/autocraft.nix).";
+          };
+
+          config = lib.mkIf (config.autocraft != null) {
+            tier = lib.mkDefault "monolith";
+
+            module = {
+              imports = [ inputs.autocraft-nix.nixosModules.default ];
+              services.autocraft = {
+                enable = true;
+                baseUrl = "https://${o.hostname}";
+                listen = "127.0.0.1:${toString port}";
+                # cloudflared, the one proxy in front of it.
+                trustProxy = 1;
+                # One file per field, each the app's secret of that name.
+                secretFiles = lib.mapAttrs (field: _: "/run/secrets/${field}") (sessionField // appFields);
+                identity = "app";
+                inherit (o)
+                  homeOwner
+                  operators
+                  trackedRepos
+                  repoSwitches
+                  pipeline
+                  mention
+                  ;
+                environment = o.settings;
+              }
+              // lib.optionalAttrs (o.defaultSwitches != null) { inherit (o) defaultSwitches; }
+              // lib.optionalAttrs (o.package != null) { inherit (o) package; };
+            };
+
+            # The database, its daily copies and the task artifacts. The caches (checkouts,
+            # diffs, the embedding model) stay in the container and are made again.
+            localState."/var/lib/autocraft" = "${pv.stateRoot}/clients/${pv.base}/autocraft";
+
+            secrets = secretMounts pv.base sessionField // secretMounts "${pv.base}-github-app" appFields;
+
+            backup = {
+              engine = "none";
+              localSnapshot = lib.mkDefault true;
+              # A consistent copy into the dataset first (VACUUM INTO, which the services
+              # need not stop for); the snapshot then holds it beside the live file.
+              preCommand = lib.mkDefault "systemctl start autocraft-backup.service";
+              appUnits = lib.mkDefault [
+                "autocraft-dashboard.service"
+                "autocraft-runner.service"
+                "autocraft-periodic.service"
+              ];
+              verifyCommand = lib.mkDefault ''
+                ls "$ROOT"/var/lib/autocraft/backups/daily-*.db.* >/dev/null
+              '';
+            };
+
+            # Three Node processes, the local embedding model, and checkouts for reviews.
+            resources = {
+              cpu = lib.mkDefault 2000;
+              memoryMB = lib.mkDefault 4096;
+            };
+
+            # The runner and the periodic process each get 30 s to end their work.
+            stopTimeoutSeconds = lib.mkDefault 60;
+            nomad.killTimeoutSeconds = lib.mkDefault 60;
+
+            # Conditions on the leaves, not on `tunnel` (see kinds/odoo.nix).
+            tunnel = {
+              ingress = lib.mkIf (config.tunnel.id != "") {
+                ${o.hostname} = "http://127.0.0.1:${toString port}";
+              };
+              probePath = lib.mkDefault "/";
+            };
+
+            service = {
+              inherit name port;
+            };
+          };
+        }
+      )
+    );
+  };
+
+  config = {
+    cluster.secrets.generators =
+      # share = true: one value for the fleet, so the server opens its stored App keys
+      # wherever it runs. The session key must never change: the App's keys in the
+      # database are sealed with it.
+      lib.mapAttrs (_: _: {
+        share = true;
+        files.session-key = { };
+        runtimeInputs = [ pkgs.openssl ];
+        script = ''
+          openssl rand -hex 32 > "$out/session-key"
+        '';
+      }) apps
+      # What GitHub issues for the App, and the webhook secret the operator gave it.
+      // lib.mapAttrs' (
+        name: a:
+        lib.nameValuePair "${name}-github-app" {
+          share = true;
+          prompts = {
+            app-id = {
+              description = "${name}: the GitHub App's App ID (a number)";
+              persist = true;
+            };
+            app-slug = {
+              description = "${name}: the GitHub App's slug (from its URL, github.com/apps/<slug>)";
+              persist = true;
+            };
+            private-key = {
+              description = "${name}: the GitHub App's private key (PEM)";
+              type = "multiline-hidden";
+              persist = true;
+            };
+            client-id = {
+              description = "${name}: the GitHub App's client ID";
+              persist = true;
+            };
+            client-secret = {
+              description = "${name}: a client secret of the GitHub App";
+              type = "hidden";
+              persist = true;
+            };
+            webhook-secret = {
+              description = "${name}: the GitHub App's webhook secret (the one entered for https://${a.autocraft.hostname}/webhooks/github)";
+              type = "hidden";
+              persist = true;
+            };
+          };
+        }
+      ) apps;
+
+    assertions = lib.mapAttrsToList (n: a: {
+      assertion = a.preview.slots == 0;
+      message = "clusterApps.${n}: the autocraft kind has no previews (preview.slots must be 0). A preview's database is a clone of the app's, and it would act on GitHub as the same App.";
+    }) apps;
+  };
+}
