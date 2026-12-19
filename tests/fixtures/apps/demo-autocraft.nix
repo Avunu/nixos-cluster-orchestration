@@ -14,6 +14,10 @@
       review = true;
       merge = true;
     };
+    repoStatus = {
+      hostname = "status.example.com";
+      categories."example-org/one" = "library";
+    };
   };
   tunnel.id = "00000000-0000-4000-8000-000000000007";
 }

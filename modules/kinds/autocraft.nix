@@ -1,7 +1,9 @@
 # modules/kinds/autocraft.nix — clusterApps.<name>.autocraft: an AutoCraft server.
 #
 #   autocraft = { hostname; homeOwner; operators; trackedRepos; defaultSwitches;
-#                 repoSwitches; pipeline; mention; settings; package; };
+#                 repoSwitches; pipeline; mention; settings; package;
+#                 repoStatus = { hostname; repos; firstPartyOwners; categories;
+#                                intervalMinutes; settings; }; };
 #
 # A Tier-0 monolith: autocraft-nix's services.autocraft (the dashboard, which also takes
 # the GitHub webhooks, the pipeline runner and the periodic sync) over one SQLite
@@ -30,10 +32,18 @@
 #     dataset, after autocraft-backup has written a consistent copy into it.
 #   - No preview. A preview's database is a clone of the app's, and its processes would
 #     act on GitHub as the same App.
+#   - Optionally (`repoStatus`) a second page in the same container: Craft Repo Status, a
+#     read-only dashboard of the repos' releases, issues and graded PRs, fetched hourly
+#     with a read-only token (`<name>-repo-status`, asked for) and served by nginx on
+#     loopback. Unlike the dashboard it has no sign-in and shows private repos' titles, so
+#     its hostname is in tunnel.accessProtected: Cloudflare Access must guard it. Its
+#     cache is not state; a move fetches again.
 #
 # What this asks of autocraft-nix: nixosModules.default, with services.autocraft's
 # baseUrl, listen, trustProxy, secretFiles, identity, homeOwner, operators, pipeline,
-# mention, trackedRepos, defaultSwitches, repoSwitches, environment and package.
+# mention, trackedRepos, defaultSwitches, repoSwitches, environment and package; and
+# nixosModules.repo-status, with services.craft-repo-status's repos, firstPartyOwners,
+# categories, tokenFile, intervalMinutes, settings and listen.
 {
   inputs,
   lib,
@@ -46,6 +56,8 @@ let
 
   # The dashboard, on the container's own loopback (services.autocraft.listen).
   port = 3005;
+  # The repo status page's nginx, beside it (services.craft-repo-status.listen).
+  statusPort = 3006;
 
   # The secrets JSON's fields (services.autocraft.secretFiles), and the generator file
   # each comes from.
@@ -62,6 +74,49 @@ let
   };
 
   switchesType = types.attrsOf (types.nullOr types.bool);
+
+  repoStatusType = types.submodule {
+    options = {
+      hostname = mkOption {
+        type = types.str;
+        example = "status.example.com";
+        description = ''
+          Hostname of the status page, served on the app's tunnel and listed in
+          `tunnel.accessProtected`. The page has no sign-in of its own and shows private
+          repos' issue and PR titles: put a Cloudflare Access application on it before the
+          tunnel serves it.
+        '';
+      };
+      repos = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        description = "owner/name of each repo on the page. null = `trackedRepos`.";
+      };
+      firstPartyOwners = mkOption {
+        type = types.nullOr (types.listOf types.str);
+        default = null;
+        description = "Owners whose PRs are graded; anyone else's repos are tagged third party. null = `[ homeOwner ]`.";
+      };
+      categories = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        example = {
+          "example-org/one" = "library";
+        };
+        description = "What each repo is (app, library, assets, ci or tooling), for the page's Type column and filters.";
+      };
+      intervalMinutes = mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        description = "Minutes between fetches. null = autocraft-nix's default (60).";
+      };
+      settings = mkOption {
+        type = types.attrs;
+        default = { };
+        description = "More of upstream's config file (services.craft-repo-status.settings). Never secrets.";
+      };
+    };
+  };
 
   autocraftType = types.submodule {
     options = {
@@ -140,6 +195,11 @@ let
         default = null;
         description = "Replaces the server autocraft-nix builds (its packages.autocraft). null = autocraft-nix's own.";
       };
+      repoStatus = mkOption {
+        type = types.nullOr repoStatusType;
+        default = null;
+        description = "Craft Repo Status, a read-only page of the repos' releases, issues and graded PRs. null = none.";
+      };
     };
   };
 
@@ -153,6 +213,7 @@ in
         { name, config, ... }:
         let
           o = config.autocraft;
+          rs = o.repoStatus;
           pv = config.preview;
           secretMounts =
             gen: fields:
@@ -172,7 +233,23 @@ in
             tier = lib.mkDefault "monolith";
 
             module = {
-              imports = [ inputs.autocraft-nix.nixosModules.default ];
+              imports = [
+                inputs.autocraft-nix.nixosModules.default
+                inputs.autocraft-nix.nixosModules.repo-status
+              ];
+              # Only names here: mkIf reads them even when rs is null.
+              services.craft-repo-status = lib.mkIf (rs != null) {
+                enable = true;
+                repos = if rs.repos != null then rs.repos else o.trackedRepos;
+                firstPartyOwners = if rs.firstPartyOwners != null then rs.firstPartyOwners else [ o.homeOwner ];
+                inherit (rs) categories settings;
+                intervalMinutes = lib.mkIf (rs.intervalMinutes != null) rs.intervalMinutes;
+                tokenFile = "/run/secrets/github-token";
+                listen = {
+                  address = "127.0.0.1";
+                  port = statusPort;
+                };
+              };
               services.autocraft = {
                 enable = true;
                 baseUrl = "https://${o.hostname}";
@@ -200,7 +277,12 @@ in
             # diffs, the embedding model) stay in the container and are made again.
             localState."/var/lib/autocraft" = "${pv.stateRoot}/clients/${pv.base}/autocraft";
 
-            secrets = secretMounts pv.base sessionField // secretMounts "${pv.base}-github-app" appFields;
+            secrets =
+              secretMounts pv.base sessionField
+              // secretMounts "${pv.base}-github-app" appFields
+              // lib.optionalAttrs (rs != null) (
+                secretMounts "${pv.base}-repo-status" { github-token = "github-token"; }
+              );
 
             backup = {
               engine = "none";
@@ -230,9 +312,15 @@ in
 
             # Conditions on the leaves, not on `tunnel` (see kinds/odoo.nix).
             tunnel = {
-              ingress = lib.mkIf (config.tunnel.id != "") {
-                ${o.hostname} = "http://127.0.0.1:${toString port}";
-              };
+              ingress = lib.mkIf (config.tunnel.id != "") (
+                {
+                  ${o.hostname} = "http://127.0.0.1:${toString port}";
+                }
+                // lib.optionalAttrs (rs != null) {
+                  ${rs.hostname} = "http://127.0.0.1:${toString statusPort}";
+                }
+              );
+              accessProtected = lib.mkIf (rs != null) [ rs.hostname ];
               probePath = lib.mkDefault "/";
             };
 
@@ -293,7 +381,19 @@ in
             };
           };
         }
-      ) apps;
+      ) apps
+      # The repo status page's GitHub token: read-only, its own rate limit.
+      // lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair "${name}-repo-status" {
+          share = true;
+          prompts.github-token = {
+            description = "${name}: a GitHub token for the repo status page (fine-grained, read-only Contents, Issues, Pull requests and Metadata on the repos)";
+            type = "hidden";
+            persist = true;
+          };
+        }
+      ) (lib.filterAttrs (_: a: a.autocraft.repoStatus != null) apps);
 
     assertions = lib.mapAttrsToList (n: a: {
       assertion = a.preview.slots == 0;
