@@ -6,7 +6,7 @@ order: 1
 
 # Releases
 
-The library is released with [release-please](https://github.com/googleapis/release-please), as python-devops-nix, frappe-nix and odoo-nix are. A release is a `vX.Y.Z` tag on `main`, a GitHub release, and an entry in `CHANGELOG.md`. The `release` branch carries every release, and nothing else: it is what a site follows.
+The library is released with [release-please](https://github.com/googleapis/release-please), as nix-devops, frappe-nix and odoo-nix are. A release is a `vX.Y.Z` tag on `main`, a GitHub release, and an entry in `CHANGELOG.md`. The `release` branch carries every release, and nothing else: it is what a site follows.
 
 ## How a release is cut
 
