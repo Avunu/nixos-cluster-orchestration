@@ -11,7 +11,7 @@
 #
 # AutoCraft triages and reviews a GitHub organization's issues and pull requests. Model
 # calls do not run here: the server queues them for Task Runners on its operators'
-# machines (autocraft-nix's runner module). The switches default to review only, so
+# machines (autocraft-nix's nixosModules.task-runner). The switches default to review only, so
 # nothing pushes or merges.
 #
 # Where it differs from the other kinds:
