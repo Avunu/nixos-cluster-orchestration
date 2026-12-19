@@ -5,7 +5,7 @@
 #
 # With the generic tunnel.id and resources beside it, as any app. The app is one
 # container, on whichever node Nomad picks, with its state following it
-# (modules/app-state.nix). Both halves come from Avunu/nixos-samba-dc, as NixOS
+# (modules/app-state.nix). Both halves come from Avunu/samba-nix, as NixOS
 # modules: the DC is `services.samba-dc.server`, and authentik is nix-community's
 # `services.authentik` wired to it by `nixosModules.authentik`. Nothing runs from an
 # image, so a deploy is an upgrade like any other app's, and the container needs no
@@ -145,7 +145,7 @@ let
           }
         '';
         description = ''
-          More of services.samba-dc.server (Avunu/nixos-samba-dc's docs/options.md),
+          More of services.samba-dc.server (Avunu/samba-nix's docs/options.md),
           merged into the container's: users, groups, passwordPolicy, joinRight,
           pkinit, logLevel. The domain, address, TLS and secrets are this kind's.
         '';
@@ -179,10 +179,10 @@ let
 
   guestModule = name: inst: {
     imports = [
-      inputs.nixos-samba-dc.nixosModules.server
+      inputs.samba-nix.nixosModules.server
     ]
     ++ lib.optionals inst.authentik.enable [
-      inputs.nixos-samba-dc.nixosModules.authentik
+      inputs.samba-nix.nixosModules.authentik
       inputs.authentik-nix.nixosModules.default
     ];
 

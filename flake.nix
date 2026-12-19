@@ -89,17 +89,17 @@
       url = "github:Avunu/cloudflare-email";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Avunu/nixos-samba-dc provides the samba-dc kind's DC (nixosModules.server) and its
+    # Avunu/samba-nix provides the samba-dc kind's DC (nixosModules.server) and its
     # authentik wiring (nixosModules.authentik); nix-community/authentik-nix provides
-    # authentik itself. Its nixpkgs is not followed, as nixos-samba-dc does not: the project
+    # authentik itself. Its nixpkgs is not followed, as samba-nix does not: the project
     # warns that another nixpkgs breaks its Python set, and its own pin is what the
     # nix-community cache holds.
     authentik-nix = {
       url = "github:nix-community/authentik-nix";
       inputs.flake-parts.follows = "flake-parts";
     };
-    nixos-samba-dc = {
-      url = "github:Avunu/nixos-samba-dc/v1.1.0";
+    samba-nix = {
+      url = "github:Avunu/samba-nix/v1.1.0";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.authentik-nix.follows = "authentik-nix";
@@ -164,7 +164,7 @@
         rakazo = ./modules/kinds/rakazo.nix;
         # AutoCraft: GitHub triage and review for an organization (Avunu/autocraft-nix).
         autocraft = ./modules/kinds/autocraft.nix;
-        # The directory: a Samba AD DC, with authentik for web sign-in (Avunu/nixos-samba-dc).
+        # The directory: a Samba AD DC, with authentik for web sign-in (Avunu/samba-nix).
         samba-dc = ./modules/kinds/samba-dc.nix;
         stalwart = ./modules/kinds/stalwart.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;

@@ -508,11 +508,11 @@
     "devops-nix_2": {
       "inputs": {
         "flake-parts": [
-          "nixos-samba-dc",
+          "samba-nix",
           "flake-parts"
         ],
         "nixpkgs": [
-          "nixos-samba-dc",
+          "samba-nix",
           "nixpkgs"
         ]
       },
@@ -835,7 +835,7 @@
     "flake-parts_4": {
       "inputs": {
         "nixpkgs-lib": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "nixpkgs"
         ]
@@ -1236,12 +1236,12 @@
     "git-hooks_2": {
       "inputs": {
         "flake-compat": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "flake-compat"
         ],
         "nixpkgs": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "nixpkgs"
         ]
@@ -1606,31 +1606,31 @@
     "nix_2": {
       "inputs": {
         "flake-compat": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "flake-compat"
         ],
         "flake-parts": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "flake-parts"
         ],
         "git-hooks-nix": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "git-hooks"
         ],
         "nixpkgs": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "nixpkgs"
         ],
         "nixpkgs-23-11": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv"
         ],
         "nixpkgs-regression": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv"
         ]
       },
@@ -1818,12 +1818,12 @@
     "nixd_2": {
       "inputs": {
         "flake-parts": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "flake-parts"
         ],
         "nixpkgs": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "nixpkgs"
         ],
@@ -2007,35 +2007,6 @@
       "original": {
         "owner": "Avunu",
         "repo": "nixos-install-helper",
-        "type": "github"
-      }
-    },
-    "nixos-samba-dc": {
-      "inputs": {
-        "authentik-nix": [
-          "authentik-nix"
-        ],
-        "devenv": "devenv_2",
-        "devops-nix": "devops-nix_2",
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797564136,
-        "narHash": "sha256-Sjzw1o4Fk+lDbXFf2T0HPBGQH37sPhVFjUALpU0hLNM=",
-        "owner": "Avunu",
-        "repo": "nixos-samba-dc",
-        "rev": "b1784bbc75d6093cae0310035ab00c0e950e13ec",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Avunu",
-        "ref": "v1.1.0",
-        "repo": "nixos-samba-dc",
         "type": "github"
       }
     },
@@ -2840,10 +2811,10 @@
         "frappe-nix": "frappe-nix",
         "lanzaboote": "lanzaboote",
         "nixos-install-helper": "nixos-install-helper",
-        "nixos-samba-dc": "nixos-samba-dc",
         "nixpkgs": "nixpkgs_4",
         "odoo-nix": "odoo-nix",
         "rakazo-nix": "rakazo-nix",
+        "samba-nix": "samba-nix",
         "wordpress-nix": "wordpress-nix"
       }
     },
@@ -2893,7 +2864,7 @@
     "rust-overlay_3": {
       "inputs": {
         "nixpkgs": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "nixpkgs"
         ]
@@ -2975,6 +2946,35 @@
       "original": {
         "owner": "oxalica",
         "repo": "rust-overlay",
+        "type": "github"
+      }
+    },
+    "samba-nix": {
+      "inputs": {
+        "authentik-nix": [
+          "authentik-nix"
+        ],
+        "devenv": "devenv_2",
+        "devops-nix": "devops-nix_2",
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797564136,
+        "narHash": "sha256-Sjzw1o4Fk+lDbXFf2T0HPBGQH37sPhVFjUALpU0hLNM=",
+        "owner": "Avunu",
+        "repo": "samba-nix",
+        "rev": "b1784bbc75d6093cae0310035ab00c0e950e13ec",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Avunu",
+        "ref": "v1.1.0",
+        "repo": "samba-nix",
         "type": "github"
       }
     },
@@ -3099,7 +3099,7 @@
     "treefmt-nix_5": {
       "inputs": {
         "nixpkgs": [
-          "nixos-samba-dc",
+          "samba-nix",
           "devenv",
           "nixd",
           "nixpkgs"

@@ -151,7 +151,7 @@ let
           type = types.attrsOf (types.listOf types.str);
           default = { };
           example = {
-            job_workflow_ref = [ "Avunu/devops-nix/.github/workflows/*@refs/heads/main" ];
+            job_workflow_ref = [ "Avunu/nix-devops/.github/workflows/*@refs/heads/main" ];
           };
           description = "More claims a token must carry, each one of the values given (glob patterns), on top of the ones above.";
         };
