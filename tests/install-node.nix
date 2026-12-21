@@ -85,8 +85,19 @@ let
   # own modules, on this flake's nixpkgs, with one of them replaced: see
   # ./lib/kexec-restore-remote-access.nix.
   nixosImages = installHelper.inputs.nixos-anywhere.inputs.nixos-images;
+  #
+  # makeInitrdNG is a callPackage of a function with `symlinks ? { }` (nixpkgs 3f1259cf,
+  # "systemd-initrd: use a merged /usr layout"), so callPackage fills it with the
+  # `symlinks` package, and netboot's ramdisk, which does not pass it, fails to build
+  # ("invalid type: string ..., expected a map"). Nodes are unaffected: the systemd
+  # initrd passes it. Drop this once nixpkgs passes or renames it.
+  kexecPkgs = pkgs.extend (
+    _: prev: {
+      makeInitrdNG = args: prev.makeInitrdNG ({ symlinks = { }; } // args);
+    }
+  );
   kexecInstaller = "${
-    (pkgs.nixos [
+    (kexecPkgs.nixos [
       nixosImages.nixosModules.kexec-installer
       nixosImages.nixosModules.noninteractive
       {
