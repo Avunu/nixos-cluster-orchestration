@@ -20,20 +20,16 @@
 # closure carries. A switch therefore needs nothing uploaded and no operator key, which
 # is what the pull loop (modules/pull-deploy.nix) requires.
 #
-# The node's identity is one of two kinds, and which one is read from its committed
-# recipient, so a site can hold both and move one node at a time:
+# The node's identity is an `age-keygen -pq` one (ML-KEM-768 + X25519), post-quantum,
+# kept only as a systemd-creds credential sealed by the node's TPM
+# (`sealedIdentityPath`, `*.cred`), and its committed recipient is `age1pq1…`. The
+# node's `age` opens it through the TPM into a pipe (lib/age.nix, `node`); its
+# plaintext is never a file, and the credential is of no use off the machine.
 #
-#   sealed  `age1pq1…`, and every node installed from this version on: an `age-keygen
-#           -pq` identity (ML-KEM-768 + X25519), post-quantum, kept only as a
-#           systemd-creds credential sealed by the node's TPM (`sealedIdentityPath`,
-#           `*.cred`). The node's `age` opens it through the TPM into a pipe
-#           (lib/age.nix, `node`); its plaintext is never a file.
-#   tpm     anything else (`age1tag1…`): an age-plugin-tpm key, whose private half is
-#           in the TPM and whose identity file is a handle to it. P-256, which a quantum
-#           computer opens from the committed recipient; `avc boot identity <node> --pq`
-#           moves a node off it (docs/security/encryption.md, "Post-quantum").
-#
-# Either way nothing that opens the node's secrets is of any use off the machine.
+# A node whose committed recipient is anything else is refused at evaluation. That is
+# an age-plugin-tpm key (`age1tag1…`, P-256), which library 5.x and earlier supported:
+# move such a node with that library's `avc boot identity <node> --pq` before taking
+# this one (docs/security/encryption.md, "Post-quantum").
 #
 # What a node is never given: a file with `deploy = false` (an operator's, or an
 # input to another generator), and a file with `neededFor = "partitioning"` (read once,
@@ -62,8 +58,7 @@
 # closure a node ever boots already holds its secrets. The sealed identity goes to
 # `sealedIdentityPath` on the new root and nowhere else: no copy is kept, since one that
 # the operators' keys open would be P-256 until they are post-quantum too, and a reinstall
-# makes a new identity and rekeys. A `tpm` identity a reinstall keeps: its handle is in
-# secrets/identities/<node>.age, encrypted to the master identities.
+# makes a new identity and rekeys.
 #
 # ── fail closed ─────────────────────────────────────────────────────────────
 # agenix decrypts during activation and carries on when a file does not decrypt: the
@@ -341,10 +336,6 @@ let
 
   recipientFile = layout.recipient dir cfg.machine;
   hasRecipient = builtins.pathExists recipientFile;
-  # A node with no recipient yet gets the kind an install makes. agenix-rekey's
-  # recipient, not the file's, so that a test that gives the node another key is held
-  # to that key's kind.
-  sealed = !hasRecipient || lib.hasPrefix "age1pq1" config.age.rekey.hostPubkey;
 
   # Where agenix-rekey looks for a file rekeyed to this node (its modules/agenix-rekey.nix,
   # `rekeyedLocalSecret`; avc's `rekeyed_name` is the same): a hash of the recipient and
@@ -449,7 +440,7 @@ let
     ${pkgs.coreutils}/bin/mv ${textDir}/cluster_secrets.prom.tmp ${textDir}/cluster_secrets.prom
     if [ "$missing" -gt 0 ]; then
       echo "cluster-secrets: $missing of $expected secrets are missing." \
-        "The node's age identity is ${cfg.identityPath} (${cfg.identityKind}), opened by its TPM: \`journalctl -b | grep 'age: error'\` has why." >&2
+        "The node's age identity is ${cfg.identityPath}, opened by its TPM: \`journalctl -b | grep 'age: error'\` has why." >&2
       exit 1
     fi
   '';
@@ -484,15 +475,14 @@ in
 
     identityPath = mkOption {
       type = types.str;
-      default = if sealed then cfg.sealedIdentityPath else "/var/lib/cluster-secrets/identity.txt";
-      defaultText = lib.literalMD "`sealedIdentityPath` for a node whose recipient is `age1pq1…` or that has none yet, else `/var/lib/cluster-secrets/identity.txt`";
+      default = cfg.sealedIdentityPath;
+      defaultText = lib.literalExpression "config.cluster.secrets.sealedIdentityPath";
       description = ''
-        The identity this node decrypts its secrets with (`identityKind` says which
-        kind): its TPM-sealed post-quantum identity, or its age-plugin-tpm identity
-        file, a handle to a key that only this machine's TPM can use. Either is bound to
-        the TPM and to no boot state, so anything booted on the machine can decrypt the
-        node's secrets with it. It belongs on the node's encrypted disk, which only the
-        node's own signed boot opens, and not in the repository.
+        The identity this node decrypts its secrets with: its TPM-sealed post-quantum
+        identity. It is bound to the TPM and to no boot state, so anything booted on
+        the machine can decrypt the node's secrets with it. It belongs on the node's
+        encrypted disk, which only the node's own signed boot opens, and not in the
+        repository.
       '';
     };
     sealedIdentityPath = mkOption {
@@ -501,21 +491,8 @@ in
       description = ''
         Where the node keeps its post-quantum identity, a systemd-creds credential
         sealed by its TPM (lib/age.nix, `cluster-age-identity`). The node's `age` opens
-        an identity by this suffix. Where an install puts a new identity, and where
-        `avc boot identity --pq` puts the one that replaces an age-plugin-tpm key.
-      '';
-    };
-    identityKind = mkOption {
-      type = types.enum [
-        "sealed"
-        "tpm"
-      ];
-      readOnly = true;
-      default = if sealed then "sealed" else "tpm";
-      description = ''
-        Which identity this node has, from its committed recipient: `sealed`, an
-        `age1pq1` key sealed by the TPM (and a node that has no recipient yet), or
-        `tpm`, an age-plugin-tpm key. See modules/secrets.nix.
+        an identity by this suffix. Where an install, and `avc boot identity`, put a
+        new identity.
       '';
     };
 
@@ -580,21 +557,18 @@ in
         `masterIdentities` (each `{ identity; pubkey; }`, the identity relative to the
         site's directory when it is a file in it) and `extraRecipients`.
         `validationStoredAs` is where the runner records `validationHash`.
-        `recipientStoredAs`, `identityStoredAs` and `identityPath` are where an install
-        puts the node's recipient, an age-plugin-tpm identity file (encrypted to the
-        master recipients) and, on the node, the identity itself; `identityKind` which
-        kind the node has, and `sealedIdentityPath` where a new, sealed one goes.
+        `recipientStoredAs` is where an install puts the node's recipient, and
+        `identityPath` and `sealedIdentityPath` where its sealed identity goes on the
+        node.
       '';
       default = {
         inherit (cfg) machine;
         recipient =
           if builtins.pathExists recipientFile then layout.recipientStoredAs cfg.machine else null;
-        # What an install writes (tools/avc/avc/flows/boot.py): the recipient, the
-        # identity file encrypted to the master recipients, and the identity file itself
-        # on the node.
+        # What an install writes (tools/avc/avc/flows/boot.py): the recipient, and the
+        # sealed identity on the node.
         recipientStoredAs = layout.recipientStoredAs cfg.machine;
-        identityStoredAs = layout.identityStoredAs cfg.machine;
-        inherit (cfg) identityPath identityKind sealedIdentityPath;
+        inherit (cfg) identityPath sealedIdentityPath;
         # As agenix-rekey normalised them, so the runner and `agenix rekey` encrypt to
         # and decrypt with the same keys.
         masterIdentities = map (i: {
@@ -635,6 +609,13 @@ in
   config = {
     assertions = [
       {
+        # A node on an age-plugin-tpm key (`age1tag1…`), which library 5.x supported and
+        # this one does not: it would decrypt nothing at its next activation.
+        # agenix-rekey's recipient, which is the committed one unless a test sets another.
+        assertion = !hasRecipient || lib.hasPrefix "age1pq1" config.age.rekey.hostPubkey;
+        message = "cluster.secrets: ${cfg.machine}'s committed recipient (${layout.recipientStoredAs cfg.machine}) is not a sealed post-quantum identity's (`age1pq1…`): it is an age-plugin-tpm key, which this library no longer decrypts with. Move ${cfg.machine} first, on library 5.x: `avc boot identity ${cfg.machine} --pq`, merge, deploy (docs/security/encryption.md, \"Post-quantum\").";
+      }
+      {
         assertion = lib.all (f: f.secret || !lib.hasSuffix ".age" f.name) allFiles;
         message = "cluster.secrets: a public file may not be named *.age: that is where its generator's secret of the same stem is kept (lib/secrets-layout.nix).";
       }
@@ -657,8 +638,8 @@ in
       # The node's identity and nothing else: agenix's default, the SSH host keys, would
       # be a second key that decrypts nothing.
       identityPaths = [ cfg.identityPath ];
-      # Activation's PATH is fixed, so the plugin and systemd-creds come with the binary.
-      # The same for either kind of identity (lib/age.nix): a sealed one by its name.
+      # Activation's PATH is fixed, so systemd-creds comes with the binary, which opens
+      # the sealed identity by its name (lib/age.nix).
       ageBin = "${
         (import ../lib/age.nix { inherit pkgs; }).node { systemd = config.systemd.package; }
       }/bin/age";
@@ -676,12 +657,8 @@ in
         inherit (cfg) masterIdentities extraEncryptionPubkeys;
         # On the operator's machine, for `agenix rekey`: the master identities are
         # YubiKeys (age-plugin-yubikey 0.6.0, lib/age.nix). A node's recipient is
-        # `age1pq1` or age-plugin-tpm's `age1tag1`, which Go age encrypts to natively;
-        # the plugin is here for an older `age1tpm1` one.
-        agePlugins = [
-          (import ../lib/age.nix { inherit pkgs; }).age-plugin-yubikey
-          pkgs.age-plugin-tpm
-        ];
+        # `age1pq1`, which Go age encrypts to natively.
+        agePlugins = [ (import ../lib/age.nix { inherit pkgs; }).age-plugin-yubikey ];
       };
 
       secrets = lib.listToAttrs (

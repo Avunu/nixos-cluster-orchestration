@@ -12,9 +12,8 @@ A private flake on top of [nixos-cluster-orchestration](https://github.com/Avunu
 | `hosts/<node>.nix` | Optional per-node hardware quirks |
 | `secrets/shared/`, `secrets/per-machine/<node>/` | One file per secret, age-encrypted to the operators' master identities, and public values in the clear. Committed |
 | `secrets/rekeyed/<node>/` | What `nix run .#agenix -- rekey` made of them for each node: the files a node decrypts with its TPM. Committed with the secret they came from |
-| `secrets/recipients/<node>.pub` | Each node's age recipient: `age1pq1…`, a post-quantum identity sealed by its TPM, which `avc boot install` makes and writes; or `age1tag1…` on a node installed before that (`avc boot identity <node> --pq` moves it, the library docs' "Post-quantum") |
+| `secrets/recipients/<node>.pub` | Each node's age recipient: `age1pq1…`, a post-quantum identity sealed by its TPM, which `avc boot install` makes and writes. The identity itself has no copy anywhere but on its node |
 | `github-repos.json` | The GitHub repositories this site fetches that `flake.lock` does not name. Written by `avc ci repos`, held to the flake by the merge gate, read by the cluster-ci Worker. Absent when there are none |
-| `secrets/identities/<node>.age` | Only for an `age1tag1…` node: its identity file, a handle to the key in its TPM, encrypted to the operators. A reinstall on the same machine puts it back. A sealed identity has no copy anywhere but on its node |
 
 Keep this repository private: it names your addresses and customers, and it holds your encrypted secrets.
 
