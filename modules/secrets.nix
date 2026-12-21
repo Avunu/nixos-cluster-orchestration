@@ -678,10 +678,14 @@ in
         # YubiKeys (age-plugin-yubikey 0.6.0, lib/age.nix). A node's recipient is
         # `age1pq1` or age-plugin-tpm's `age1tag1`, which Go age encrypts to natively;
         # the plugin is here for an older `age1tpm1` one.
-        agePlugins = [
-          (import ../lib/age.nix { inherit pkgs; }).age-plugin-yubikey
-          pkgs.age-plugin-tpm
-        ];
+        agePlugins =
+          let
+            ages = import ../lib/age.nix { inherit pkgs; };
+          in
+          [
+            ages.age-plugin-yubikey
+            ages.age-plugin-tpm
+          ];
       };
 
       secrets = lib.listToAttrs (

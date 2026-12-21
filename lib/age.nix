@@ -3,6 +3,7 @@
 #   ages = import ./age.nix { inherit pkgs; };
 #   ages.rekey                 # Go age with age-plugin-yubikey: agenix-rekey's
 #   ages.operator              # the same and age-plugin-tpm: avc's
+#   ages.age-plugin-tpm        # 1.0.1 and upstream PR 52: reads age 1.4's `p256tagv2`
 #   ages.age-plugin-yubikey    # 0.6.0, ahead of the nixpkgs pin
 #   ages.node { }              # a node's: `age` (its ageBin) and `cluster-age-identity`
 #
@@ -11,12 +12,19 @@
 # both natively. avc and `agenix rekey` use the same binary, so the two never disagree
 # on what a file is encrypted to.
 #
-# age-plugin-yubikey 0.6.0 is overridden here instead of bumping nixpkgs: it is the
+# age-plugin-yubikey 0.6.0 is overridden for a pin that has an older one: it is the
 # release that makes and reads a hybrid (ML-KEM-768 + P-256, `age1tagpq1`) identity on a
-# YubiKey and writes the longer `AGE-PLUGIN-YUBIKEY-1..` identity files, and the nixpkgs
-# revision that has it also has age 1.4 and rage 0.13, whose `p256tagv2` stanzas
-# age-plugin-tpm 1.0.1 cannot read (checks.age-compat). Drop the override once the
-# pin carries 0.6.0 and that check passes on it.
+# YubiKey and writes the longer `AGE-PLUGIN-YUBIKEY-1..` identity files. Drop the
+# override once every supported pin carries it.
+#
+# age-plugin-tpm 1.0.1, the latest release, cannot read the `p256tagv2` stanzas age 1.4
+# writes for an `age1tag1` recipient, and nixpkgs marks it broken beside age 1.4
+# (https://github.com/Foxboron/age-plugin-tpm/issues/51). Until a release can, it is
+# built from the commit of the unmerged https://github.com/Foxboron/age-plugin-tpm/pull/52:
+# 1.0.1 and two commits, which read `p256tagv2` and still read `p256tag`. A node
+# decrypts its secrets with this, so read the diff before moving `rev`. A release later
+# than 1.0.1 in the pin replaces it, and checks.age-compat says whether that one reads
+# what the operator's age writes.
 { pkgs }:
 let
   inherit (pkgs) lib;
@@ -24,6 +32,27 @@ let
   yubikey = "0.6.0";
 in
 rec {
+  age-plugin-tpm =
+    if lib.versionOlder "1.0.1" pkgs.age-plugin-tpm.version then
+      pkgs.age-plugin-tpm
+    else
+      pkgs.age-plugin-tpm.overrideAttrs (
+        finalAttrs: old: {
+          version = "1.0.1-unstable-2026-12-05";
+          src = pkgs.fetchFromGitHub {
+            owner = "leoncamel";
+            repo = "age-plugin-tpm";
+            rev = "e0a4714cc446448ca03f8a00f2d9f1568cf9ddf7";
+            hash = "sha256-AtZv8N8E4Sg8dL4MlhBxvBKhT4zh0LAKXi3wKeTXj3w=";
+          };
+          vendorHash = "sha256-3mowMNt8brgxyxagoDRZpO2CFlyG2FbyPhTXnWBbWmU=";
+          meta = old.meta // {
+            broken = false;
+            changelog = "https://github.com/Foxboron/age-plugin-tpm/pull/52";
+          };
+        }
+      );
+
   age-plugin-yubikey =
     if lib.versionAtLeast pinned.version yubikey then
       pinned
@@ -53,9 +82,9 @@ rec {
 
   # avc's (lib/avc.nix): the same, and a node's plugin beside the operators'.
   operator = lib.addMetaAttrs { mainProgram = "age"; } (
-    pkgs.age.withPlugins (ps: [
+    pkgs.age.withPlugins (_: [
       age-plugin-yubikey
-      ps.age-plugin-tpm
+      age-plugin-tpm
     ])
   );
 
@@ -91,7 +120,7 @@ rec {
       tpm2Pcrs ? "",
     }:
     let
-      age = pkgs.age.withPlugins (ps: [ ps.age-plugin-tpm ]);
+      age = pkgs.age.withPlugins (_: [ age-plugin-tpm ]);
       # Embedded in the credential and checked when it is opened: a credential sealed
       # for something else is not taken for an identity.
       name = "cluster-secrets-identity";

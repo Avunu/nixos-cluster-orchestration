@@ -5,8 +5,8 @@
 # machine encrypts with whatever age the library pins (lib/age.nix). The two are
 # different programs, released apart, and nothing else forces them to agree on the
 # stanza between them: age 1.4 and rage 0.13 write `p256tagv2` for an `age1tag1`
-# recipient, and age-plugin-tpm 1.0.1 reads only `p256tag`. A flake update that brought
-# them would rekey every node's secrets into files the nodes cannot open, and each
+# recipient, and age-plugin-tpm 1.0.1 reads only `p256tag` (lib/age.nix builds one that
+# reads both). A flake update that parted them would rekey every node's secrets into files the nodes cannot open, and each
 # node's `cluster-secrets` would fail and hold Nomad at its next switch.
 #
 # So this rekeys from nothing at the current lock, with agenix-rekey's own app (the
@@ -23,7 +23,7 @@
 # matching identity. agenix-rekey's default, rage 0.12, cannot do either.
 #
 # Mutant: `age-unreadable-stanza` renames the fresh files' stanza type to one the
-# plugin does not know, as age 1.4's would be, and `rekeyed-now-decrypts` must fail.
+# plugin does not know, as age 1.4's was to 1.0.1, and `rekeyed-now-decrypts` must fail.
 #
 # Run: nix build .#checks.x86_64-linux.age-compat -L   (needs KVM)
 {
@@ -133,7 +133,8 @@ pkgs.testers.runNixOSTest {
         """Each file's plaintext, or why it could not be opened."""
         got = {}
         for c in files:
-            rc, out = node.execute(f"{cmd} {directory}/{c} 2>&1")
+            # Stdout alone when it opens: age 1.4 warns on stderr about a classical key.
+            rc, out = node.execute(f"{cmd} {directory}/{c} 2>/run/age.err || {{ cat /run/age.err; false; }}")
             got[c] = (rc, out, stanzas(f"{directory}/{c}"))
         return got
 

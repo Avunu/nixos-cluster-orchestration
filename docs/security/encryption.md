@@ -69,7 +69,7 @@ Every secret in the repository is encrypted to public keys that are in the repos
 | An operator's YubiKey, made by age-plugin-yubikey 0.5 or earlier | `age1yubikey1…`, P-256 (`piv-p256`) | no |
 | An operator's YubiKey, `--type tagpq` (0.6, the default) | `age1tagpq1…`, ML-KEM-768 and P-256 | yes |
 | An offline identity, `age-keygen -pq` | `age1pq1…`, ML-KEM-768 and X25519 | yes |
-| A node installed before sealed identities: its TPM's key (age-plugin-tpm) | `age1tag1…`, P-256 (`p256tag`) | no, and no TPM plugin offers one yet |
+| A node installed before sealed identities: its TPM's key (age-plugin-tpm) | `age1tag1…`, P-256 (`p256tag`, `p256tagv2` from age 1.4) | no, and no TPM plugin offers one yet |
 | A node: `age-keygen -pq`, sealed by its TPM (systemd-creds) | `age1pq1…`, ML-KEM-768 and X25519 | yes |
 
 `avc secrets pq` reports every `.age` file under `secrets/` whose header has a stanza that is not post-quantum, and every node recipient (`secrets/recipients/`) and master recipient (`secrets/.master-recipients`) that is not `age1pq1` or `age1tagpq1`. It reads headers only and asks for no key. It only reports, and `avc secrets check` ends with a one-line count; `avc secrets pq --strict` fails on any, for a site that has finished.

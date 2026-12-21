@@ -2,7 +2,7 @@
 
 The files are real: age encrypts them, to a classical X25519 key, to a native
 post-quantum one (`age-keygen -pq`), and to the agenix fixture's TPM recipient (P-256,
-`p256tag`). Where age-inspect is on the PATH, the verdict is held to its own.
+`p256tag`, or `p256tagv2` from age 1.4). Where age-inspect is on the PATH, the verdict is held to its own.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ def encrypt(recipient: str, *flags: str) -> bytes:
 @pytest.fixture
 def keys(tmp_path):
     return {
-        "classic": keygen(tmp_path / "classic.txt"),
+        "classic": keygen(tmp_path / "classic.txt", "-pq=false"),
         "pq": keygen(tmp_path / "pq.txt", "-pq"),
     }
 
@@ -70,7 +70,7 @@ def test_a_tpm_recipient_and_what_is_rekeyed_to_it_are_classical(tmp_path):
     recipient = (fixture / "secrets/recipients/node1.pub").read_text().strip()
     assert pq.recipient_postquantum(recipient) == "no"
     # What Go age writes for it, as `agenix rekey` and avc's runner now do.
-    assert pq.stanza_types(encrypt(recipient)) == ["p256tag"]
+    assert pq.stanza_types(encrypt(recipient)) in (["p256tag"], ["p256tagv2"])
     # What rage wrote for the committed files, grease and all.
     for f in (fixture / "secrets/rekeyed/node1").rglob("*.age"):
         assert pq.stanza_types(f.read_bytes()) == ["p256tag"], f

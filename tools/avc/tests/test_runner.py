@@ -64,7 +64,8 @@ def scratch(monkeypatch):
 
 
 def keygen(path: Path) -> str:
-    subprocess.run(["age-keygen", "-o", str(path)], check=True, capture_output=True)
+    """A classical X25519 key, which age 1.4's age-keygen no longer makes by default."""
+    subprocess.run(["age-keygen", "-pq=false", "-o", str(path)], check=True, capture_output=True)
     return subprocess.run(["age-keygen", "-y", str(path)], check=True, capture_output=True, text=True).stdout.strip()
 
 

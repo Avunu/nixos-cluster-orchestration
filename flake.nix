@@ -555,7 +555,7 @@
               # Secrets: rekey, edit, view (modules/secrets.nix).
               self'.packages.agenix
               ages.age-plugin-yubikey
-              pkgs.age-plugin-tpm
+              ages.age-plugin-tpm
               pkgs.nomad
               pkgs.juicefs
               pkgs.jq
@@ -1212,14 +1212,14 @@
               }
             );
             # The fresh files' stanza renamed to one age-plugin-tpm does not know, as age
-            # 1.4's `p256tagv2` is to age-plugin-tpm 1.0.1.
+            # 1.4's `p256tagv2` was to age-plugin-tpm 1.0.1. Either name an age writes.
             age-unreadable-stanza = detach (
               _:
               ageCompat {
                 mutant = "rekeyed-now-decrypts";
                 rewrite = {
-                  from = "p256tag";
-                  to = "p256tagv2";
+                  from = "p256tag\\(v2\\)\\?";
+                  to = "p256tagv3";
                 };
               }
             );
