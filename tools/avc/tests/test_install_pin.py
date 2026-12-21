@@ -255,7 +255,7 @@ from pathlib import Path
 from avc.flows import boot
 with boot.staging(Path("/extra"), Path("/keys")) as opts:
     installer = boot.Installer(os.environ["IH_TARGET"], opts, Path({str(world.root / "control")!r}))
-    installer.run("age-plugin-tpm --generate")
+    installer.run("cluster-age-identity new /run/identity.cred")
     assert "NIX_SSHOPTS" not in os.environ
     env = dict(os.environ, NIX_SSHOPTS=" ".join(installer.opts))
     subprocess.run(["ssh", *env["NIX_SSHOPTS"].split(), installer.target, "nix-daemon", "--stdio"], env=env, check=True)
@@ -275,7 +275,7 @@ with boot.staging(Path("/extra"), Path("/keys")) as opts:
     connections = world.ran("ssh")
     to_target = [c for c in connections if f"root@{HOST}" in c["argv"]]
     # avc's first connection, nixos-anywhere's two, the hook's two.
-    assert [c["argv"][c["argv"].index(f"root@{HOST}") + 1].split()[0] for c in to_target] == ["s=;", "kexec", "--", "age-plugin-tpm", "nix-daemon"]
+    assert [c["argv"][c["argv"].index(f"root@{HOST}") + 1].split()[0] for c in to_target] == ["s=;", "kexec", "--", "cluster-age-identity", "nix-daemon"]
     for c in to_target:
         options = pinned_options(c["argv"])
         assert options["UserKnownHostsFile"] == known_hosts, c

@@ -12,7 +12,6 @@
 #   secrets/.master-recipients                            who every `.age` above is encrypted to
 #   secrets/rekeyed/<node>/                               agenix-rekey's localStorageDir
 #   secrets/recipients/<node>.pub                         the node's age recipient
-#   secrets/identities/<node>.age                         an age-plugin-tpm node's identity file
 #
 # A `.age` file is encrypted to the operators' master identities and to nothing else:
 # no node can read it. `agenix rekey` re-encrypts what a node reads to that node's
@@ -21,15 +20,8 @@
 # node's closure carries. A file with `secret = false` is committed as it is, beside
 # the ciphertexts, which is why no public file may be named `<something>.age`.
 #
-# A node whose recipient is `age1tag1…` (installed before identities were sealed,
-# modules/secrets.nix `identityKind`) has an identity file: what `age-plugin-tpm
-# --generate` wrote on that node's TPM at install, a handle to a key the TPM holds, and
-# useless on any other machine. The node keeps it on its encrypted disk
-# (`cluster.secrets.identityPath`). The copy here is encrypted to the master identities
-# like every `.age` file, and is what a reinstall on the same machine puts back, so that
-# nothing has to be rekeyed. No generator makes it and no node is given it. A node whose
-# identity is sealed by its TPM (`age1pq1…`) has none here: the sealed credential is on
-# the node and nowhere else.
+# A node's identity is not in the repository at all: it is sealed by the node's TPM,
+# on the node and nowhere else (modules/secrets.nix), and its recipient is `age1pq1…`.
 #
 # `.validation-hash` is the generator's `validationHash` (modules/secrets.nix) as it was
 # when the generator last ran, one line, in the clear; a generator without `validation`
@@ -81,7 +73,6 @@
   recipient = dir: machine: dir + "/secrets/recipients/${machine}.pub";
   # Relative to `dir`: what the install writes.
   recipientStoredAs = machine: "secrets/recipients/${machine}.pub";
-  identityStoredAs = machine: "secrets/identities/${machine}.age";
 
   runtimeDir = "/run/secrets";
   partitioningDir = "/run/partitioning-secrets";

@@ -204,42 +204,48 @@ let
 
     # ── how it gets there ───────────────────────────────────────────────────
     {
-      name = "a node decrypts with its TPM identity and nothing else, from files rekeyed into the repository";
+      name = "a node decrypts with its sealed identity and nothing else, from files rekeyed into the repository";
       ok =
         c.age.identityPaths == [ c.cluster.secrets.identityPath ]
         && c.age.rekey.storageMode == "local"
-        && lib.all (p: lib.elem p (map lib.getName c.age.rekey.agePlugins)) [
-          "age-plugin-tpm"
-          "age-plugin-yubikey"
-        ]
-        # One age for either kind of identity (lib/age.nix): the plugin, and systemd-creds.
+        # The operators' YubiKeys need their plugin; a node's `age1pq1` key needs none.
+        && map lib.getName c.age.rekey.agePlugins == [ "age-plugin-yubikey" ]
+        # The node's own age (lib/age.nix): systemd-creds for the sealed identity, no plugin.
         && lib.hasSuffix "-cluster-node-age/bin/age" c.age.ageBin
         && c.age.ageBin == real.config.age.ageBin;
     }
     {
-      # A site holds both kinds and moves one node at a time (docs/security/encryption.md, "Post-quantum").
-      name = "the identity's kind follows the committed recipient: a new node's and an age1pq1 one's is sealed by the TPM, an age-plugin-tpm one's stays";
+      name = "a node's identity is the one sealed by its TPM, before and after its install";
       ok =
         let
-          s = cfg: { inherit (cfg.cluster.secrets) identityKind identityPath; };
-          pq =
-            (real.extendModules {
-              modules = [ { age.rekey.hostPubkey = lib.mkForce agenixFixture.pqRecipient; } ];
-            }).config;
+          s = cfg: cfg.cluster.secrets.identityPath;
         in
-        s c == {
-          identityKind = "sealed";
-          identityPath = "/var/lib/cluster-secrets/identity.cred";
-        }
-        && s pq == s c
-        &&
-          s real.config == {
-            identityKind = "tpm";
-            identityPath = "/var/lib/cluster-secrets/identity.txt";
-          }
-        && c.cluster.secrets.export.identityKind == "sealed"
+        s c == "/var/lib/cluster-secrets/identity.cred"
+        && s real.config == s c
+        && lib.hasPrefix "age1pq1" real.config.age.rekey.hostPubkey
         && c.cluster.secrets.export.sealedIdentityPath == "/var/lib/cluster-secrets/identity.cred"
-        && real.config.cluster.secrets.export.identityPath == "/var/lib/cluster-secrets/identity.txt";
+        && !(c.cluster.secrets.export ? identityKind)
+        && !(c.cluster.secrets.export ? identityStoredAs);
+    }
+    {
+      # library 5.x took an age-plugin-tpm key; this one would decrypt nothing with it
+      # (docs/security/encryption.md, "Post-quantum").
+      name = "a node whose recipient is an age-plugin-tpm key (age1tag1) is refused, naming the way off it";
+      ok =
+        let
+          tag =
+            (real.extendModules {
+              modules = [
+                {
+                  age.rekey.hostPubkey = lib.mkForce "age1tag1qv42r8p30xkamqah76xqqdyffj0ttemvxlkpykzedvt2ujwmwxh7y3h2ne5";
+                }
+              ];
+            }).config;
+          refused = lib.filter (lib.hasInfix "not a sealed post-quantum identity") (failed tag);
+        in
+        lib.length refused == 1
+        && lib.hasInfix "avc boot identity node1 --pq" (lib.head refused)
+        && !(lib.any (lib.hasInfix "not a sealed post-quantum identity") (failed real.config));
     }
     {
       # The node's age opens a sealed identity by its name (lib/age.nix).

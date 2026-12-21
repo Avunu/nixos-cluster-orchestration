@@ -143,8 +143,7 @@ let
         machine = "target";
         recipient = null;
         recipientStoredAs = "secrets/recipients/target.pub";
-        identityStoredAs = "secrets/identities/target.age";
-        inherit (nodes.target.cluster.secrets) identityPath identityKind sealedIdentityPath;
+        inherit (nodes.target.cluster.secrets) identityPath sealedIdentityPath;
         masterIdentities = [
           {
             identity = "/root/master-identity.txt";
