@@ -19,6 +19,9 @@
   verifiedApps ? backupApps,
   # Samba DCs (modules/kinds/samba-dc.nix), whose health the node reports.
   sambaDcApps ? [ ],
+  # Apps whose browser tests run on a timer (modules/app-e2e.nix):
+  # [{ app; failingFor; staleAfter; }], each as its schedule allows.
+  e2eApps ? [ ],
   # Apps whose local state goes to topology.backup.state (modules/state-backup-core.nix),
   # and how old the newest such backup may be: a few runs of its schedule.
   stateBackupApps ? [ ],
@@ -783,6 +786,41 @@ in
           summary = "${app}: the Samba DC health check has never reported";
         }
       ) sambaDcApps;
+    }
+    {
+      # From each app's browser tests (modules/app-e2e.nix): the node the app runs
+      # on alone reports it. One rule per app, as each has its own schedule.
+      name = "e2e";
+      rules = lib.concatMap (e: [
+        (rule {
+          alert = "E2EFailing";
+          labels.app = e.app;
+          # 0 until the next run passes: `for` a little over one interval is two
+          # failed runs in a row.
+          expr = ''cluster_e2e_last_run_success{app="${e.app}"} == 0'';
+          for = e.failingFor;
+          severity = "critical";
+          summary = "${e.app}: its production browser tests fail";
+          description = "`nixos-container run ${e.app} -- journalctl -u e2e-${e.app}` says which test and why; the report and traces are in the container under /var/lib/e2e/${e.app}/runs/latest-failure (`cluster-e2e-report ${e.app}`).";
+        })
+        (rule {
+          alert = "E2EStale";
+          labels.app = e.app;
+          expr = ''time() - max(cluster_e2e_last_run_timestamp_seconds{app="${e.app}"}) > ${toString e.staleAfter}'';
+          for = "10m";
+          severity = "warning";
+          summary = "${e.app}: its browser tests have not reported for {{ $value | humanizeDuration }}";
+          description = "`nixos-container run ${e.app} -- systemctl status e2e-${e.app}.timer e2e-${e.app}`; a run that cannot start reports nothing.";
+        })
+        (rule {
+          alert = "E2ENeverRan";
+          labels.app = e.app;
+          expr = ''absent(cluster_e2e_last_run_timestamp_seconds{app="${e.app}"})'';
+          for = "${toString (e.staleAfter / 60)}m";
+          severity = "warning";
+          summary = "${e.app}: its browser tests have never reported";
+        })
+      ]) e2eApps;
     }
     {
       # The log pipeline (modules/logging.nix -> modules/logging-server.nix).

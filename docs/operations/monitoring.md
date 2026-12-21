@@ -27,6 +27,8 @@ Setup, once:
 2. Create an API token with the Email Sending permission only, and run `avc secrets set alerting/cf-email-token`.
 3. After the deploy, run `cluster-alert-test` on any node. It fires a real alert through the whole path, which resolves by itself after 5 minutes.
 
+An app with [browser tests](../reference/kinds.md#browser-tests) reports each run: `E2EFailing`, `E2EStale` and `E2ENeverRan` alert on it, and the **Browser Tests** dashboard shows it.
+
 A weekly report emails each app's last backup, rehearsal and repository check. It is a positive signal: if it stops arriving, that tells you something.
 
 | Alert | Severity | Means |
@@ -98,6 +100,9 @@ A weekly report emails each app's last backup, rehearsal and repository check. I
 | `AuthentikDown` | critical | A directory's authentik is not ready, so no app can sign its users in. |
 | `SambaDCHealthStale` | warning | The Samba DC health check has not run. |
 | `SambaDCHealthNeverRan` | warning | The Samba DC health check has never reported. |
+| `E2EFailing` | critical | An app's production browser tests have failed for `e2e.failingFor` (two runs in a row by default). |
+| `E2EStale` | warning | An app's browser tests have not reported for `e2e.staleAfter`. |
+| `E2ENeverRan` | warning | An app's browser tests have never reported. |
 | `StateBackupStale` | warning | An app's state has not reached the state backup target for 4 hours (`backup.state.staleHours`). |
 | `StateBackupNeverRan` | warning | An app's state has never reached the state backup target. |
 | `StateReplicaLagging` | warning | A node's copy of an app's local state is over 10 minutes behind the running one. |

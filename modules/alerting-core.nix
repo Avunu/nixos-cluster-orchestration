@@ -28,6 +28,7 @@ let
       backupApps
       verifiedApps
       sambaDcApps
+      e2eApps
       stateBackupApps
       stateBackupStaleHours
       ;
@@ -325,6 +326,11 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = "Samba DCs whose health check must keep reporting.";
+    };
+    e2eApps = lib.mkOption {
+      type = lib.types.listOf lib.types.attrs;
+      default = [ ];
+      description = "[{ app; failingFor; staleAfter; }]: apps whose browser tests run on a timer (modules/app-e2e.nix).";
     };
     appProbes = lib.mkOption {
       type = lib.types.listOf (lib.types.attrsOf lib.types.str);

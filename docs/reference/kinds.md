@@ -1,6 +1,6 @@
 ---
 title: "Kinds"
-description: "An app file and the kinds that fill it in: an app's files, its database, WordPress, Rakazo, mail, the directory, and adding an app."
+description: "An app file and the kinds that fill it in: an app's files, its database, WordPress, Rakazo, mail, the directory, browser tests, and adding an app."
 order: 3
 ---
 
@@ -36,7 +36,7 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 
 The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix), [rakazo-nix](https://github.com/Avunu/rakazo-nix) and [autocraft-nix](https://github.com/Avunu/autocraft-nix). Your project flake supplies the `package`, except for `rakazo` and `autocraft`, which build their own, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
-Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a sambaDc app>"; redirectUris = [ ... ]; }` makes any app a client of that directory's authentik. `enable = false;` keeps a file without deploying it.
+Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a sambaDc app>"; redirectUris = [ ... ]; }` makes any app a client of that directory's authentik. `e2e` runs the project's [browser tests](#browser-tests) on a timer (the `odoo` kind). `enable = false;` keeps a file without deploying it.
 
 ## An app's files
 
@@ -275,6 +275,32 @@ The `sambaDc` kind is the site's directory: a Samba Active Directory domain cont
 - **Health.** Every node checks the DCs it runs every 15 minutes: the DC's KDC and LDAP server are running, and authentik answers ready. `SambaDCDown`, `AuthentikDown`, `SambaDCHealthStale` and `SambaDCHealthNeverRan` alert on it.
 
 `checks.samba-dc` checks the wiring. `checks.samba-dc-container` runs the fixture's directory in a NixOS container: the domain provisions under nspawn, the Administrator gets a ticket and LDAPS presents a certificate valid for the DC's name, authentik syncs the declared user and group and has Grafana's application, the health check and the backup's export work from the host, and a restart keeps the provisioned domain.
+
+## Browser tests
+
+An app whose project keeps a Playwright suite can run its `@prod` tests on a timer, inside its own container ([modules/app-e2e.nix](../../modules/app-e2e.nix)). Today only the `odoo` kind supports it: odoo-nix's `services.odoo-nix.e2e` runs the suite, and its [browser tests guide](https://github.com/Avunu/odoo-nix/blob/main/docs/development/browser-tests.md) covers the project side.
+
+```nix
+# apps/shop.nix
+{ inputs, ... }:
+{
+  odoo = { … };
+  e2e = {
+    enable = true;
+    package = inputs.my-odoo-project.packages.x86_64-linux.e2e;
+    # schedule = "*:0/30"; grep = "@prod"; block = [ "analytics.example" ];
+  };
+  resources.memoryMB = 4096 + 768; # Chromium, during a run
+}
+```
+
+- **Nothing goes through the tunnel.** The suite opens `https://<hostname>`. The browser and the test process resolve that name to a TLS listener on the container's own loopback (its network is private, so each app has its own `127.0.0.1:443`). That listener serves the same nginx locations as the tunnel's socket. Redirects, Secure cookies and the app's idea of its own URL are therefore production's, and Cloudflare sees no request.
+- **The sign-in.** `<app>-e2e/env` is a prompted secret, mounted at `/run/secrets/e2e-env`. It holds `VAR=value` lines for the user the tests sign in as: for odoo-nix, `E2E_SYNTHETIC_LOGIN`, `E2E_SYNTHETIC_PASSWORD` and `E2E_SYNTHETIC_TOTP`. Make that user in the app with the least role the tests need, give it an authenticator app, and run `avc secrets set <app>-e2e/env` before the deploy. `secret = false` runs without one.
+- **The results.** Each run writes metrics in the container. Every minute the node copies them to node_exporter as `cluster_e2e_last_run_success`, `cluster_e2e_last_run_timestamp_seconds`, `cluster_e2e_last_run_duration_seconds` and `cluster_e2e_tests`, each with an `app` label, only from the node the app runs on. `E2EFailing` (critical) fires after `failingFor` (35 minutes by default: two failed runs in a row at the default schedule). `E2EStale` fires after `staleAfter` seconds without a run, and `E2ENeverRan` if the app has never reported. The **Browser Tests** Grafana dashboard shows each app's last run, pass/fail over time and the runs' journal lines.
+- **A failure, in detail.** The journal (`nixos-container run <app> -- journalctl -u e2e-<app>`) names the test, the step and the assertion. A failed run's HTML report and traces are kept in the container for seven days. `cluster-e2e-report <app>`, on the node running the app, copies the latest one out: open it with `npx playwright show-report <dir>/latest-failure/playwright-report`, or a `trace.zip` at trace.playwright.dev.
+- **Previews.** A preview slot copies the option, but not the schedule, the secret or the alerts.
+
+`checks.app-e2e` checks the wiring and the metrics copy. odoo-nix's `nginx` VM test runs a suite through the loopback listener.
 
 ## Adding an app
 

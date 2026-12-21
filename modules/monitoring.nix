@@ -53,11 +53,12 @@ in
   # /var/lib/nixos-containers is left for a human.
   system.activationScripts.prune-app-metrics = ''
     known=" ${lib.concatStringsSep " " known} "
-    for f in ${textDir}/cluster_app_deploy_*.prom ${textDir}/cluster_backup_*.prom; do
+    for f in ${textDir}/cluster_app_deploy_*.prom ${textDir}/cluster_backup_*.prom ${textDir}/cluster_e2e_*.prom; do
       [ -e "$f" ] || continue
       b=''${f##*/}
       case "$b" in
         cluster_app_deploy_*) app=''${b#cluster_app_deploy_}; app=''${app%.prom} ;;
+        cluster_e2e_*) app=''${b#cluster_e2e_}; app=''${app%.prom} ;;
         *) app=''${b#cluster_backup_}; app=''${app%_*.prom} ;;
       esac
       case "$known" in
