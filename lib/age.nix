@@ -2,7 +2,7 @@
 #
 #   ages = import ./age.nix { inherit pkgs; };
 #   ages.rekey                 # Go age with age-plugin-yubikey: agenix-rekey's
-#   ages.operator              # the same and age-plugin-tpm: avc's
+#   ages.operator              # the same, for avc
 #   ages.age-plugin-yubikey    # 0.6.0, ahead of the nixpkgs pin
 #   ages.node { }              # a node's: `age` (its ageBin) and `cluster-age-identity`
 #
@@ -14,9 +14,12 @@
 # age-plugin-yubikey 0.6.0 is overridden here instead of bumping nixpkgs: it is the
 # release that makes and reads a hybrid (ML-KEM-768 + P-256, `age1tagpq1`) identity on a
 # YubiKey and writes the longer `AGE-PLUGIN-YUBIKEY-1..` identity files, and the nixpkgs
-# revision that has it also has age 1.4 and rage 0.13, whose `p256tagv2` stanzas
-# age-plugin-tpm 1.0.1 cannot read (checks.age-compat). Drop the override once the
-# pin carries 0.6.0 and that check passes on it.
+# revision that has it also has age 1.4. Drop the override once the pin carries 0.6.0
+# and checks.age-compat passes on it.
+#
+# No TPM plugin anywhere: a node's identity is an `age1pq1` one sealed by its TPM with
+# systemd-creds (`node` below), which age reads as a plain key once the wrapper has
+# opened it. age-plugin-tpm's classical `age1tag1` keys are not supported.
 { pkgs }:
 let
   inherit (pkgs) lib;
@@ -43,7 +46,7 @@ rec {
 
   # What `agenix rekey`, `edit` and `view` run (lib/mk-cluster.nix, agenix-rekey's
   # `agePackage`): the master identities are YubiKeys, and a node's recipient is
-  # `age1tag1` (age-plugin-tpm's P-256 key), which Go age encrypts to with no plugin.
+  # `age1pq1`, which Go age encrypts to with no plugin.
   # The wrapper puts the plugin first on PATH, ahead of an older one the operator has
   # installed, which could not read a 0.6.0 identity file.
   # agenix-rekey runs it by `lib.getExe`, which wants a mainProgram the wrapper lacks.
@@ -51,23 +54,18 @@ rec {
     pkgs.age.withPlugins (_: [ age-plugin-yubikey ])
   );
 
-  # avc's (lib/avc.nix): the same, and a node's plugin beside the operators'.
-  operator = lib.addMetaAttrs { mainProgram = "age"; } (
-    pkgs.age.withPlugins (ps: [
-      age-plugin-yubikey
-      ps.age-plugin-tpm
-    ])
-  );
+  # avc's (lib/avc.nix): the same age as `agenix rekey`'s, so the two never disagree.
+  operator = rekey;
 
   # A node's (modules/secrets.nix, `ageBin`), and what an install and `avc boot identity`
   # copy to the machine to make its identity (lib/avc.nix):
   #
-  #   bin/age                    age, with age-plugin-tpm. An identity file whose name ends
+  #   bin/age                    age, with no plugin. An identity file whose name ends
   #                              in `.cred` is a post-quantum identity sealed by this
   #                              machine's TPM: the wrapper opens it with `systemd-creds
   #                              decrypt` and hands it to age through a pipe, so its
   #                              plaintext is never a file. Any other identity is given to
-  #                              age as it is (an age-plugin-tpm handle, a plain key).
+  #                              age as it is (a plain key).
   #   bin/cluster-age-identity   `new <path.cred>`: a new `age-keygen -pq` identity
   #                              (ML-KEM-768 + X25519), sealed to this machine's TPM at
   #                              <path.cred>; prints its `age1pq1` recipient.
@@ -78,10 +76,10 @@ rec {
   # derives and releases only to a caller on this TPM, so the file is useless on any
   # other machine and holds nothing a quantum computer could open. Not `host+tpm2`:
   # the install seals it in the installer, whose /var/lib/systemd/credential.secret is
-  # gone with the installer. Bound to no PCR, as age-plugin-tpm's key is: PCR 7 moves
-  # when the node enrolls its own Secure Boot keys after the install, and at firmware
-  # and Secure Boot changes, and a PCR-bound identity would stop decrypting at each.
-  # Root on the running node can open it, as root can use the plugin's key.
+  # gone with the installer. Bound to no PCR: PCR 7 moves when the node enrolls its own
+  # Secure Boot keys after the install, and at firmware and Secure Boot changes, and a
+  # PCR-bound identity would stop decrypting at each. Root on the running node can open
+  # it.
   #
   # `tpm2Pcrs` is for the mutant that proves the test sees a PCR binding
   # (tests/secrets-tpm.nix); nothing else sets it.
@@ -91,7 +89,7 @@ rec {
       tpm2Pcrs ? "",
     }:
     let
-      age = pkgs.age.withPlugins (ps: [ ps.age-plugin-tpm ]);
+      inherit (pkgs) age;
       # Embedded in the credential and checked when it is opened: a credential sealed
       # for something else is not taken for an identity.
       name = "cluster-secrets-identity";

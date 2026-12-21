@@ -6,9 +6,11 @@
 #                                       real site keeps on a YubiKey and never in a file
 #   tpm/tpm2-00.permall                 a software TPM's state (swtpm), which a test VM
 #                                       started on it gets as its TPM
-#   tpm/identity.txt                    that TPM's age identity
-#                                       (`age-plugin-tpm --generate`, run in a VM on it)
-#   secrets/recipients/node1.pub        its recipient (`age-plugin-tpm --convert`)
+#   pq/identity.txt, pq/recipient.pub   node1's post-quantum identity (`age-keygen -pq`,
+#                                       age 1.3), which the test seals with that TPM at
+#                                       node1's first boot (`cluster-age-identity seal`),
+#                                       and its `age1pq1` recipient
+#   secrets/recipients/node1.pub        that recipient, as an install commits it
 #   secrets/shared/canary/value.age,
 #   secrets/per-machine/node1/wg-ctrl/private.age
 #                                       two secrets, each `age -e -r <master.pub>`: the
@@ -17,8 +19,6 @@
 #   secrets/per-machine/node1/wg-ctrl/public
 #                                       the public half, as in tests/fixtures
 #   secrets/rekeyed/node1/              what `agenix rekey` made of the two for node1
-#   pq/identity.txt, pq/recipient.pub   a post-quantum key (`age-keygen -pq`, age 1.3),
-#                                       an `age1pq1` recipient a node does not have yet
 #   pq/tagtest.pub                      the fixed `age1tagpq1` (ML-KEM-768 + P-256)
 #                                       recipient of age's own test plugin, which
 #                                       `age -d -j tagtest` decrypts (age 1.3's
@@ -40,7 +40,6 @@
   masterIdentity = ./master-identity.txt;
   masterIdentityAt = "/build/master-identity.txt";
   masterPubkey = builtins.replaceStrings [ "\n" ] [ "" ] (builtins.readFile ./master.pub);
-  tpmIdentity = ./tpm/identity.txt;
   tpmState = ./tpm/tpm2-00.permall;
   canaryValue = "CANARY-agenix-fixture";
   pqIdentity = ./pq/identity.txt;

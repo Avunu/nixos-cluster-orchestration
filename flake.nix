@@ -303,8 +303,8 @@
               // args
             );
 
-          # A secret's whole way to a node, with an age-plugin-tpm identity or (`sealed`) a
-          # post-quantum one sealed by the TPM (tests/secrets-tpm.nix).
+          # A secret's whole way to a node, whose post-quantum identity is sealed by its
+          # TPM (tests/secrets-tpm.nix).
           secretsTpm =
             args:
             import ./tests/secrets-tpm.nix (
@@ -321,7 +321,7 @@
               // args
             );
 
-          # A fresh rekey decrypted by the fixture node's age plugin, and one to post-quantum
+          # A fresh rekey decrypted by the fixture node's own age, and one to post-quantum
           # recipients (tests/age-compat.nix).
           ageCompat =
             args:
@@ -555,7 +555,6 @@
               # Secrets: rekey, edit, view (modules/secrets.nix).
               self'.packages.agenix
               ages.age-plugin-yubikey
-              pkgs.age-plugin-tpm
               pkgs.nomad
               pkgs.juicefs
               pkgs.jq
@@ -957,18 +956,16 @@
           );
 
           # The real path, with a software TPM: a master-encrypted secret, rekeyed by
-          # agenix-rekey's own app and by avc's runner to a node's TPM recipient, decrypted
-          # at boot by that TPM and by no other, and what a node that could not decrypt
-          # looks like (tests/secrets-tpm.nix).
+          # agenix-rekey's own app and by avc's runner to a node's post-quantum (`age1pq1`)
+          # recipient, whose identity is sealed by its TPM with systemd-creds during the
+          # test; decrypted at activation and at boot through the node's own age, bound to
+          # no PCR, opened by no other TPM, and what a node that could not decrypt looks
+          # like (tests/secrets-tpm.nix).
           checks.secrets-tpm = detach (_: secretsTpm { });
-          # The same for a node whose identity is post-quantum (`age1pq1`) and sealed by its
-          # TPM with systemd-creds: sealed during the test, decrypted at activation and at
-          # boot through the node's own age, bound to no PCR, and opened by no other TPM.
-          checks.secrets-tpm-sealed = detach (_: secretsTpm { sealed = true; });
 
-          # What `agenix rekey` and avc write at this lock, decrypted on the fixture node's
-          # software TPM by that node's own `ageBin`, and what is committed too: an age or
-          # plugin bump that changes the stanza between them fails here, not on a node. And
+          # What `agenix rekey` and avc write at this lock, decrypted by the fixture node's
+          # own `ageBin`, and what is committed too: an age bump that changes the stanza
+          # between the operator's age and the node's fails here, not on a node. And
           # `agenix rekey` to the two post-quantum recipients (tests/age-compat.nix).
           checks.age-compat = detach (_: ageCompat { });
 
@@ -1193,8 +1190,6 @@
           legacyPackages.fixtures.secrets-tpm-rekeyed = (secretsTpm { }).rekeyed;
           # The same site rekeyed by avc's runner, which the test then decrypts on the TPM.
           legacyPackages.fixtures.secrets-tpm-avc-rekeyed = (secretsTpm { }).avcRekeyed;
-          # tests/fixtures/agenix-pq's node1, whose recipient is `age1pq1`.
-          legacyPackages.fixtures.secrets-tpm-sealed-rekeyed = (secretsTpm { sealed = true; }).rekeyed;
 
           # Named mutants: one control removed, and the assertion that must flip
           # (tests/lib/control.py). Not in `checks`, so they add nothing to `nix flake
@@ -1206,20 +1201,19 @@
             sealed-identity-pcr-bound = detach (
               _:
               secretsTpm {
-                sealed = true;
                 sealPcrs = "7";
                 mutant = "sealed-identity-bound-to-no-pcr";
               }
             );
-            # The fresh files' stanza renamed to one age-plugin-tpm does not know, as age
-            # 1.4's `p256tagv2` is to age-plugin-tpm 1.0.1.
+            # The fresh files' stanza renamed to one the node's age does not know, as a
+            # new stanza type from an operator's newer age would be.
             age-unreadable-stanza = detach (
               _:
               ageCompat {
                 mutant = "rekeyed-now-decrypts";
                 rewrite = {
-                  from = "p256tag";
-                  to = "p256tagv2";
+                  from = "mlkem768x25519";
+                  to = "mlkem768x25519v2";
                 };
               }
             );

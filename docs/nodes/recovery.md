@@ -94,14 +94,14 @@ The node halts at every boot until the secret is back; each attempt needs a powe
 
 ## The node's age key is gone
 
-The TPM was cleared or replaced, or the node's identity (`/var/lib/cluster-secrets/identity.cred`, or `identity.txt` on an age-plugin-tpm node) was lost from the disk. The node boots (on its TPM slot if the TPM is the same, on the recovery key if not) and decrypts none of its secrets: `cluster-secrets.service` fails, `SecretsMissing` fires, Nomad's agent is held, and the pull loop can't fetch a private repository without its token. SSH still works.
+The TPM was cleared or replaced, or the node's identity (`/var/lib/cluster-secrets/identity.cred`) was lost from the disk. The node boots (on its TPM slot if the TPM is the same, on the recovery key if not) and decrypts none of its secrets: `cluster-secrets.service` fails, `SecretsMissing` fires, Nomad's agent is held, and the pull loop can't fetch a private repository without its token. SSH still works.
 
 ```sh
 avc boot identity <node>
 avc deploy break-glass <node>
 ```
 
-`avc boot identity` does on the running node what the install does in the installer, over your ordinary SSH to the node: the host key is checked against your own `known_hosts`, and a node that is not in it, or whose key changed, is refused. A new recipient is shown and confirmed as at an install, before the node, the repository or a secret is touched (`-y` does not answer; no terminal, no new identity). If the node's sealed identity is still there and its TPM opens it, it is kept, and nothing changes unless an earlier run stopped after writing its recipient to the working tree: then the rekey and the pull request that run did not get to are finished; for an age-plugin-tpm node whose TPM still holds the key the repository's identity file names, it puts that file back and nothing else changes: the secrets decrypt at the next activation. Otherwise it seals a new post-quantum identity with the TPM, on the node, commits the recipient, rekeys everything the node reads (one YubiKey touch per secret) and opens the pull request. The node holds no secret until a closure built from that tree is on it, and can't pull one, so `avc deploy break-glass <node>` builds on your machine and switches the node over SSH. If the TPM changed, the disk's TPM slot went with it: `avc boot bind <node> --replace --recovery-key`.
+`avc boot identity` does on the running node what the install does in the installer, over your ordinary SSH to the node: the host key is checked against your own `known_hosts`, and a node that is not in it, or whose key changed, is refused. A new recipient is shown and confirmed as at an install, before the node, the repository or a secret is touched (`-y` does not answer; no terminal, no new identity). If the node's sealed identity is still there and its TPM opens it, it is kept, and nothing changes unless an earlier run stopped after writing its recipient to the working tree: then the rekey and the pull request that run did not get to are finished. Otherwise it seals a new post-quantum identity with the TPM, on the node, commits the recipient, rekeys everything the node reads (one YubiKey touch per secret) and opens the pull request. The node holds no secret until a closure built from that tree is on it, and can't pull one, so `avc deploy break-glass <node>` builds on your machine and switches the node over SSH. If the TPM changed, the disk's TPM slot went with it: `avc boot bind <node> --replace --recovery-key`.
 
 The old recipient's rekeyed files stay in the repository's history. They are encrypted to a key that no longer exists.
 
@@ -173,7 +173,7 @@ Before a machine goes back to the provider or is retired, while it is still your
 3. Power it off. It can't unlock again.
 4. At the firmware, clear the TPM and the Secure Boot keys. A copy of a header made before step 2 still carries a TPM slot, which opens only on this TPM with this PCR 7. Clearing ends that, and leaves such a copy the recovery key alone. It also destroys the node's age key, so what was rekeyed to it, at any commit, decrypts nowhere.
 5. From the provider's rescue, discard both whole disks (`blkdiscard /dev/nvme0n1`, then `nvme1n1`). The ESPs are plaintext and hold the initrd's SSH host key and the emergency password's hash.
-6. Take the node out of `nodes`, `git rm -r` its `secrets/per-machine/<node>`, `secrets/rekeyed/<node>`, `secrets/recipients/<node>.pub` and any `secrets/identities/<node>.age`, ship it, and push `AUDIT_TOKENS` again without it.
+6. Take the node out of `nodes`, `git rm -r` its `secrets/per-machine/<node>`, `secrets/rekeyed/<node>`, and `secrets/recipients/<node>.pub`, ship it, and push `AUDIT_TOKENS` again without it.
 
 `checks.boot-attack` shows that a cleared TPM withholds the disk key. The header wipe is `cryptsetup`'s own and is not in the VM tests.
 
