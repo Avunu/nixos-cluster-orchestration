@@ -4,7 +4,8 @@
 # the secrets file from one file per field, the settings, the three processes, sign-in,
 # webhook signatures and the backup). What can regress here unnoticed is the wiring:
 # that every field of the secrets file is a mounted secret the generators make, that the
-# tunnel reaches the dashboard, and that the state and its backup are the app's dataset.
+# tunnel reaches the dashboard, that the state and its backup are the app's dataset, and
+# that the repo status page is behind Access with its own token, or absent.
 #
 # Run: nix build .#checks.<system>.autocraft
 {
@@ -22,6 +23,9 @@ let
   extended = modules: (nodeSystem.extendModules { inherit modules; }).config;
   withSlots = extended [ { clusterApps.demo-autocraft.preview.slots = 1; } ];
   noTunnel = extended [ { clusterApps.demo-autocraft.tunnel.id = lib.mkForce ""; } ];
+  noStatus = extended [ { clusterApps.demo-autocraft.autocraft.repoStatus = lib.mkForce null; } ];
+  noStatusApp = noStatus.clusterApps.demo-autocraft;
+  rs = guest.services.craft-repo-status;
 
   messages = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
   refuses = cfg: needle: lib.any (lib.hasInfix needle) (messages cfg);
@@ -72,7 +76,7 @@ let
       name = "every field of the secrets file is the app's secret of that name, a file its generators make";
       ok =
         ac.secretFiles == lib.genAttrs fields (f: "/run/secrets/${f}")
-        && lib.sort lib.lessThan (lib.attrNames app.secrets) == lib.sort lib.lessThan fields
+        && lib.sort lib.lessThan (lib.attrNames noStatusApp.secrets) == lib.sort lib.lessThan fields
         && lib.all mounted fields
         && ac.secretsFile == null;
     }
@@ -97,10 +101,11 @@ let
     {
       name = "the tunnel reaches the dashboard on the container's loopback, public, probed at / (401 without a session)";
       ok =
-        app.tunnel.ingress == {
+        noStatusApp.tunnel.ingress == {
           "autocraft.example.com" = "http://127.0.0.1:3005";
         }
-        && app.tunnel.accessProtected == [ ]
+        && noStatusApp.tunnel.accessProtected == [ ]
+        && app.tunnel.ingress."autocraft.example.com" == "http://127.0.0.1:3005"
         && app.tunnel.probePath == "/"
         && app.service.port == 3005
         && app.tier == "monolith"
@@ -130,6 +135,44 @@ let
         "autocraft-periodic"
         "autocraft-repos"
       ];
+    }
+    {
+      name = "the repo status page: the tracked repos, the home owner first party, its own asked-for token, on loopback behind Access";
+      ok =
+        rs.enable
+        &&
+          rs.repos == [
+            "example-org/one"
+            "example-org/two"
+          ]
+        && rs.firstPartyOwners == [ "example-org" ]
+        &&
+          rs.categories == {
+            "example-org/one" = "library";
+          }
+        && rs.tokenFile == "/run/secrets/github-token"
+        && rs.listen.address == "127.0.0.1"
+        && rs.listen.port == 3006
+        &&
+          app.secrets.github-token == {
+            generator = "demo-autocraft-repo-status";
+            file = "github-token";
+          }
+        && gens.demo-autocraft-repo-status.share
+        && gens.demo-autocraft-repo-status.prompts.github-token.type == "hidden"
+        && gens.demo-autocraft-repo-status.prompts.github-token.persist
+        && app.tunnel.ingress."status.example.com" == "http://127.0.0.1:3006"
+        && app.tunnel.accessProtected == [ "status.example.com" ]
+        && guest.systemd.timers ? craft-repo-status-fetch
+        && guest.services.nginx.virtualHosts ? craft-repo-status;
+    }
+    {
+      name = "without repoStatus: no page, token, generator or Access hostname";
+      ok =
+        !noStatus.containers.demo-autocraft.config.services.craft-repo-status.enable
+        && !(noStatusApp.secrets ? github-token)
+        && !(noStatus.cluster.secrets.generators ? demo-autocraft-repo-status)
+        && !(noStatusApp.tunnel.ingress ? "status.example.com");
     }
     {
       name = "a preview slot is refused";

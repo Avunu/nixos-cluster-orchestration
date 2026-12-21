@@ -32,9 +32,9 @@
 # root on its node (docs/security/residual-risks.md), so an app that
 # runs its users' code belongs on a node of its own (`nomad.constraints`).
 #
-# What this asks of rakazo-nix: nixosModules.server, with services.rakazo-nix's
+# What this asks of rakazo-nix: nixosModules.server, with services.rakazo.server's
 # secretsFile, publicUrl, webSocketPath, signups, computers.provider,
-# computers.incus.maxComputers, computer.memory, extraSettings and package.
+# computers.incus.settings."limits.containers", computer.memory, settings and package.
 {
   inputs,
   lib,
@@ -45,11 +45,11 @@
 let
   inherit (lib) mkOption types;
 
-  # The web UI's socket (services.rakazo-nix.webSocketPath), where cloudflared reaches it.
+  # The web UI's socket (services.rakazo.server.webSocketPath), where cloudflared reaches it.
   # systemd creates it rakazo-web:rakazo-web 0660, in a directory of its own that is
   # rakazo-web's, 0750: the connector gets in through the group.
   webSocket = "/run/rakazo-web/web.sock";
-  # services.rakazo-nix.webPort's default. Nothing listens on it with the socket on; it is
+  # services.rakazo.server.webPort's default. Nothing listens on it with the socket on; it is
   # the Nomad service's port label only.
   webPort = 5173;
 
@@ -81,7 +81,7 @@ let
           type = types.ints.positive;
           default = 2;
           description = ''
-            How many bot computers run at once (`computers.incus.maxComputers`), and so
+            How many bot computers run at once (`computers.incus.settings."limits.containers"`), and so
             how much memory the app is given: `computers.memoryMB` for each, on top of the
             server's own.
           '';
@@ -99,7 +99,7 @@ let
           AUTH_PASSWORD_ENABLED = "true";
         };
         description = ''
-          Non-secret variables for the server (services.rakazo-nix.extraSettings), in
+          Non-secret variables for the server (services.rakazo.server.settings), in
           upstream's names. Secrets go in the app's secrets, never here: this is a Nix
           value and lands in the store.
         '';
@@ -140,7 +140,7 @@ in
 
             module = {
               imports = [ inputs.rakazo-nix.nixosModules.server ];
-              services.rakazo-nix = {
+              services.rakazo.server = {
                 enable = true;
                 # The five names the server reads, as an env file, from the app's secret.
                 secretsFile = "/run/secrets/env";
@@ -151,10 +151,10 @@ in
                   inherit (o.computers) provider;
                 }
                 // lib.optionalAttrs incus {
-                  incus.maxComputers = o.computers.max;
+                  incus.settings."limits.containers" = o.computers.max;
                 };
                 computer.memory = "${toString o.computers.memoryMB}m";
-                extraSettings = o.settings;
+                settings = o.settings;
               }
               // lib.optionalAttrs (o.package != null) { inherit (o) package; };
             };
