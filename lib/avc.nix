@@ -16,9 +16,10 @@
 }:
 let
   python = pkgs.python3;
-  # The operators' keys are YubiKeys and a node's is its TPM's (modules/secrets.nix): age
-  # finds a plugin on PATH, so the two come with the binary. Go age, as `agenix rekey`
-  # runs it, with age-plugin-yubikey 0.6.0 (lib/age.nix).
+  # The operators' keys are YubiKeys (modules/secrets.nix): age finds a plugin on PATH,
+  # so it comes with the binary. Go age, as `agenix rekey` runs it, with
+  # age-plugin-yubikey 0.6.0 (lib/age.nix). A node's key is an `age1pq1` one, which
+  # needs no plugin.
   ages = import ./age.nix { inherit pkgs; };
   age = ages.operator;
   cloudTofu = pkgs.opentofu.withPlugins (ps: [

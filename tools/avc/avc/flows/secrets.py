@@ -682,7 +682,7 @@ def postquantum(ctx: Ctx, strict: bool = False) -> None:
     ui.info(summary)
     ui.say(
         "operators: a hybrid YubiKey identity (`age-plugin-yubikey --generate --type tagpq`) for every key in "
-        "masterIdentities in one commit, then `avc secrets fix`. Nodes: an age-plugin-tpm recipient is P-256; "
-        "`avc boot identity <node> --pq` seals a post-quantum one with the node's TPM and rekeys to it, one node at a "
-        "time (docs, Post-quantum)"
+        "masterIdentities in one commit, then `avc secrets fix`. Nodes: an age-plugin-tpm recipient (`age1tag1`) is "
+        "P-256, and this library refuses it; move the node on library 5.x with `avc boot identity <node> --pq` "
+        "(docs, Post-quantum)"
     )

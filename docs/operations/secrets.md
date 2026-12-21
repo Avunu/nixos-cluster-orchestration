@@ -95,14 +95,14 @@ Beside a generator's files, `secrets/<scope>/<generator>/.validation-hash` recor
 | The rekey after any of the above | None |
 | `avc secrets reveal`, `avc boot bind --recovery-key`, `avc audit tokens`, `avc ci tokens` | One per value read (one per node for the tokens) |
 | `avc boot bind` | None: the node's own TPM slot authorises the new one |
-| `avc boot install` | Three for the partitioning secrets, and one per secret the new node is given (none of those when the machine's TPM still holds the identity in the repository, and they are already rekeyed) |
-| `avc boot identity` | For an age-plugin-tpm node, one for the identity file in the repository; and one per secret the node is given when a new identity is made |
+| `avc boot install` | Three for the partitioning secrets, and one per secret the new node is given |
+| `avc boot identity` | One per secret the node is given, when a new identity is made |
 | `avc cloud plan`, `avc cloud apply`, `avc cloud tofu` | One per credential: the state's passphrase, and up to six for the providers |
 | `avc secrets rekey` | One per secret a node lacks; a source that several nodes lack is decrypted once for all of them. An install rekeys by itself |
 | `avc secrets fix` | One per secret in the repository |
 | `avc secrets check`, `avc secrets inventory` | None |
 
-`agenix rekey` run by hand decrypts once per secret per node instead, which is why `avc secrets rekey` fills in the files first. Both encrypt with Go age (`lib/age.nix`), not agenix-rekey's default rage, which cannot encrypt to a post-quantum recipient; `checks.age-compat` holds what they write to what a node's age-plugin-tpm reads. `AVC_AGE_IDENTITY=<file>` puts an identity file before the flake's master identities, for a key the flake names only as a recipient: the offline one.
+`agenix rekey` run by hand decrypts once per secret per node instead, which is why `avc secrets rekey` fills in the files first. Both encrypt with Go age (`lib/age.nix`), not agenix-rekey's default rage, which cannot encrypt to a post-quantum recipient; `checks.age-compat` holds what they write to what a node's own age reads. `AVC_AGE_IDENTITY=<file>` puts an identity file before the flake's master identities, for a key the flake names only as a recipient: the offline one.
 
 agenix-rekey's own commands still work on a source, and none of them knows about generators or policy; follow one that writes with `avc secrets rekey`:
 

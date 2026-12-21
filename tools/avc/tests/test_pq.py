@@ -1,8 +1,8 @@
 """`avc secrets pq`: which committed files and recipients are not post-quantum.
 
-The files are real: age encrypts them, to a classical X25519 key, to a native
-post-quantum one (`age-keygen -pq`), and to the agenix fixture's TPM recipient (P-256,
-`p256tag`). Where age-inspect is on the PATH, the verdict is held to its own.
+The files are real: age encrypts them, to a classical X25519 key and to a native
+post-quantum one (`age-keygen -pq`), and the agenix fixture's node and its rekeyed files
+are read as committed. Where age-inspect is on the PATH, the verdict is held to its own.
 """
 
 from __future__ import annotations
@@ -35,7 +35,8 @@ def encrypt(recipient: str, *flags: str) -> bytes:
 @pytest.fixture
 def keys(tmp_path):
     return {
-        "classic": keygen(tmp_path / "classic.txt"),
+        # Classical on purpose: age 1.4's age-keygen makes post-quantum keys by default.
+        "classic": keygen(tmp_path / "classic.txt", "-pq=false"),
         "pq": keygen(tmp_path / "pq.txt", "-pq"),
     }
 
@@ -65,15 +66,17 @@ def test_a_native_post_quantum_file_is(keys, tmp_path, armor):
 
 
 @pytest.mark.skipif(not FIXTURE, reason="AVC_AGENIX_FIXTURE is set by the package's build")
-def test_a_tpm_recipient_and_what_is_rekeyed_to_it_are_classical(tmp_path):
+def test_a_sealed_node_and_what_is_rekeyed_to_it_are_post_quantum(tmp_path):
     fixture = Path(FIXTURE)
     recipient = (fixture / "secrets/recipients/node1.pub").read_text().strip()
-    assert pq.recipient_postquantum(recipient) == "no"
+    assert pq.recipient_postquantum(recipient) == "yes"
     # What Go age writes for it, as `agenix rekey` and avc's runner now do.
-    assert pq.stanza_types(encrypt(recipient)) == ["p256tag"]
-    # What rage wrote for the committed files, grease and all.
-    for f in (fixture / "secrets/rekeyed/node1").rglob("*.age"):
-        assert pq.stanza_types(f.read_bytes()) == ["p256tag"], f
+    assert pq.stanza_types(encrypt(recipient)) == ["mlkem768x25519"]
+    # What was committed, grease and all.
+    rekeyed = list((fixture / "secrets/rekeyed/node1").rglob("*.age"))
+    assert rekeyed
+    for f in rekeyed:
+        assert pq.stanza_types(f.read_bytes()) == ["mlkem768x25519"], f
 
 
 def test_grease_is_not_a_recipient():

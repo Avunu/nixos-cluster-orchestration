@@ -1,29 +1,32 @@
-# VM test: what `agenix rekey` writes today, a node's age plugin can read, and it can
-# write it to a post-quantum recipient.
+# VM test: what `agenix rekey` writes today, a node's age can read, and it is
+# post-quantum.
 #
-# A node decrypts with age-plugin-tpm (modules/secrets.nix, `ageBin`); the operator's
-# machine encrypts with whatever age the library pins (lib/age.nix). The two are
-# different programs, released apart, and nothing else forces them to agree on the
-# stanza between them: age 1.4 and rage 0.13 write `p256tagv2` for an `age1tag1`
-# recipient, and age-plugin-tpm 1.0.1 reads only `p256tag`. A flake update that brought
-# them would rekey every node's secrets into files the nodes cannot open, and each
-# node's `cluster-secrets` would fail and hold Nomad at its next switch.
+# A node decrypts with its own `age` (modules/secrets.nix, `ageBin`: lib/age.nix's
+# wrapper around Go age, no plugin); the operator's machine encrypts with the age the
+# library pins for `agenix rekey` and avc (lib/age.nix). Today they are the same
+# release, but what is committed was written by an older one, and nothing else holds a
+# toolchain bump to keep reading it: a new stanza type, or an old one dropped, would
+# rekey every node's secrets into files the nodes cannot open, or strand the files
+# already in a closure, and each node's `cluster-secrets` would fail and hold Nomad at
+# its next switch.
 #
 # So this rekeys from nothing at the current lock, with agenix-rekey's own app (the
 # site's `agenix rekey`) and with avc's runner (tests/secrets-tpm.nix builds both), and
-# decrypts every file on the fixture node's software TPM with that node's own `ageBin`
-# and identity. The committed files, written by an older age, must still open too: a
-# plugin bump must not strand what is already in a closure. checks.secrets-tpm proves
-# the whole path at boot; this is the small, fast part of it that a toolchain bump
-# breaks, and it is a check, so the merge gate of every flake update runs it.
+# decrypts every file with the fixture node's own `ageBin` and its post-quantum
+# identity, here as the plain key it is before the TPM seals it (the wrapper hands any
+# identity not named *.cred to age as it is; tests/secrets-tpm.nix tests the seal). The
+# committed files must still open too, and every file must be post-quantum by its
+# header. checks.secrets-tpm proves the whole path at boot; this is the small, fast
+# part of it that a toolchain bump breaks, and it is a check, so the merge gate of
+# every flake update runs it.
 #
-# And the same app rekeys node1's secrets to the two post-quantum recipients a site will
-# use: `age1pq1` (`age-keygen -pq`) and `age1tagpq1` (a hybrid YubiKey's; here age's own
-# test plugin's fixed one), each file then post-quantum by its header and opened by the
-# matching identity. agenix-rekey's default, rage 0.12, cannot do either.
+# And the same app rekeys node1's secrets to the other post-quantum recipient a site
+# uses, `age1tagpq1` (a hybrid YubiKey's; here age's own test plugin's fixed one), each
+# file then post-quantum by its header and opened by the matching identity.
+# agenix-rekey's default, rage 0.12, cannot do either.
 #
-# Mutant: `age-unreadable-stanza` renames the fresh files' stanza type to one the
-# plugin does not know, as age 1.4's would be, and `rekeyed-now-decrypts` must fail.
+# Mutant: `age-unreadable-stanza` renames the fresh files' stanza type to one the node's
+# age does not know, and `rekeyed-now-decrypts` must fail.
 #
 # Run: nix build .#checks.x86_64-linux.age-compat -L   (needs KVM)
 {
@@ -74,7 +77,7 @@ let
     avc = fresh "avc" st.avcRekeyed;
   };
 
-  # node1 given a post-quantum recipient instead of its TPM's: agenix-rekey's app, as above.
+  # node1 given another post-quantum recipient than its own: agenix-rekey's app, as above.
   pqSet =
     recipient: decrypt:
     let
@@ -86,7 +89,6 @@ let
       inherit decrypt;
     };
   pq = {
-    age1pq1 = pqSet fixture.pqRecipient "-i ${fixture.pqIdentity}";
     # age's test plugin, age-plugin-tagtest, beside `age` in the package, holds the
     # identity of this one fixed recipient.
     age1tagpq1 = pqSet fixture.tagpqRecipient "-j tagtest";
@@ -95,21 +97,16 @@ in
 pkgs.testers.runNixOSTest {
   name = "age-compat";
 
-  nodes.node = {
-    # Its TPM state is named by the system's name (qemu-vm.nix): the fixture's is node1's.
-    networking.hostName = "node1";
-    virtualisation.memorySize = 768;
-    virtualisation.tpm.enable = true;
-  };
+  nodes.node.virtualisation.memorySize = 768;
 
   testScript = ''
-    import json, os, shutil
+    import json
 
     MUTANT = "${mutant}"
     ${builtins.readFile ./lib/control.py}
 
     AGE = "${node.ageBin}"
-    IDENTITY = "${node.identity}"
+    IDENTITY = "${fixture.pqIdentity}"
     RECIPIENT = "${node.recipient}"
     COMMITTED = ${builtins.toJSON node.committed}
     assert COMMITTED == ${builtins.toJSON node.names}, "agenix-rekey's names are not computed as the test computes them"
@@ -149,38 +146,43 @@ pkgs.testers.runNixOSTest {
             for c, (rc, out, s) in got.items()
         )
 
+    def postquantum(directory, files):
+        return {
+            json.loads(node.succeed(f"{GO_AGE}/age-inspect --json {directory}/{c}"))["postquantum"]
+            for c in files
+        }
+
     def main():
-        assert RECIPIENT.startswith("age1tag1"), RECIPIENT
-        d = node.state_dir / "node1-swtpm"
-        os.makedirs(d)
-        shutil.copy("${node.tpmState}", d / "tpm2-00.permall")
-        os.chmod(d / "tpm2-00.permall", 0o600)
+        assert RECIPIENT.startswith("age1pq1"), RECIPIENT
         node.start()
         node.wait_for_unit("multi-user.target")
-        node.succeed("test -c /dev/tpmrm0")
-        tpm = f"{AGE} -d -i {IDENTITY}"
+        own = f"{AGE} -d -i {IDENTITY}"
 
-        with subtest("what is committed still opens with the node's plugin"):
-            got = opened(COMMITTED_DIR, COMMITTED, tpm)
-            print(describe(got))
-            control("committed-decrypts", right(got), describe(got))
-
-        with subtest("what agenix rekey and avc write now opens with the node's plugin"):
-            results = {name: opened(path, COMMITTED, tpm) for name, path in SETS.items()}
-            detail = " | ".join(f"{name}: {describe(got)}" for name, got in results.items())
+        with subtest("what is committed still opens with the node's age"):
+            got = opened(COMMITTED_DIR, COMMITTED, own)
+            verdicts = postquantum(COMMITTED_DIR, COMMITTED)
+            detail = f"{describe(got)}; age-inspect: {sorted(verdicts)}"
             print(detail)
-            control("rekeyed-now-decrypts", all(right(got) for got in results.values()), detail)
+            control("committed-decrypts", right(got) and verdicts == {"yes"}, detail)
 
-        with subtest("agenix rekey to a post-quantum recipient: post-quantum, and it opens"):
+        with subtest("what agenix rekey and avc write now opens with the node's age, and is post-quantum"):
+            results = {name: opened(path, COMMITTED, own) for name, path in SETS.items()}
+            verdicts = {name: postquantum(path, COMMITTED) for name, path in SETS.items()}
+            detail = " | ".join(f"{name}: {describe(got)}; age-inspect: {sorted(verdicts[name])}" for name, got in results.items())
+            print(detail)
+            control(
+                "rekeyed-now-decrypts",
+                all(right(got) for got in results.values()) and all(v == {"yes"} for v in verdicts.values()),
+                detail,
+            )
+
+        with subtest("agenix rekey to a hybrid YubiKey's recipient: post-quantum, and it opens"):
             ok, details = True, []
             for name, s in PQ.items():
                 got = opened(s["dir"], s["files"], f"PATH={GO_AGE}:$PATH age -d {s['decrypt']}")
-                verdicts = {
-                    c: json.loads(node.succeed(f"{GO_AGE}/age-inspect --json {s['dir']}/{c}"))["postquantum"]
-                    for c in s["files"]
-                }
-                ok = ok and len(got) == 2 and right(got) and set(verdicts.values()) == {"yes"}
-                details.append(f"{name}: {describe(got)}; age-inspect: {sorted(set(verdicts.values()))}")
+                verdicts = postquantum(s["dir"], s["files"])
+                ok = ok and len(got) == 2 and right(got) and verdicts == {"yes"}
+                details.append(f"{name}: {describe(got)}; age-inspect: {sorted(verdicts)}")
             print(" | ".join(details))
             control("rekeys-to-post-quantum", ok, " | ".join(details))
 
