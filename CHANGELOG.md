@@ -1,5 +1,23 @@
 # Changelog
 
+## [6.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v5.0.0...v6.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* **secrets:** a node with an age-plugin-tpm recipient (`age1tag1…`) must first move to a sealed identity on library 5.x, with `avc boot identity <node> --pq`, merged and deployed, before taking this release. `avc boot identity --pq` and `cluster.secrets.identityKind` are removed. The node's ageBin changes, so the canary takes the boot stack first.
+
+### Features
+
+* an AutoCraft server for GitHub triage and review (the autocraft kind) ([#99](https://github.com/Avunu/nixos-cluster-orchestration/issues/99)) ([57e8c38](https://github.com/Avunu/nixos-cluster-orchestration/commit/57e8c383f15115211e1280e93a8512ed52da1449))
+* **autocraft:** optional repo status page (repoStatus) ([#102](https://github.com/Avunu/nixos-cluster-orchestration/issues/102)) ([4daa4ac](https://github.com/Avunu/nixos-cluster-orchestration/commit/4daa4ac462509d394d279dd51b66fa35878c9738))
+* **secrets:** drop age-plugin-tpm; a node's identity is the sealed post-quantum one ([#105](https://github.com/Avunu/nixos-cluster-orchestration/issues/105)) ([bb40ea2](https://github.com/Avunu/nixos-cluster-orchestration/commit/bb40ea273b1f7a1b8e59d0ffe612ef8601ecdd9f))
+
+
+### Bug Fixes
+
+* **deps:** bump the nix group across 1 directory with 6 updates ([#96](https://github.com/Avunu/nixos-cluster-orchestration/issues/96)) ([f9f8c3a](https://github.com/Avunu/nixos-cluster-orchestration/commit/f9f8c3afe9848eb7c1e256aa36c3c9c2659bc3b3))
+
 ## [5.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v4.0.0...v5.0.0) (2026-12-18)
 
 
