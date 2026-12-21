@@ -17,7 +17,7 @@ let
   app = c.clusterApps.demo-rakazo;
   container = c.containers.demo-rakazo;
   guest = container.config;
-  rk = guest.services.rakazo-nix;
+  rk = guest.services.rakazo.server;
   gens = c.cluster.secrets.generators;
 
   extended = modules: (nodeSystem.extendModules { inherit modules; }).config;
@@ -102,13 +102,13 @@ let
           "/var/lib/rakazo" = "/state/clients/demo-rakazo/rakazo";
         }
         && !noComputers.clusterApps.demo-rakazo.incus.enable
-        && noComputers.containers.demo-rakazo.config.services.rakazo-nix.computers.provider == "none";
+        && noComputers.containers.demo-rakazo.config.services.rakazo.server.computers.provider == "none";
     }
     {
       name = "the Incus provider, with the concurrency and the per-computer memory the app is sized for";
       ok =
         rk.computers.provider == "incus"
-        && rk.computers.incus.maxComputers == 2
+        && rk.computers.incus.settings."limits.containers" == 2
         && rk.computer.memory == "2048m"
         && app.resources.memoryMB == 6144 + 2 * 2048
         && noComputers.clusterApps.demo-rakazo.resources.memoryMB == 6144;

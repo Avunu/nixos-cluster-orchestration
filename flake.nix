@@ -64,7 +64,7 @@
       url = "github:Avunu/odoo-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # rakazo-nix provides the services.rakazo-nix NixOS module (nixosModules.server) and
+    # rakazo-nix provides the services.rakazo.server NixOS module (nixosModules.server) and
     # builds the Rakazo server itself, so the rakazo kind takes no package from a project.
     #
     # Not in Dependabot's `nix` group (.github/dependabot.yml): upstream's migrations are
