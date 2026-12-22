@@ -7,7 +7,12 @@
 #   - the DC provisions inside the container and its KDC and LDAP server run;
 #   - the Administrator gets a Kerberos ticket from the DC's private address, and LDAPS
 #     there presents the generated certificate, valid for the DC's name under the app's CA;
-#   - the declared user exists, with its POSIX ids;
+#   - the declared user exists, with its POSIX ids and the UPN <login>@<upnSuffix>;
+#   - the card PKI, made by the kind's own generators (the CA and the KDC), and alice's
+#     card certificate signed by pki.py from a stand-in card's attested key
+#     (tests/lib/fake-yubikey.py, its own attestation root in place of Yubico's): the
+#     DC maps the certificate to alice, and alice gets a ticket with the card's key,
+#     by her login and by her email address;
 #   - authentik comes up, its LDAP source syncs the declared user and group over LDAPS
 #     (checked against the app's CA), and demo-grafana is an application with the
 #     secret Grafana reads;
@@ -29,21 +34,49 @@ let
   secretsDir = "/run/samba-dc-test-secrets";
 
   # The app's secrets, as a node makes them: each generator the app reads, run by its
-  # own script into a directory, then each mounted file under its guest name.
-  generators = lib.unique (lib.mapAttrsToList (_: s: s.generator) app.secrets);
+  # own script into a directory, then each mounted file under its guest name. The card
+  # CA first: the KDC's generator reads it, at $in/<generator>/<file>, as the runner
+  # gives it.
+  generators = [
+    "demo-idm-pkinit-ca"
+  ]
+  ++ lib.unique (lib.mapAttrsToList (_: s: s.generator) app.secrets);
+  pkiPython = pkgs.python3.withPackages (ps: [ ps.cryptography ]);
   makeSecrets = pkgs.writeShellScript "samba-dc-test-secrets" ''
     set -eu
+    export PATH=${
+      lib.makeBinPath [
+        pkiPython
+        pkgs.coreutils
+        pkgs.openssl
+      ]
+    }
     work=$(mktemp -d)
     ${lib.concatMapStrings (g: ''
       mkdir -p "$work/${g}"
-      out="$work/${g}" ${gens.${g}.finalScript}
+      out="$work/${g}" in="$work" ${gens.${g}.finalScript}
     '') generators}
+    # alice's card: a stand-in that attests its key under a root of its own, and the
+    # card generator's own signing step, checked against that root in place of Yubico's.
+    python3 -I ${./lib/fake-yubikey.py} "$work/card" --serial 12345678
+    mkdir -p "$work/demo-idm-card-alice"
+    python3 -I ${../modules/kinds/samba-dc/pki.py} card --out "$work/demo-idm-card-alice" \
+      --ca-cert "$work/demo-idm-pkinit-ca/ca.pem" --ca-key "$work/demo-idm-pkinit-ca/ca-key.pem" \
+      --request "$work/card/request.pem" --attestation "$work/card/attestation.pem" \
+      --serial 12345678 --login alice --upn alice@example.com --days 30 \
+      --roots "$work/card/roots.pem" --intermediates "$work/card/intermediates.pem"
     install -d -m 0700 ${secretsDir}
     ${lib.concatStrings (
       lib.mapAttrsToList (guestName: s: ''
         install -m 0400 "$work/${s.generator}/${s.file}" ${secretsDir}/${guestName}
       '') app.secrets
     )}
+    # The public files, which a node mounts from the repository (extraBindMounts).
+    install -m 0444 "$work/demo-idm-pkinit-ca/ca.pem" ${secretsDir}/samba-dc-pkinit-ca
+    install -m 0444 "$work/demo-idm-pkinit-kdc/kdc-cert.pem" ${secretsDir}/samba-dc-pkinit-kdc-cert
+    install -m 0444 "$work/demo-idm-card-alice/cert.pem" ${secretsDir}/samba-dc-card-alice
+    # What the card would keep to itself, for the test's kinit.
+    install -m 0400 "$work/card/card.key" ${secretsDir}/test-card-key
     rm -rf "$work"
   '';
 
@@ -56,6 +89,7 @@ let
     [realms]
       AD.EXAMPLE.COM = {
         kdc = 10.21.0.10
+        pkinit_anchors = FILE:/run/secrets/samba-dc-pkinit-ca
       }
   '';
 
@@ -122,7 +156,7 @@ pkgs.testers.runNixOSTest {
     def guest_journal():
         script = (
             "ip -4 addr; systemctl --failed --no-pager; "
-            "journalctl -b --no-pager -u samba-dc -u samba-dc-configure -u samba-dc-tls-install "
+            "journalctl -b --no-pager -u samba-dc -u samba-dc-configure -u samba-dc-tls-install -u samba-dc-pkinit-install -u samba-dc-reconcile "
             "-u authentik -u authentik-migrate | grep -v -e 'Task ' -e 'scheduled tasks' | tail -n 150; "
             "systemctl status authentik --no-pager -l | tail -n 40"
         )
@@ -168,6 +202,27 @@ pkgs.testers.runNixOSTest {
         )
         members = run("samba-tool group listmembers grafana-admins")
         assert "alice" in members.split(), members
+        upn = run("samba-tool user show alice --attributes=userPrincipalName")
+        assert "userPrincipalName: alice@example.com" in upn, upn
+
+    with subtest("alice's card certificate maps to her, and her card's key gets her a ticket"):
+        # The reconciler pins the certificate by issuer and serial.
+        machine.wait_until_succeeds(
+            f"nixos-container run {NAME} -- samba-tool user show alice --attributes=altSecurityIdentities "
+            "| grep -q 'altSecurityIdentities: X509:<I>'",
+            timeout=300,
+        )
+        pk = "--pk-user=FILE:/run/secrets/samba-dc-card-alice,/run/secrets/test-card-key"
+        heimdal = "env KRB5_CONFIG=${krb5Conf} KRB5CCNAME=/tmp/alice-cc ${pkgs.heimdal}/bin"
+        run(f"{heimdal}/kinit {pk} alice@AD.EXAMPLE.COM </dev/null")
+        tickets = run(f"{heimdal}/klist")
+        assert "alice@AD.EXAMPLE.COM" in tickets, tickets
+        run(f"{heimdal}/kdestroy")
+        # Heimdal keeps the name it asked by, the enterprise one, as the cache's principal.
+        run(f"{heimdal}/kinit --enterprise {pk} alice@example.com </dev/null")
+        tickets = run(f"{heimdal}/klist")
+        assert "alice\\@example.com@AD.EXAMPLE.COM" in tickets, tickets
+        assert "krbtgt/AD.EXAMPLE.COM@AD.EXAMPLE.COM" in tickets, tickets
 
     with subtest("authentik syncs the directory and has Grafana's application"):
         try:
@@ -197,12 +252,13 @@ pkgs.testers.runNixOSTest {
             )
 
         api_ready("/sources/ldap/samba-dc-ldap/", ".slug == \"samba-dc-ldap\"")
-        api_ready("/core/users/?username=alice", ".results | length == 1")
-        alice = json.loads(api("/core/users/?username=alice"))["results"][0]
+        # Her UPN, which is her email address (upnSuffix).
+        api_ready("/core/users/?username=alice@example.com", ".results | length == 1")
+        alice = json.loads(api("/core/users/?username=alice@example.com"))["results"][0]
         assert alice["email"] == "alice@example.com", alice
         api_ready(
             "/core/groups/?name=grafana-admins&include_users=true",
-            '[.results[0].users_obj[]?.username] == ["alice"]',
+            '[.results[0].users_obj[]?.username] == ["alice@example.com"]',
         )
         api_ready("/providers/oauth2/?client_id=demo-grafana", ".results | length == 1")
         grafana = json.loads(api("/providers/oauth2/?client_id=demo-grafana"))["results"][0]

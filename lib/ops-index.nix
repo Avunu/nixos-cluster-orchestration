@@ -139,5 +139,22 @@ in
     hostnames = lib.attrNames a.tunnel.ingress;
     generators = lib.unique (map (s: s.generator) (secretRefs a));
     secrets = secretRefs a;
+    # A sambaDc app's smart cards, for `avc idp enrol`: the generator of each card's
+    # certificate and the name it carries, as modules/kinds/samba-dc.nix makes them.
+    pkinit =
+      let
+        dc = a.sambaDc or null;
+      in
+      if dc == null || !dc.pkinit.enable then
+        null
+      else
+        {
+          inherit (dc) realm;
+          cards = lib.mapAttrs (login: serial: {
+            inherit serial;
+            upn = "${login}@${if dc.upnSuffix != null then dc.upnSuffix else dc.realm}";
+            generator = "${name}-card-${login}";
+          }) dc.pkinit.cards;
+        };
   }) apps;
 }

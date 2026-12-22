@@ -330,6 +330,20 @@ def cloud_issued(ctx: Ctx) -> set[str]:
     return cloud.issued(ctx)
 
 
+def card_generators(ctx: Ctx) -> set[str]:
+    """The generators of the sambaDc apps' card certificates, which `avc idp enrol` runs."""
+    return {c.generator for a in ctx.index.apps.values() if a.pkinit for c in a.pkinit.cards.values()}
+
+
+def card_command(ctx: Ctx, generator: str) -> str:
+    """`<app> <login>` for a card generator, as `avc idp enrol` takes them."""
+    for a in ctx.index.apps.values():
+        for c in (a.pkinit.cards.values() if a.pkinit else ()):
+            if c.generator == generator:
+                return f"{a.name} {c.login}"
+    return generator
+
+
 def _needing(ctx: Ctx, machine: str, st: secretstore.Summary) -> set[str]:
     """The generators a provision would run on `machine`: those with a file missing or
     made from other inputs, and those that read their files."""
@@ -351,8 +365,12 @@ def provision(ctx: Ctx) -> None:
     # nobody has it. Only while it is missing; one that is stored is treated as any other.
     absent = {v.split("/")[0] for st in statuses.values() for v in st.missing}
     left = sorted(absent & cloud_issued(ctx)) if absent else []
+    # A card's certificate is made from the card, plugged in (`avc idp enrol`): never asked
+    # for here, missing or outdated.
+    cards = card_generators(ctx)
+    to_enrol = sorted(cards & {g for names in needing.values() for g in names})
     for m in needing:
-        needing[m] -= set(left)
+        needing[m] -= set(left) | cards
     # Except an app's volume key that has never existed: a new app's, whose volume nothing
     # has formatted yet. And the initrd's post-quantum host key that has never existed: the
     # library gained it after these nodes were installed, so no node holds one yet. One that
@@ -367,9 +385,12 @@ def provision(ctx: Ctx) -> None:
     held_shared = {g for names in held.values() for g in names if g in shared}
     todo = [m for m in statuses if needing[m] - held_shared and m not in held]
     later = f"{', '.join(left)}: issued by the provider, and written by `avc cloud apply`"
+    for g in to_enrol:
+        ui.info(f"{g}: a card's certificate, made with the card plugged in: `avc idp enrol {card_command(ctx, g)}`")
     if not todo and not held and not any(st.unfixed for st in statuses.values()):
-        if left:
-            ui.info(later)
+        if left or to_enrol:
+            if left:
+                ui.info(later)
             ui.ok("every other secret is present and current, on every machine")
         else:
             ui.ok("every secret is present and current, on every machine")
@@ -383,11 +404,12 @@ def provision(ctx: Ctx) -> None:
             ui.info(f"{g}: a new app's volume key (never in git, so no volume has it yet): made like any other")
     for m, st in statuses.items():
         for v in st.missing:
-            if v.split("/")[0] in left:
+            if v.split("/")[0] in left or v.split("/")[0] in cards:
                 continue
             ui.info(f"{m}: missing {v}")
         for g in st.outdated:
-            ui.info(f"{m}: outdated {g}")
+            if g not in cards:
+                ui.info(f"{m}: outdated {g}")
         if st.unfixed:
             ui.warn(f"{m}: {len(st.unfixed)} need re-encryption — `avc secrets fix`")
     for m, names in held.items():

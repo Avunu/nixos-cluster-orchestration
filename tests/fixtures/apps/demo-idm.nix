@@ -5,6 +5,11 @@
     realm = "AD.EXAMPLE.COM";
     netbiosName = "EXAMPLE";
     privateIp4 = "10.21.0.10";
+    upnSuffix = "example.com";
+    pkinit = {
+      enable = true;
+      cards.alice = 12345678;
+    };
     server = {
       groups.grafana-admins = {
         gidNumber = 10100;

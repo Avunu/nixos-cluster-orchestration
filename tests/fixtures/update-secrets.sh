@@ -10,7 +10,7 @@
 # step and write fixture values to the same paths (tests/lib/cluster-harness.nix).
 #
 # The public files beside them (wg-ctrl/public, wordpress-dev-restore-key/recipient)
-# are real values, and are kept.
+# are real values, and are kept; a public file that is missing gets a placeholder.
 #
 # Run it from the repository root after adding a secret to a fixture app:
 #   tests/fixtures/update-secrets.sh && git add tests/fixtures/secrets
@@ -34,5 +34,16 @@ done | {
 } | sort -u | while read -r path; do
   mkdir -p "$dir/$(dirname "$path")"
   echo "fixture placeholder, not ciphertext" > "$dir/$path"
+done
+# A public file is kept when it is there. One that is not gets a placeholder too: the
+# sambaDc kind's certificates are only mounted from the repository, never read at
+# evaluation, and the VM test makes real ones (tests/samba-dc-container.nix).
+for machine in node1 node2 node3; do
+  nix eval --json ".#clusterSecrets.$machine.generators" \
+    | jq -r '.[].files[] | select(.secret | not) | .storedAs'
+done | sort -u | while read -r path; do
+  [ -e "$dir/$path" ] && continue
+  mkdir -p "$dir/$(dirname "$path")"
+  echo "fixture placeholder, not a certificate" > "$dir/$path"
 done
 find "$dir/secrets" -type d -empty -delete

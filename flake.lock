@@ -458,11 +458,11 @@
         "rust-overlay": "rust-overlay_5"
       },
       "locked": {
-        "lastModified": 1796989188,
-        "narHash": "sha256-GXLmgvL+q1HcOgZ0b92wYxSNJJbY7z+E5nJaZRQ1ksY=",
+        "lastModified": 1797016224,
+        "narHash": "sha256-iSfmddTL+yexVzC8dr8nr2PpEj3HsCHmKoNv5apdp9w=",
         "owner": "cachix",
         "repo": "devenv",
-        "rev": "228d42243057648c20f75ce14b8b73ec2368f96c",
+        "rev": "563b0114e4a99c7f317d6611024d9ae6b4544732",
         "type": "github"
       },
       "original": {
@@ -494,32 +494,6 @@
       "original": {
         "owner": "cachix",
         "repo": "devenv",
-        "type": "github"
-      }
-    },
-    "devops-nix": {
-      "inputs": {
-        "flake-parts": [
-          "autocraft-nix",
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "autocraft-nix",
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797632324,
-        "narHash": "sha256-HwIVwzs8ANuFsAaGcwM57WBrUbihn+2dn9W8dNQxPnQ=",
-        "owner": "Avunu",
-        "repo": "nix-devops",
-        "rev": "c833456d7c2e7eaee50bd76a41b3143d865a8149",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Avunu",
-        "ref": "release",
-        "repo": "nix-devops",
         "type": "github"
       }
     },
@@ -1566,6 +1540,32 @@
       }
     },
     "nix-devops_5": {
+      "inputs": {
+        "flake-parts": [
+          "samba-nix",
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "samba-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797866554,
+        "narHash": "sha256-xcyIVSU84AVtaDZVdwW7EP3nHjduM7edQvtFaRroz6k=",
+        "owner": "Avunu",
+        "repo": "nix-devops",
+        "rev": "dd62474cbbc6c38f528fbd97975226d65bf7ea52",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Avunu",
+        "ref": "release",
+        "repo": "nix-devops",
+        "type": "github"
+      }
+    },
+    "nix-devops_6": {
       "inputs": {
         "flake-parts": [
           "wordpress-nix",
@@ -2973,26 +2973,26 @@
           "authentik-nix"
         ],
         "devenv": "devenv_4",
-        "devops-nix": "devops-nix",
         "flake-parts": [
           "flake-parts"
         ],
+        "nix-devops": "nix-devops_5",
         "nixpkgs": [
           "nixpkgs"
         ]
       },
       "locked": {
-        "lastModified": 1797564136,
-        "narHash": "sha256-Sjzw1o4Fk+lDbXFf2T0HPBGQH37sPhVFjUALpU0hLNM=",
+        "lastModified": 1797905671,
+        "narHash": "sha256-DYYfJb8w2xSgoGmwduLJ+Z5wC3n9drMAlOR6zzaTHJg=",
         "owner": "Avunu",
         "repo": "samba-nix",
-        "rev": "b1784bbc75d6093cae0310035ab00c0e950e13ec",
+        "rev": "a5d47d76002849f641cbeee132b1746c8aa7ab55",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
-        "ref": "v1.1.0",
         "repo": "samba-nix",
+        "rev": "a5d47d76002849f641cbeee132b1746c8aa7ab55",
         "type": "github"
       }
     },
@@ -3309,7 +3309,7 @@
         "devenv": "devenv_5",
         "flake-parts": "flake-parts_9",
         "flake-utils": "flake-utils_2",
-        "nix-devops": "nix-devops_5",
+        "nix-devops": "nix-devops_6",
         "nixpkgs": [
           "nixpkgs"
         ]

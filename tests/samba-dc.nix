@@ -96,6 +96,74 @@ let
         && app.localState ? "/var/lib/postgresql"
         && c.systemd.services ? cluster-backup-demo-idm;
     }
+    # ── smart cards ─────────────────────────────────────────────────────────
+    {
+      name = "users sign in as <login>@<upnSuffix>, and the realm stays the realm";
+      ok = dc.domain.upnSuffix == "example.com" && dc.domain.realm == "AD.EXAMPLE.COM";
+    }
+    {
+      # samba-nix refuses PKINIT files in the store, and a key that is not 0600.
+      name = "PKINIT reads its files outside the store, installed before the DC starts";
+      ok =
+        dc.pkinit.enable
+        && dc.pkinit.caFile == "/run/samba-dc-pkinit/ca.pem"
+        && dc.pkinit.kdcCertificate == "/run/samba-dc-pkinit/kdc-cert.pem"
+        && dc.pkinit.kdcKey == "/run/samba-dc-pkinit/kdc-key.pem"
+        && dc.users.alice.certificateFile == "/run/samba-dc-pkinit/users/alice.pem"
+        && lib.elem "samba-dc.service" guest.systemd.services.samba-dc-pkinit-install.requiredBy
+        && lib.elem "samba-dc.service" guest.systemd.services.samba-dc-pkinit-install.before;
+    }
+    {
+      # The CA's key signs cards on the operator's machine, and is on no node.
+      name = "the card CA's key is the operators' alone; the KDC's key is the app's";
+      ok =
+        !gens.demo-idm-pkinit-ca.files."ca-key.pem".deploy
+        && !gens.demo-idm-pkinit-ca.files."ca.pem".secret
+        && !(lib.any (s: s.generator == "demo-idm-pkinit-ca") (lib.attrValues app.secrets))
+        &&
+          app.secrets.samba-dc-pkinit-kdc-key == {
+            generator = "demo-idm-pkinit-kdc";
+            file = "kdc-key.pem";
+          };
+    }
+    {
+      name = "the certificates are public, mounted from the repository and not from a secret";
+      ok =
+        lib.all
+          (n: app.extraBindMounts ? "/run/secrets/${n}" && app.extraBindMounts."/run/secrets/${n}".isReadOnly)
+          [
+            "samba-dc-pkinit-ca"
+            "samba-dc-pkinit-kdc-cert"
+            "samba-dc-card-alice"
+          ]
+        && !gens.demo-idm-card-alice.files."cert.pem".secret
+        && !gens.demo-idm-pkinit-kdc.files."kdc-cert.pem".secret;
+    }
+    {
+      # A new card, a new name or a new lifetime is a new certificate; nothing else is.
+      name = "a card's certificate is made again for another card, name or lifetime";
+      ok =
+        gens.demo-idm-card-alice.validation == {
+          serial = 12345678;
+          upn = "alice@example.com";
+          days = 1825;
+        }
+        && gens.demo-idm-card-alice.dependencies == [ "demo-idm-pkinit-ca" ]
+        && gens.demo-idm-pkinit-kdc.dependencies == [ "demo-idm-pkinit-ca" ];
+    }
+    {
+      # pki.py refuses a key the card did not attest; these are what it is checked against.
+      name = "a card is signed only against Yubico's attestation roots";
+      ok =
+        let
+          script = gens.demo-idm-card-alice.script;
+        in
+        lib.hasInfix "--serial 12345678" script
+        && lib.hasInfix "yubico-piv-roots.pem" script
+        && lib.hasInfix "yubico-piv-intermediates.pem" script
+        && gens.demo-idm-card-alice.prompts ? request
+        && gens.demo-idm-card-alice.prompts ? attestation;
+    }
     {
       name = "health is reported, by every node, since any may run the DC";
       ok = c.systemd.timers ? cluster-samba-dc-health;

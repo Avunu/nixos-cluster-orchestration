@@ -13,6 +13,22 @@ from avc.core import proc
 
 
 @dataclass(frozen=True)
+class Card:
+    """One user's YubiKey, in a sambaDc app with pkinit (modules/kinds/samba-dc.nix)."""
+
+    login: str
+    serial: int
+    upn: str
+    generator: str
+
+
+@dataclass(frozen=True)
+class Pkinit:
+    realm: str
+    cards: dict[str, Card]
+
+
+@dataclass(frozen=True)
 class App:
     name: str
     kind: str | None
@@ -20,6 +36,7 @@ class App:
     tunnel: str
     hostnames: list[str]
     generators: list[str]
+    pkinit: Pkinit | None = None
 
 
 @dataclass(frozen=True)
@@ -39,6 +56,18 @@ class Index:
         return [a for a in self.apps.values() if generator in a.generators]
 
 
+def _pkinit(data: dict[str, Any] | None) -> Pkinit | None:
+    if not data:
+        return None
+    return Pkinit(
+        realm=data["realm"],
+        cards={
+            login: Card(login=login, serial=int(c["serial"]), upn=c["upn"], generator=c["generator"])
+            for login, c in data["cards"].items()
+        },
+    )
+
+
 def parse_index(data: dict[str, Any]) -> Index:
     apps = {
         name: App(
@@ -48,6 +77,7 @@ def parse_index(data: dict[str, Any]) -> Index:
             tunnel=a.get("tunnel", ""),
             hostnames=a.get("hostnames", []),
             generators=a.get("generators", []),
+            pkinit=_pkinit(a.get("pkinit")),
         )
         for name, a in data["apps"].items()
     }
