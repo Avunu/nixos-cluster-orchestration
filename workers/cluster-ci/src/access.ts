@@ -310,6 +310,14 @@ export class Access {
     return this.locked(async (s) => (await this.readAllow(s)).repos.some((r) => lc(r) === lc(repo ?? "")));
   }
 
+  // Whether `repo` is one the site uses and the App is installed on.
+  covers(repo: string): Promise<boolean> {
+    return this.locked(async (s) => {
+      const allow = await this.readAllow(s);
+      return allow.repos.some((r) => lc(r) === lc(repo)) && Boolean((await this.readCover(s, allow))[lc(repo)]);
+    });
+  }
+
   // repository (lower case) -> the id of the installation that covers it. Only owners
   // with an installation are asked about, so a lock full of public repositories costs
   // one request.

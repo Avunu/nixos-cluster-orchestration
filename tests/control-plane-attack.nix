@@ -655,7 +655,9 @@ pkgs.testers.runNixOSTest {
                     detail)
 
         with subtest("task-cannot-read-jfs-or-state: a real task as nomad-apps, and inside a container root"):
-            node1.wait_for_unit("jfs-health.service", timeout=300)
+            # Not wait_for_unit: it gives up on the unit's first failure, which on a slow
+            # machine is only its first look (60 s). jfs-nomad-meta's timer has it look again.
+            node1.wait_until_succeeds("systemctl is-active --quiet jfs-health.service", timeout=300)
             # World-readable files, so only the top directory's mode stands between.
             node1.succeed(
                 "for d in /mnt/jfs/ci-ws7 /state/clients/ci-ws7 /var/lib/nixos-containers/ci-ws7/etc; do"

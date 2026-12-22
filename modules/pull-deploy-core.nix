@@ -90,7 +90,11 @@ in
   options.cluster.deploy = {
     targetCommand = mkOption {
       type = types.str;
-      description = "Shell command printing the store path of the closure this node should run. A failure is a failed build.";
+      description = ''
+        Shell command printing the store path of the closure this node should run. A failure
+        is a failed build. It may write the commit it built from to `$S/source`, which the
+        tick keeps as `deployed` once that closure has activated cleanly.
+      '';
     };
 
     pullInterval = mkOption {

@@ -173,9 +173,14 @@ pkgs.testers.runNixOSTest {
                             f" --unix-socket /run/wordpress/wp.sock -H 'Host: {host}'"
                             f" -H 'X-Forwarded-Proto: https' http://localhost{path}").strip()
 
-      def body(app, path, host=DOMAIN):
-          return guest(app, f"curl -sS --max-time 30 --unix-socket /run/wordpress/wp.sock"
-                            f" -H 'Host: {host}' -H 'X-Forwarded-Proto: https' http://localhost{path}")
+      # The URL the REST API says the site is at. Picked out in the VM: the whole answer is
+      # some 200 KB, and the driver reads a command's output off the VM's console, where a
+      # few bytes lost on a busy runner turn the rest of it into noise.
+      def rest_home(app, host=DOMAIN):
+          return node1.succeed(f"nixos-container run {app} -- curl -sS --fail --max-time 30"
+                               f" --unix-socket /run/wordpress/wp.sock -H 'Host: {host}'"
+                               f" -H 'X-Forwarded-Proto: https' http://localhost/wp-json/"
+                               " | ${pkgs.jq}/bin/jq -er .home").strip()
 
       # rclone's remote <name> on the stand-in S3, with the dev-restore bucket's key.
       def s3env(name):
@@ -220,7 +225,7 @@ pkgs.testers.runNixOSTest {
           assert get("demo-site", "/wp/wp-login.php") == "200"
           assert get("demo-site", "/wp-admin/") == "301"
           assert get("demo-site", "/wp-admin/", fmt="%{redirect_url}").endswith("/wp/wp-admin/")
-          home = json.loads(body("demo-site", "/wp-json/"))["home"]
+          home = rest_home("demo-site")
           assert home == f"https://{DOMAIN}", home
           assets = wp("demo-site", "eval 'echo parse_url(content_url(), PHP_URL_HOST);'")
           assert assets == DOMAIN, assets
@@ -303,7 +308,7 @@ pkgs.testers.runNixOSTest {
           assert wp("demo-site-pv1", "eval 'echo defined(\"S3_KEY\") || getenv(\"S3_KEY\") ? \"key\" : \"none\";'") == "none"
           assert wp("demo-site-pv1", "eval 'echo has_filter(\"pre_wp_mail\") ? \"off\" : \"on\";'") == "off"
           assert get("demo-site-pv1", "/wp-json/", host=PREVIEW) == "200"
-          home = json.loads(body("demo-site-pv1", "/wp-json/", host=PREVIEW))["home"]
+          home = rest_home("demo-site-pv1", host=PREVIEW)
           assert home == f"https://{PREVIEW}", home
           # Its theme's and plugins' assets are its own, not production's: Bedrock makes
           # WP_CONTENT_URL from WP_HOME, which is production's on a slot too.

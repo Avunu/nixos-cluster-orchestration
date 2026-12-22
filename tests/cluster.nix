@@ -340,7 +340,9 @@ pkgs.testers.runNixOSTest {
 
         with subtest("JuiceFS: one volume, mounted everywhere"):
             for n in NODES:
-                n.wait_for_unit("jfs-health.service")
+                # Not wait_for_unit: it gives up on the unit's first failure, which on a slow
+                # machine is only its first look (60 s). jfs-nomad-meta's timer has it look again.
+                n.wait_until_succeeds("systemctl is-active --quiet jfs-health.service", timeout=900)
             node2.succeed("echo from-node2 > /mnt/jfs/ci-shared")
             node3.wait_until_succeeds("grep -qx from-node2 /mnt/jfs/ci-shared", timeout=60)
             node1.succeed("grep -qx from-node2 /mnt/jfs/ci-shared")
@@ -1033,7 +1035,7 @@ pkgs.testers.runNixOSTest {
             t0 = time.monotonic()
             wrote = None
             while time.monotonic() - t0 < 180:
-                if survivors[1].execute("timeout 5 sh -c 'echo after-the-loss > /mnt/jfs/ci-meta-ha2 && sync'")[0] == 0:
+                if survivors[1].execute("timeout 5 sh -c 'echo after-the-loss > /mnt/jfs/ci-meta-ha2 && sync /mnt/jfs/ci-meta-ha2'")[0] == 0:
                     wrote = round(time.monotonic() - t0, 1)
                     break
                 time.sleep(1)
