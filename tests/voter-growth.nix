@@ -464,7 +464,9 @@ pkgs.testers.runNixOSTest {
               node1.wait_for_unit("nomad-acl-init.service", timeout=600)
               for n in (node1, node3):
                   n.wait_for_unit(f"{MESH_IF}-ready.service")
-                  n.wait_for_unit("jfs-health.service", timeout=600)
+                  # Not wait_for_unit: it gives up on the unit's first failure, which on a slow
+                  # machine is only its first look (60 s). jfs-nomad-meta's timer has it look again.
+                  n.wait_until_succeeds("systemctl is-active --quiet jfs-health.service", timeout=600)
               def ready(_):
                   st = {x["Name"]: x["Status"] for x in api_any("/v1/nodes", [NODE1])}
                   return st == {"node1": "ready", "node3": "ready"}

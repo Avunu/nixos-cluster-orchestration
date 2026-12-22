@@ -420,7 +420,9 @@ pkgs.testers.runNixOSTest {
             node1.wait_for_unit("nomad-bootstrap.service", timeout=600)
             for n in NODES:
                 n.wait_for_unit(f"{MESH_IF}-ready.service")
-                n.wait_for_unit("jfs-health.service", timeout=600)
+                # Not wait_for_unit: it gives up on the unit's first failure, which on a slow
+                # machine is only its first look (60 s). jfs-nomad-meta's timer has it look again.
+                n.wait_until_succeeds("systemctl is-active --quiet jfs-health.service", timeout=600)
             mesh_up(node1, node2)
             def both_ready(_):
                 st = node_status()
