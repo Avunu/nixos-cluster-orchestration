@@ -28,7 +28,7 @@
 #                                node2 does not go through (its connection to the
 #                                primary is cut after about ten seconds: an I/O error,
 #                                or a hang that is killed), the mount survives, and
-#                                writes work again within 15s of the mesh returning
+#                                writes work again within 35s of the mesh returning
 #   nomad-cert-expired-outage-and-recovery
 #                                every agent certificate expired: every node `down`
 #                                within about 90s; a good certificate again, and up to
@@ -874,8 +874,12 @@ pkgs.testers.runNixOSTest {
             detail = (f"write during the cut: rc={rc} (1 = I/O error, 124 = hung and killed at 80s); mount survived={mounted},"
                       f" juicefs-mount active={alive}; writes again after {recovered}s; node1 reads it={seen}")
             print(f"mesh-down-jfs-recovers: {detail}")
+            # 6s or 15s, and nothing between, over the runs seen: what is waited for is the next
+            # retry of a connection attempt made during the cut, and TCP makes those 1, 3, 7, 15
+            # and 31 seconds after the first. A bound of 15 failed on 15.1 and 15.2; this one is
+            # past the retry after that, with room for a busy runner.
             control("mesh-down-jfs-recovers",
-                    rc in ("1", "124") and mounted and alive and recovered is not None and recovered <= 15 and seen,
+                    rc in ("1", "124") and mounted and alive and recovered is not None and recovered <= 35 and seen,
                     detail)
 
         with subtest("nomad-cert-expired-outage-and-recovery: every agent certificate expires at once"):
