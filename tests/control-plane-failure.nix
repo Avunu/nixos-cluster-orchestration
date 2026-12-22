@@ -368,6 +368,17 @@ pkgs.testers.runNixOSTest {
     def jfs_write(n, name, seconds=10):
         return n.execute(f"timeout {seconds} sh -c 'echo {name} > /mnt/jfs/{name} && sync /mnt/jfs/{name}'")[0] == 0
 
+    # Whether writes work again, asked until they do. The first one after the mesh was down can
+    # fail though it is back: it is handed the I/O error of the connection the cut killed, and
+    # the client then makes a new one.
+    def jfs_recovers(n, name, within):
+        start = time.monotonic()
+        while time.monotonic() - start < within:
+            if jfs_write(n, name):
+                return True
+            time.sleep(1)
+        return False
+
     def set_key(n, which):
         n.succeed(f"printf %s '{KEY[which]}' > {KEY_PATH[n.name]}.new"
                   f" && chown systemd-network {KEY_PATH[n.name]}.new && chmod 0400 {KEY_PATH[n.name]}.new"
@@ -431,7 +442,7 @@ pkgs.testers.runNixOSTest {
                 return st.get("node1") == "ready" and st.get("node2") == "ready"
             retry(both_ready, timeout_seconds=300)
             # Right after both boots, when the disks have the most to do: whether, not how fast.
-            assert jfs_write(node2, "ci-baseline", 120), "node2 cannot write to /mnt/jfs"
+            assert jfs_recovers(node2, "ci-baseline", 120), "node2 cannot write to /mnt/jfs"
 
         with subtest("gossip-key-on-servers-only: the server holds the key, the worker holds none"):
             server_has = node1.execute(f"grep -q 'encrypt' {GOSSIP}")[0] == 0
@@ -780,7 +791,7 @@ pkgs.testers.runNixOSTest {
                     break
                 time.sleep(2)
             took = round(time.monotonic() - start)
-            wrote = back and jfs_write(node2, "ci-one-sided", 60)
+            wrote = back and jfs_recovers(node2, "ci-one-sided", 60)
             untouched = node2.succeed("systemctl show -p InvocationID --value systemd-networkd").strip() == node2_invocation
             # Put both back as they were.
             node1.succeed(f"ln -sfn $(readlink -f /etc/static/systemd/network/30-{MESH_IF}.netdev) {NETDEV}"
@@ -849,7 +860,7 @@ pkgs.testers.runNixOSTest {
                     detail)
 
         with subtest("mesh-down-jfs-recovers: a write hangs while the mesh is down, and the mount comes back"):
-            assert jfs_write(node2, "ci-before-cut", 60)
+            assert jfs_recovers(node2, "ci-before-cut", 60), "node2 cannot write to /mnt/jfs before the cut"
             node2.succeed(
                 "nft -f - <<'EOF'\n"
                 "table inet ci-meshdown {\n"
