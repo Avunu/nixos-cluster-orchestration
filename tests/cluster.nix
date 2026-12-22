@@ -1035,7 +1035,7 @@ pkgs.testers.runNixOSTest {
             t0 = time.monotonic()
             wrote = None
             while time.monotonic() - t0 < 180:
-                if survivors[1].execute("timeout 5 sh -c 'echo after-the-loss > /mnt/jfs/ci-meta-ha2 && sync'")[0] == 0:
+                if survivors[1].execute("timeout 5 sh -c 'echo after-the-loss > /mnt/jfs/ci-meta-ha2 && sync /mnt/jfs/ci-meta-ha2'")[0] == 0:
                     wrote = round(time.monotonic() - t0, 1)
                     break
                 time.sleep(1)

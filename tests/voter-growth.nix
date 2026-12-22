@@ -730,7 +730,7 @@ pkgs.testers.runNixOSTest {
                   except Exception:
                       return False
               old = {n.name: reads(n) for n in NODES}
-              new = node2.execute("timeout 30 sh -c 'echo after-growth > /mnt/jfs/ci-grown && sync'")[0] == 0
+              new = node2.execute("timeout 30 sh -c 'echo after-growth > /mnt/jfs/ci-grown && sync /mnt/jfs/ci-grown'")[0] == 0
               detail = (f"members {members()}; the empty members waited for node1: {waited}; restores from a dump: {restored};"
                         f" the file written before the growth reads on {old}; node2 writes={new}")
               print(f"meta-database-grows: {detail}")

@@ -363,8 +363,10 @@ pkgs.testers.runNixOSTest {
     def mesh_pings(a, b):
         return a.execute(f"ping -c2 -W2 {MESH[b.name]}")[0] == 0
 
+    # Only that file is synced: a bare `sync` waits for everything the VM has to write, and on
+    # a runner with a busy disk that alone took more than the 10 seconds.
     def jfs_write(n, name, seconds=10):
-        return n.execute(f"timeout {seconds} sh -c 'echo {name} > /mnt/jfs/{name} && sync'")[0] == 0
+        return n.execute(f"timeout {seconds} sh -c 'echo {name} > /mnt/jfs/{name} && sync /mnt/jfs/{name}'")[0] == 0
 
     def set_key(n, which):
         n.succeed(f"printf %s '{KEY[which]}' > {KEY_PATH[n.name]}.new"
@@ -428,7 +430,8 @@ pkgs.testers.runNixOSTest {
                 st = node_status()
                 return st.get("node1") == "ready" and st.get("node2") == "ready"
             retry(both_ready, timeout_seconds=300)
-            assert jfs_write(node2, "ci-baseline"), "node2 cannot write to /mnt/jfs"
+            # Right after both boots, when the disks have the most to do: whether, not how fast.
+            assert jfs_write(node2, "ci-baseline", 120), "node2 cannot write to /mnt/jfs"
 
         with subtest("gossip-key-on-servers-only: the server holds the key, the worker holds none"):
             server_has = node1.execute(f"grep -q 'encrypt' {GOSSIP}")[0] == 0
@@ -846,7 +849,7 @@ pkgs.testers.runNixOSTest {
                     detail)
 
         with subtest("mesh-down-jfs-recovers: a write hangs while the mesh is down, and the mount comes back"):
-            assert jfs_write(node2, "ci-before-cut", 30)
+            assert jfs_write(node2, "ci-before-cut", 60)
             node2.succeed(
                 "nft -f - <<'EOF'\n"
                 "table inet ci-meshdown {\n"
@@ -876,10 +879,10 @@ pkgs.testers.runNixOSTest {
             detail = (f"write during the cut: rc={rc} (1 = I/O error, 124 = hung and killed at 80s); mount survived={mounted},"
                       f" juicefs-mount active={alive}; writes again after {recovered}s; node1 reads it={seen}")
             print(f"mesh-down-jfs-recovers: {detail}")
-            # 6s or 15s, and nothing between, over the runs seen: what is waited for is the next
-            # retry of a connection attempt made during the cut, and TCP makes those 1, 3, 7, 15
-            # and 31 seconds after the first. A bound of 15 failed on 15.1 and 15.2; this one is
-            # past the retry after that, with room for a busy runner.
+            # 6s on an idle machine, 11s and 15.1 to 15.2 on busy ones. What is waited for is the
+            # next retry of a connection attempt made during the cut, and TCP makes those 1, 3,
+            # 7, 15 and 31 seconds after the first. A bound of 15 failed on 15.1; this one is
+            # past the retry after that, with room to spare.
             control("mesh-down-jfs-recovers",
                     rc in ("1", "124") and mounted and alive and recovered is not None and recovered <= 35 and seen,
                     detail)
