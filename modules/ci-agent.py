@@ -8,6 +8,8 @@ Two things come back:
 
   deploySeq   counts pushes to the branch this node rebuilds from. When it moves, the
               pull deploy's tick starts now; the timer stays, as the fallback.
+              Which commit the last tick left running is in every report, so that the
+              Worker can say on a pull request that every node has it.
   previews    one per app and branch with an open pull request. Each takes one of the
               app's preview slots, containers this node already declares with every
               mount, limit and firewall rule fixed (lib/mk-app-container.nix). What is
@@ -48,6 +50,8 @@ STATE_DIR = pathlib.Path(os.environ.get("STATE_DIR", "/var/lib/cluster-ci"))
 RUN_DIR = pathlib.Path(os.environ.get("RUN_DIR", "/run/cluster-preview"))
 METRICS_DIR = os.environ.get("METRICS_DIR")
 PROFILES = pathlib.Path(os.environ.get("PROFILES_DIR", "/nix/var/nix/profiles/per-container"))
+# The commit of the site this node runs, where that is known (lib/cluster-upgrade.nix).
+DEPLOYED = pathlib.Path(os.environ.get("UPGRADE_DIR", "/var/lib/cluster-upgrade"), "deployed")
 ROOTS = pathlib.Path(os.environ.get("CONTAINERS_DIR", "/var/lib/nixos-containers"))
 
 STATES = ("queued", "building", "seeding", "starting", "live", "failed", "no-capacity")
@@ -80,6 +84,13 @@ def run(*argv: str, check: bool = True, timeout: int = 600) -> subprocess.Comple
     if check and p.returncode != 0:
         raise Failed(f"`{' '.join(argv[:3])}` failed:\n{tail(p.stderr, 8, 800)}")
     return p
+
+
+def deployed() -> str | None:
+    try:
+        return DEPLOYED.read_text().strip() or None
+    except OSError:
+        return None
 
 
 def token() -> str:
@@ -168,6 +179,7 @@ class Agent:
             body = {
                 "version": version,
                 "flake": CFG["flake"],
+                "deployed": deployed(),
                 "apps": [{"app": n, "repo": a["repo"], "slots": len(a["slots"])} for n, a in CFG["apps"].items()],
                 "previews": self.report(),
             }

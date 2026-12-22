@@ -109,7 +109,8 @@ pkgs.testers.runNixOSTest {
       boot.loader.grub.enable = false;
 
       # A missing file is a failed build, and this one has to outlast a reboot.
-      cluster.deploy.targetCommand = "cat /var/lib/deploy-safety-target";
+      # The commit it was "built" from, where a subtest gives one.
+      cluster.deploy.targetCommand = ''cat /var/lib/deploy-safety-target && { cp /var/lib/deploy-safety-source "$S/source" 2>/dev/null || true; }'';
       cluster.deploy.bootContract.identityHash = "the-running-one";
 
       # The node's timer, with only the waits shortened. The driver masks it until
@@ -337,6 +338,52 @@ pkgs.testers.runNixOSTest {
                 "fixed-closure-stays-done",
                 rc == 0 and switches() == before and m.get("cluster_reboot_pending") == "1",
                 f"{rc=} {m=}",
+            )
+
+        with subtest("deployed-is-the-commit-that-runs"):
+            # What the pipeline's agent tells the Worker, which then tells a pull request it
+            # is in production. So: only after a clean activation, and never for a closure
+            # that is not the one running.
+            source = "/var/lib/deploy-safety-source"
+            none = state("deployed")
+            machine.succeed(f"echo commit-1 > {source}")
+            tick()
+            same_closure = state("deployed")
+            machine.succeed(f"echo commit-2 > {source}")
+            # Refused: on the rollback list, so nothing is activated.
+            broken = candidate("broken")
+            machine.succeed(f"echo {basename(broken)} > {STATE}/refused")
+            tick(broken)
+            refused = state("deployed")
+            machine.succeed(f"rm {STATE}/refused")
+            tick(broken)
+            tick()
+            failed = state("deployed")
+            tick(fixed)
+            recovered = state("deployed")
+            # An app whose own switch failed fails no unit of the host's. Only one that is
+            # still here counts, and a preview never does.
+            machine.succeed("mkdir -p /run/cluster-app-deploy-failed && touch /run/cluster-app-deploy-failed/{gone,shop-pv1,shop}")
+            machine.succeed("systemd-run --unit=container@shop-pv1.service sleep infinity")
+            tick()
+            elsewhere = state("deployed")
+            machine.succeed("systemd-run --unit=container@shop.service sleep infinity")
+            tick()
+            degraded = state("deployed")
+            machine.succeed("rm /run/cluster-app-deploy-failed/shop")
+            tick()
+            mended = state("deployed")
+            machine.succeed("systemctl stop container@shop.service container@shop-pv1.service; rm -r /run/cluster-app-deploy-failed")
+            # Someone puts another closure on by hand, and the next tick cannot build.
+            machine.succeed(f"{base}/bin/switch-to-configuration switch; rm {TARGET}")
+            tick()
+            by_hand = state("deployed")
+            machine.succeed(f"rm {source}")
+            control(
+                "deployed-is-the-commit-that-runs",
+                [none, same_closure, refused, failed, recovered, elsewhere, degraded, mended, by_hand]
+                == ["", "commit-1", "commit-1", "", "commit-2", "commit-2", "", "commit-2", ""],
+                f"{none=} {same_closure=} {refused=} {failed=} {recovered=} {elsewhere=} {degraded=} {mended=} {by_hand=}",
             )
 
         with subtest("reboot-pending-follows-the-booted-closure"):

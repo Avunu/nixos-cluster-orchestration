@@ -1399,14 +1399,14 @@ let
             detail = [ ];
           }
           {
-            name = "every node's deploy builds its own attribute of the site's flake, with --refresh";
+            name = "every node's deploy builds its own attribute of the site's flake, at the commit a --refresh found";
             ok = lib.all (
               n:
               let
                 c = (fixtureNode n).config;
               in
-              lib.hasPrefix "nix build --refresh --no-link --print-out-paths " c.cluster.deploy.targetCommand
-              && lib.hasInfix "${fixtureTopology.deploy.flakeUrl}#nixosConfigurations.${c.networking.hostName}.config.system.build.toplevel" c.cluster.deploy.targetCommand
+              lib.hasPrefix "meta=$(nix flake metadata --refresh --json ${fixtureTopology.deploy.flakeUrl}) && " c.cluster.deploy.targetCommand
+              && lib.hasInfix ''"$(jq -r .url <<<"$meta")"'#nixosConfigurations.${c.networking.hostName}.config.system.build.toplevel' '' c.cluster.deploy.targetCommand
             ) fixtureNodes;
             detail = [ ];
           }
