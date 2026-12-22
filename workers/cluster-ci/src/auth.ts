@@ -17,6 +17,16 @@ export function nodeFor(env: Partial<Pick<Env, "AGENT_TOKENS">>, header: string 
   return holder(env.AGENT_TOKENS, header);
 }
 
+// Every node that has a token, each once: the site's nodes, as its operators gave them to
+// the Worker. A value that is not JSON names none; nodeFor refuses every node then.
+export function nodesOf(env: Partial<Pick<Env, "AGENT_TOKENS">>): string[] {
+  try {
+    return [...new Set(Object.values(JSON.parse(env.AGENT_TOKENS || "{}") as Record<string, string>))].sort();
+  } catch {
+    return [];
+  }
+}
+
 // Which reader a bearer token speaks for (READER_TOKENS): a CI runner, which may ask
 // for read tokens and for nothing else.
 export function readerFor(env: Partial<Pick<Env, "READER_TOKENS">>, header: string | null): string | null {

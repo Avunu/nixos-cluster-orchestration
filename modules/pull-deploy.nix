@@ -18,6 +18,7 @@
 # controls, both per closure basename, one a line:
 #
 #   /var/lib/cluster-upgrade/{good,target,attempts}   what the tick last saw
+#   /var/lib/cluster-upgrade/deployed                 the site's commit this node runs
 #   /var/lib/cluster-upgrade/refused                  never activate these, across reboots
 #   /run/cluster-upgrade.approve                      activate these despite the contract
 #
@@ -47,7 +48,7 @@
 let
   d = topology.deploy;
   host = node.hostName;
-  toplevel = "${d.flakeUrl}#nixosConfigurations.${host}.config.system.build.toplevel";
+  toplevel = "nixosConfigurations.${host}.config.system.build.toplevel";
 
   boot = config.cluster.boot;
 
@@ -132,8 +133,14 @@ in
   };
 
   # --refresh bypasses the flake tarball cache so a fresh push is picked up within
-  # the interval.
-  cluster.deploy.targetCommand = "nix build --refresh --no-link --print-out-paths ${lib.escapeShellArg toplevel}";
+  # the interval. The branch is resolved to a commit first, and that commit is what is
+  # built, so that what the tick records as deployed (`$S/source`, lib/cluster-upgrade.nix)
+  # is what it deployed, whatever is pushed meanwhile.
+  cluster.deploy.targetCommand = lib.concatStringsSep " && " [
+    "meta=$(nix flake metadata --refresh --json ${lib.escapeShellArg d.flakeUrl})"
+    ''nix build --no-link --print-out-paths "$(jq -r .url <<<"$meta")"${lib.escapeShellArg "#${toplevel}"}''
+    ''jq -r '.revision // empty' <<<"$meta" >"$S/source"''
+  ];
   cluster.deploy.pullInterval = d.pullInterval;
 
   # Topology and library settings only, so a nixpkgs or kernel bump does not trip the gate.

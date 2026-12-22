@@ -2,6 +2,7 @@
 
 import type { AccessState, FlakeLock } from "../src/access.ts";
 import { Pipeline } from "../src/core.ts";
+import type { CommitPull } from "../src/production.ts";
 import type { PipelineCloudflare, PipelineGitHub, PipelineState, ReportedPreview } from "../src/core.ts";
 
 // What the stand-ins were asked, in order.
@@ -27,6 +28,10 @@ export interface HarnessOptions {
   extra?: unknown[] | null;
   lock?: FlakeLock;
   // The site repository's other branches: name -> what is at its head.
+  // Who AGENT_TOKENS names.
+  nodes?: string[];
+  // "<owner>/<repo>@<sha>" -> what GitHub says that commit's pull requests are.
+  pulls?: Record<string, CommitPull[]>;
   branches?: Record<string, { lock?: FlakeLock | null; extra?: unknown[] | null }>;
 }
 
@@ -56,6 +61,8 @@ export function harness({
   extra = null,
   lock = LOCK,
   branches = {},
+  nodes = ["node1"],
+  pulls = {},
 }: HarnessOptions = {}) {
   const calls: Call[] = [];
   // What the Durable Object's storage holds: nothing until the pipeline first puts it.
@@ -63,15 +70,21 @@ export function harness({
   let comments = 100;
   let tunnels = 0;
   const clock = { t: 1000 };
-  const fail = { site: false, mint: false };
+  const fail = { site: false, mint: false, comment: false };
   const state = { lock, extra, installs, mints: 0, branches };
   // A branch's head, as /branches/<name> answers it.
   const head = (name: string) => `sha-${name}`;
   const github: PipelineGitHub = {
-    upsertComment: async (repo, pr, id, body) => (calls.push(["comment", repo, pr, id ?? null, body]), id ?? ++comments),
+    upsertComment: async (repo, pr, id, body) => {
+      if (fail.comment) throw new Error("GitHub POST comments: HTTP 503");
+      calls.push(["comment", repo, pr, id ?? null, body]);
+      return id ?? ++comments;
+    },
     setStatus: async (repo, sha, s) => void calls.push(["status", repo, sha, s.state, s.context]),
     api: async (repo, method, path) => {
       calls.push(["api", repo, method, path]);
+      const commit = /^\/commits\/([^/]+)\/pulls$/.exec(path)?.[1];
+      if (commit) return pulls[`${repo}@${commit}`] ?? [];
       if (!path.startsWith("/branches/")) return { default_branch: "main" };
       const name = decodeURIComponent(path.slice("/branches/".length));
       if (fail.site) throw Object.assign(new Error("GitHub GET: HTTP 503"), { status: 503 });
@@ -118,7 +131,7 @@ export function harness({
     storage: { get: async <T>(k: string) => stored[k] as T | undefined, put: async (k, v) => void (stored[k] = structuredClone(v)) },
     github,
     cloudflare,
-    config: { domain: "preview.example.com", workflow: "flake-update.yml", site },
+    config: { domain: "preview.example.com", workflow: "flake-update.yml", site, nodes },
     now: () => clock.t,
     log: () => {},
   });

@@ -5,6 +5,7 @@
 // about one preview at once, and one token serves every node that asks.
 
 import { DurableObject } from "cloudflare:workers";
+import { nodesOf } from "./auth.ts";
 import { Cloudflare } from "./cloudflare.ts";
 import { Pipeline } from "./core.ts";
 import type { Report } from "./core.ts";
@@ -30,6 +31,7 @@ export class PipelineObject extends DurableObject<Env> {
         // The site's repository, as topology.deploy.flakeUrl names it. The Worker's own
         // word for it: a node's report of its flake decides nothing.
         site: env.SITE_FLAKE,
+        nodes: nodesOf(env),
       },
     });
   }

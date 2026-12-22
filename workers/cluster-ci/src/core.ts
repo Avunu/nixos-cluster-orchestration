@@ -13,6 +13,8 @@
 //   agents[<node>]             what the node last offered: its apps that take
 //                              previews (and its flake, which is only kept)
 //   deploySeq                  counts pushes to the branch the nodes rebuild from
+//   production                 the commit every node was last seen on, and the pull
+//                              requests still to be told so (src/production.ts)
 //
 // The App is public: anyone can install it on anything, and GitHub then delivers that
 // repository's events here. Which repository is the site's is the Worker's own
@@ -23,6 +25,8 @@ import { Access, Refused } from "./access.ts";
 import type { AccessGitHub, FlakeLock, FlakeRef, TokensAnswer, TokensRefused } from "./access.ts";
 import type { MadeTunnel } from "./cloudflare.ts";
 import type { RepositoryAnswer, Status } from "./github.ts";
+import { GIVE_UP_MS, RETRY_MS, everywhere, isCommit, merged, moved, renderProduction, rootPins } from "./production.ts";
+import type { CommitPull, Landed, Production } from "./production.ts";
 import { previewHost, previewLabel } from "./slug.ts";
 import type { Storage, Thrown } from "./types.ts";
 
@@ -45,6 +49,8 @@ export interface PipelineConfig {
   workflow: string;
   // SITE_FLAKE, as it is set or not.
   site: string | null | undefined;
+  // Every node of the site: who AGENT_TOKENS names. Never a node's word.
+  nodes: string[];
 }
 
 export interface PipelineOptions {
@@ -112,6 +118,8 @@ export interface ReportedPreview {
 export interface Report {
   version?: number;
   flake?: string | null;
+  // The commit of the site's repository the node runs, or null when it does not know.
+  deployed?: unknown;
   apps?: Offer[];
   previews?: ReportedPreview[];
 }
@@ -156,6 +164,8 @@ export interface PreviewRecord {
 }
 export interface AgentRecord {
   flake: string | null;
+  // Not in a record kept from before nodes said it.
+  deployed?: string | null;
   apps: Offer[];
   at: number;
 }
@@ -164,6 +174,7 @@ export interface PipelineState {
   deploySeq: number;
   agents: Record<string, AgentRecord>;
   previews: Record<string, PreviewRecord>;
+  production?: Production;
 }
 
 // What a comment is rendered from: a preview's record, or as much of one.
@@ -276,6 +287,8 @@ export class Pipeline {
   declare state: PipelineState | null;
   declare tail: Promise<unknown>;
   declare waiters: Set<() => void>;
+  // No try at GitHub about what reached production before this.
+  declare quietUntil: number;
 
   constructor({ storage, github, cloudflare, config, now = Date.now, log = console.error, access }: PipelineOptions) {
     Object.assign(this, { storage, github, cloudflare, config, now, log });
@@ -284,6 +297,7 @@ export class Pipeline {
     this.state = null;
     this.tail = Promise.resolve();
     this.waiters = new Set();
+    this.quietUntil = 0;
   }
 
   async load(): Promise<PipelineState> {
@@ -574,7 +588,7 @@ export class Pipeline {
     const offer = { flake: report.flake ?? null, apps: report.apps ?? [] };
     const known = s.agents[node];
     const changed = !known || JSON.stringify({ flake: known.flake, apps: known.apps }) !== JSON.stringify(offer);
-    s.agents[node] = { ...offer, at: this.now() };
+    s.agents[node] = { ...offer, deployed: isCommit(report.deployed) ? report.deployed : null, at: this.now() };
     const said = new Map((report.previews ?? []).map((p) => [p.id, p]));
     for (const r of Object.values(s.previews)) {
       if (r.node !== node) continue;
@@ -594,7 +608,49 @@ export class Pipeline {
       r.updatedAt = this.now();
       await this.feedback(r);
     }
+    await this.landed(s);
     return changed;
+  }
+
+  // Every node runs one commit, and it is not the one they were last seen on: the pull
+  // requests behind it are told. GitHub being down loses none of them: what is owed is
+  // kept, and the nodes' next reports try again.
+  async landed(s: PipelineState): Promise<void> {
+    if (this.now() < this.quietUntil) return;
+    const rev = everywhere(this.config.nodes, s.agents);
+    if (this.site && rev && rev !== s.production?.rev) {
+      try {
+        const pins = rootPins(JSON.parse(await this.github.readFile(this.site.repo, "flake.lock", rev)) as FlakeLock);
+        const before = s.production;
+        // The first commit seen has nothing before it to say what is new in it.
+        const news = before ? [{ repo: this.site.repo, sha: rev }, ...moved(before.pins, pins)] : [];
+        s.production = { rev, pins, owed: [...(before?.owed ?? []), ...news.map((l) => ({ ...l, since: this.now() }))] };
+      } catch (e) {
+        this.log(`cluster-ci: production at ${rev}: ${(e as Thrown).message}`);
+        this.quietUntil = this.now() + RETRY_MS;
+        return;
+      }
+    }
+    const p = s.production;
+    if (!p) return;
+    for (const l of [...p.owed]) {
+      try {
+        await this.tell(l);
+      } catch (e) {
+        this.log(`cluster-ci: production, ${l.repo}@${l.sha}: ${(e as Thrown).message}`);
+        this.quietUntil = this.now() + RETRY_MS;
+        if (this.now() - l.since < GIVE_UP_MS) continue;
+      }
+      p.owed = p.owed.filter((o) => o !== l);
+    }
+  }
+
+  // An input may be anyone's repository (nixpkgs). Only one the App is installed on is
+  // asked about, and a commit pushed with no pull request has nowhere to say it.
+  async tell({ repo, sha }: Landed): Promise<void> {
+    if (!(await this.access.covers(repo))) return;
+    const pr = merged((await this.github.api(repo, "GET", `/commits/${sha}/pulls`)) as CommitPull[], sha);
+    if (pr !== null) await this.github.upsertComment(repo, pr, null, renderProduction(sha));
   }
 
   async finish(r: PreviewRecord): Promise<void> {

@@ -5,7 +5,8 @@
 {
   lib,
   pkgs,
-  # A shell command that prints the store path of the closure this node should run.
+  # A shell command that prints the store path of the closure this node should run, and
+  # may write the commit it built that from to "$S/source".
   targetCommand,
   # The staged rollout (design D22, modules/pull-deploy-core.nix): on a node that is not
   # the canary, `{ markerDir; markerMount; }`, where the canary says which boot stacks it
@@ -42,6 +43,18 @@ pkgs.writeShellApplication {
     }
     pending() { if [ "$(readlink -f /run/booted-system)" = "$1" ]; then echo 0; else echo 1; fi; }
 
+    # The commit the running closure is known to be, for the pipeline's agent
+    # (modules/ci-agent.py): `source` is what this tick builds, `deployed` what the last
+    # closure to activate cleanly was built from. Two commits can be one closure.
+    deployed() {
+      if [ -s "$S/source" ]; then mv "$S/source" "$S/deployed"; else rm -f "$S/deployed"; fi
+    }
+    rm -f "$S/source"
+    # Running something else than the last clean activation (an older generation booted, a
+    # push, a switch that failed): no commit is known to be deployed here, whether or not
+    # this tick gets as far as a closure.
+    [ "$(cat "$S/good" 2>/dev/null)" = "$(readlink -f /run/current-system)" ] || rm -f "$S/deployed"
+
     new=$(${targetCommand}) || {
       echo "cluster-upgrade: build failed"
       metric "cluster_deploy_build_failed 1"
@@ -58,6 +71,7 @@ pkgs.writeShellApplication {
     # already on the new closure, so comparing the two alone would never retry it.
     if [ "$new" = "$cur" ] && [ "$good" = "$new" ]; then
       echo "cluster-upgrade: already current and activated"
+      deployed
       metric "cluster_deploy_build_failed 0" "cluster_deploy_activation_failed 0" \
         "cluster_deploy_contract_blocked 0" "cluster_deploy_rollback_held 0" \
         "cluster_deploy_canary_wait 0" "cluster_reboot_pending $(pending "$new")"
@@ -97,6 +111,7 @@ pkgs.writeShellApplication {
       elif [ -z "$unhealthy" ]; then
         echo "cluster-upgrade: $new is current and healthy now; clearing the failed state"
         echo "$new" >"$S/good"
+        deployed
         rm -f "$S/attempts"
         metric "cluster_deploy_activation_failed 0" "cluster_deploy_attempts 0" \
           "cluster_deploy_contract_blocked 0" "cluster_deploy_rollback_held 0" \
@@ -232,6 +247,7 @@ pkgs.writeShellApplication {
     echo "cluster-upgrade: switch rc=$rc attempt=$((attempts + 1))"
     if [ "$rc" = 0 ]; then
       echo "$new" >"$S/good"
+      deployed
       rm -f "$S/attempts"
       metric "cluster_deploy_build_failed 0" "cluster_deploy_activation_failed 0" \
         "cluster_deploy_contract_blocked 0" "cluster_deploy_rollback_held 0" "cluster_deploy_attempts 0" \

@@ -178,6 +178,7 @@ class AgentTest(unittest.TestCase):
             "METRICS_DIR": str(self.tmp / "metrics"),
             "PROFILES_DIR": str(self.tmp / "profiles"),
             "CONTAINERS_DIR": str(self.tmp / "roots"),
+            "UPGRADE_DIR": str(self.tmp / "upgrade"),
         }
         self.proc = subprocess.Popen([sys.executable, AGENT], env=env)
 
@@ -357,6 +358,17 @@ class AgentTest(unittest.TestCase):
         self.want(deploy=2)
         self.start()
         self.until(lambda: "systemctl start --no-block cluster-upgrade.service" in self.ran())
+
+    def test_every_report_says_which_commit_this_node_runs(self):
+        self.start()
+        self.until(lambda: Worker.reports)
+        self.assertIsNone(Worker.reports[-1]["deployed"])
+        (self.tmp / "upgrade").mkdir()
+        (self.tmp / "upgrade/deployed").write_text(SHA_A + "\n")
+        self.until(lambda: Worker.reports[-1]["deployed"] == SHA_A)
+        # A tick that no longer knows takes the file away.
+        (self.tmp / "upgrade/deployed").unlink()
+        self.until(lambda: Worker.reports[-1]["deployed"] is None)
 
     def test_a_live_preview_is_started_again_after_a_reboot(self):
         self.start()
