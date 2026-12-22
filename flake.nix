@@ -1158,6 +1158,16 @@
 
           # The staged rollout: a follower activates a new boot stack only after the canary
           # has booted it cleanly (design D22, modules/pull-deploy-core.nix).
+          # A deploy whose migration fails puts the app's previous version back
+          # (lib/container-reload.nix), with a real container.
+          checks.app-revert = detach (
+            _:
+            import ./tests/app-revert.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+            }
+          );
+
           checks.canary-gate = detach (
             _:
             import ./tests/canary-gate.nix {
