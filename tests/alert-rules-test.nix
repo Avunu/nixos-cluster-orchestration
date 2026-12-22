@@ -12,6 +12,13 @@ let
     inherit lib;
     backupApps = [ "demo-odoo" ];
     sambaDcApps = [ "idm" ];
+    e2eApps = [
+      {
+        app = "shop";
+        failingFor = "35m";
+        staleAfter = 7200;
+      }
+    ];
     stateBackupApps = [ "demo-odoo" ];
     annotate = false;
   };
@@ -657,6 +664,66 @@ let
         "0x40"
       ]
     ] "30m" none)
+
+    # ── Browser tests ───────────────────────────────────────────────────────
+    # Two failed runs (each holds 0 until the next): fires.
+    (case "E2EFailing"
+      [
+        [
+          ''cluster_e2e_last_run_success{app="shop",suite="shop"}''
+          "1x10 0x40"
+        ]
+      ]
+      "50m"
+      [
+        {
+          app = "shop";
+          suite = "shop";
+          severity = "critical";
+        }
+      ]
+    )
+    # One failed run, the next passes: quiet.
+    (case "E2EFailing" [
+      [
+        ''cluster_e2e_last_run_success{app="shop",suite="shop"}''
+        "1x10 0x30 1x10"
+      ]
+    ] "50m" none)
+    # The last run reported long ago.
+    (case "E2EStale"
+      [
+        [
+          ''cluster_e2e_last_run_timestamp_seconds{app="shop",suite="shop"}''
+          "0x200"
+        ]
+      ]
+      "170m"
+      [
+        {
+          app = "shop";
+          severity = "warning";
+        }
+      ]
+    )
+    (case "E2EStale" [
+      [
+        ''cluster_e2e_last_run_timestamp_seconds{app="shop",suite="shop"}''
+        "0+60x200"
+      ]
+    ] "170m" none)
+    (case "E2ENeverRan" [ ] "130m" [
+      {
+        app = "shop";
+        severity = "warning";
+      }
+    ])
+    (case "E2ENeverRan" [
+      [
+        ''cluster_e2e_last_run_timestamp_seconds{app="shop",suite="shop"}''
+        "0+60x200"
+      ]
+    ] "130m" none)
 
     # ── Samba DC ────────────────────────────────────────────────────────────
     (case "SambaDCDown"

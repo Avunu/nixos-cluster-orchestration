@@ -152,6 +152,8 @@
         secrets = secretsModule;
         pullDeploy = ./modules/pull-deploy.nix;
         appContainer = ./modules/app-container.nix;
+        # An app's browser tests on a timer in its container; their metrics and secret.
+        appE2e = ./modules/app-e2e.nix;
         # The app catalogue (apps/, one file per app) and the kinds an
         # app can be (modules/kinds/). Keys order the module list.
         apps = ./modules/apps.nix;
@@ -633,6 +635,17 @@
               inherit pkgs;
               lib = nixpkgs.lib;
               topology = fixtureTopology;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The browser tests' wiring (modules/app-e2e.nix, the odoo kind's half) on the
+          # fixture node1, and the metrics bridge against a run's file.
+          checks.app-e2e = detach (
+            _:
+            import ./tests/app-e2e.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;
             }
           );

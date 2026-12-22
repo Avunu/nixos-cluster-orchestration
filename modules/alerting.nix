@@ -80,6 +80,10 @@ in
     backupApps = lib.attrNames backedUp;
     verifiedApps = lib.attrNames (lib.filterAttrs isVerified backedUp);
     sambaDcApps = lib.attrNames (lib.filterAttrs (_: a: a.sambaDc != null) apps);
+    e2eApps = lib.mapAttrsToList (app: a: {
+      inherit app;
+      inherit (a.e2e) failingFor staleAfter;
+    }) (lib.filterAttrs (_: a: a.e2e != null && a.e2e.enable && a.preview.of == null) apps);
     stateBackupApps = config.cluster.stateBackup.apps or [ ];
     stateBackupStaleHours = topology.backup.state.staleHours or 4;
     # Every public hostname of every app, probed the way a user reaches it --

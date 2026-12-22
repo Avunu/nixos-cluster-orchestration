@@ -69,6 +69,8 @@ in
         let
           o = config.odoo;
           socket = "/run/odoo-${name}/nginx.sock";
+          e2e = config.e2e;
+          e2eOn = e2e != null && e2e.enable;
           # On a preview slot these name the app it copies (modules/app-container.nix).
           pv = config.preview;
           isPreview = pv.of != null;
@@ -134,7 +136,26 @@ in
                 # are then redundant (ZFS record writes are atomic).
                 services.postgresql.settings.full_page_writes = false;
               }
+              # The browser tests (modules/app-e2e.nix), through odoo-nix's
+              # services.odoo-nix.e2e: https://<hostname> reaches the vhost's
+              # loopback TLS listener in this container, not the tunnel.
+              (lib.mkIf (e2eOn && !isPreview) {
+                services.odoo-nix.e2e = {
+                  enable = true;
+                  inherit name;
+                  inherit (e2e)
+                    package
+                    schedule
+                    grep
+                    block
+                    ;
+                  inherit (o) hostname;
+                  environmentFile = lib.mkIf e2e.secret "/run/secrets/e2e-env";
+                  metricsDir = "/var/lib/e2e-metrics";
+                };
+              })
             ];
+            e2eSupported = true;
 
             preview.origin = "unix:${socket}";
             preview.socketGroups = [ "odoo" ];
