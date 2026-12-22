@@ -361,6 +361,19 @@ pkgs.testers.runNixOSTest {
             failed = state("deployed")
             tick(fixed)
             recovered = state("deployed")
+            # An app whose own switch failed fails no unit of the host's. Only one that is
+            # still here counts, and a preview never does.
+            machine.succeed("mkdir -p /run/cluster-app-deploy-failed && touch /run/cluster-app-deploy-failed/{gone,shop-pv1,shop}")
+            machine.succeed("systemd-run --unit=container@shop-pv1.service sleep infinity")
+            tick()
+            elsewhere = state("deployed")
+            machine.succeed("systemd-run --unit=container@shop.service sleep infinity")
+            tick()
+            degraded = state("deployed")
+            machine.succeed("rm /run/cluster-app-deploy-failed/shop")
+            tick()
+            mended = state("deployed")
+            machine.succeed("systemctl stop container@shop.service container@shop-pv1.service; rm -r /run/cluster-app-deploy-failed")
             # Someone puts another closure on by hand, and the next tick cannot build.
             machine.succeed(f"{base}/bin/switch-to-configuration switch; rm {TARGET}")
             tick()
@@ -368,9 +381,9 @@ pkgs.testers.runNixOSTest {
             machine.succeed(f"rm {source}")
             control(
                 "deployed-is-the-commit-that-runs",
-                [none, same_closure, refused, failed, recovered, by_hand]
-                == ["", "commit-1", "commit-1", "", "commit-2", ""],
-                f"{none=} {same_closure=} {refused=} {failed=} {recovered=} {by_hand=}",
+                [none, same_closure, refused, failed, recovered, elsewhere, degraded, mended, by_hand]
+                == ["", "commit-1", "commit-1", "", "commit-2", "commit-2", "", "commit-2", ""],
+                f"{none=} {same_closure=} {refused=} {failed=} {recovered=} {elsewhere=} {degraded=} {mended=} {by_hand=}",
             )
 
         with subtest("reboot-pending-follows-the-booted-closure"):

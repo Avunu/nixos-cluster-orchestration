@@ -46,7 +46,22 @@ pkgs.writeShellApplication {
     # The commit the running closure is known to be, for the pipeline's agent
     # (modules/ci-agent.py): `source` is what this tick builds, `deployed` what the last
     # closure to activate cleanly was built from. Two commits can be one closure.
+    #
+    # Not while an app here runs something else: a guest whose switch failed does not fail
+    # the host's (lib/mk-app-container.nix), so a clean activation says nothing about it.
+    # The marker is that failure's; one of an app that has left this node is old news, and
+    # a preview slot (<app>-pv<k>) is not production.
     deployed() {
+      local m app
+      for m in /run/cluster-app-deploy-failed/*; do
+        app=''${m##*/}
+        [[ -e "$m" && ! "$app" =~ -pv[0-9]+$ ]] || continue
+        if systemctl is-active --quiet "container@$app.service"; then
+          echo "cluster-upgrade: $app did not take its deploy: not saying this commit is deployed"
+          rm -f "$S/deployed"
+          return
+        fi
+      done
       if [ -s "$S/source" ]; then mv "$S/source" "$S/deployed"; else rm -f "$S/deployed"; fi
     }
     rm -f "$S/source"
