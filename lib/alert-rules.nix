@@ -168,7 +168,7 @@ in
           for = "5m";
           severity = "critical";
           summary = "{{ $labels.app }}: the last deploy did not apply inside the container";
-          description = "`nixos-container run {{ $labels.app }} -- systemctl --failed`; the reload's own report is in `journalctl -u container@{{ $labels.app }}`. A new secret or bind mount needs `nomad job restart app-{{ $labels.app }}`.";
+          description = "`nixos-container run {{ $labels.app }} -- systemctl --failed`; the reload's own report is in `journalctl -u container@{{ $labels.app }}`, and `/run/cluster-app-deploy-failed/{{ $labels.app }}` says whether the previous version was put back and is serving. A new secret or bind mount needs `nomad job restart app-{{ $labels.app }}`.";
         })
       ];
     }

@@ -121,51 +121,16 @@ let
   # switch-to-configuration inside the container, reading SYSTEM_PATH from the
   # unit's EnvironmentFile exactly as upstream does, so the reload applies the
   # closure this deploy just wrote — but a guest failure becomes a report
-  # rather than a failed host unit.
-  reloadScript = pkgs.writeShellScript "container-reload-${n}" ''
-    set -uo pipefail
-    systemctl=${config.systemd.package}/bin/systemctl
-    # The package's defaults (/etc/nixos-containers, /var/lib/nixos-containers)
-    # are the names the module itself uses for stateVersion >= 22.05, which is
-    # what this cluster is on — the reload triggers above read the same conf.
-    nixosContainer=${pkgs.nixos-container}/bin/nixos-container
-
-    # switch-to-configuration only reloads ACTIVE units, but a container is
-    # owned by Nomad and can stop between the decision and this script.
-    if ! "$systemctl" is-active --quiet container@${n}.service; then
-      exit 0
-    fi
-
-    rc=0
-    "$nixosContainer" run ${n} -- \
-      bash --login -c "''${SYSTEM_PATH:-/nix/var/nix/profiles/system}/bin/switch-to-configuration test" || rc=$?
-
-    if [ "$rc" -eq 0 ]; then
-      ${pkgs.coreutils}/bin/rm -f ${degradedMarker}
-      ${deployMetric} 0
-      exit 0
-    fi
-
-    {
-      echo "app ${n}: the new closure did NOT fully apply inside the container (guest switch-to-configuration exited $rc)."
-      echo "app ${n}: failed units inside the container:"
-      "$nixosContainer" run ${n} -- systemctl --failed --no-legend --no-pager 2>&1 \
-        | ${pkgs.gnused}/bin/sed 's/^/  /'
-      echo "app ${n}: the host deploy is NOT failed by this; the app is marked degraded (cluster_app_deploy_degraded)."
-    } >&2
-
-    ${pkgs.coreutils}/bin/mkdir -p ${builtins.dirOf degradedMarker}
-    {
-      echo "app ${n}: deploy of $(${pkgs.coreutils}/bin/date -Is) did not apply inside the container"
-      echo "  guest switch-to-configuration exited $rc"
-    } > ${degradedMarker}
-    # A metric, not a unit that fails: switch-to-configuration fails the
-    # host's switch (status 4) for ANY unit that is failed once systemd has
-    # settled after it, including one this reload started -- which is how a
-    # failing app-deploy-<name>.service used to fail every deploy after all.
-    ${deployMetric} 1
-    exit 0
-  '';
+  # rather than a failed host unit, and a migration that failed and restored its
+  # database puts the previous version back.
+  reloadScript = import ./container-reload.nix {
+    inherit lib pkgs;
+    systemd = config.systemd.package;
+    name = n;
+    inherit (app) revertOnFailed;
+    marker = degradedMarker;
+    metric = deployMetric;
+  };
   appSecrets =
     app.secrets
     // optionalAttrs (hasTunnel && tun.credentials != null) {

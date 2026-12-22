@@ -155,6 +155,9 @@ in
                 };
               })
             ];
+            # `odoo db migrate --rollback` restores its pre-migrate snapshot before it exits
+            # with an error (odoo-nix, services.odoo-nix.migrate).
+            revertOnFailed = lib.optional (!isPreview) "odoo-migrate.service";
             e2eSupported = true;
 
             preview.origin = "unix:${socket}";

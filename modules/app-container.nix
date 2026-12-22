@@ -393,6 +393,17 @@ let
             and a killed reload is a failed deploy.
           '';
         };
+        revertOnFailed = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          internal = true;
+          description = ''
+            Services inside the container that migrate the app's database and, when they
+            fail, leave it as it was before. When a deploy fails on one of them, the
+            version that was running is put back (lib/container-reload.nix). Set by the
+            kind, for a migration that restores its own snapshot and nothing less.
+          '';
+        };
         stopTimeoutSeconds = mkOption {
           type = types.ints.positive;
           default = 90;
