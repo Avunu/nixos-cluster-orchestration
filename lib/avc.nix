@@ -97,6 +97,9 @@ python.pkgs.buildPythonApplication {
       # only the one plugged in decrypts (tools/avc/avc/core/yubikey.py). The same plugin
       # age runs, ahead of an older one the operator has installed.
       ++ [ ages.age-plugin-yubikey ]
+      # `avc idp enrol` (tools/avc/avc/flows/idp.py): a key made on a user's YubiKey,
+      # its attestation and signing request read off it, and its certificate put on it.
+      ++ [ pkgs.yubikey-manager ]
       # `avc cloud` (tools/avc/avc/flows/cloud.py): OpenTofu with the providers the
       # generated configuration names (lib/cloud.nix), from the store, so `tofu init`
       # downloads nothing.

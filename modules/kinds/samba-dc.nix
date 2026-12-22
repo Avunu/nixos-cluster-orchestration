@@ -1,7 +1,7 @@
 # modules/kinds/samba-dc.nix — clusterApps.<name>.sambaDc: the directory, a Samba Active
 # Directory domain controller, with authentik in front of it for web sign-in.
 #
-#   sambaDc = { realm; netbiosName; hostName; privateIp4; server; authentik; };
+#   sambaDc = { realm; netbiosName; hostName; privateIp4; upnSuffix; server; pkinit; authentik; };
 #
 # With the generic tunnel.id and resources beside it, as any app. The app is one
 # container, on whichever node Nomad picks, with its state following it
@@ -39,10 +39,29 @@
 #
 # ── users ───────────────────────────────────────────────────────────────────
 # `server` is the rest of services.samba-dc.server, merged in as it is: users,
-# groups, passwordPolicy, joinRight, pkinit, logLevel. The DC's own reconciler
-# makes the directory match it on every start. A declared user with no smart card
-# gets no password from it: set one with
+# groups, passwordPolicy, joinRight, logLevel. The DC's own reconciler makes the
+# directory match it on every start. Without pkinit, a declared user gets no
+# password from it: set one with
 #   nixos-container run <app> -- samba-tool user setpassword <login>
+# upnSuffix (an email domain) makes each user's sign-in name <login>@<upnSuffix>, in
+# the directory, on a card and in authentik, while the realm stays the realm.
+#
+# ── smart cards ─────────────────────────────────────────────────────────────
+# pkinit.enable signs every declared user in with a YubiKey, and with nothing else:
+# no user has a password. pkinit.cards names each user's card by its serial number,
+# and every declared user needs one. The app has a CA of its own for the cards
+# (<app>-pkinit-ca, RSA-4096, 20 years; its key never leaves the operators' secrets)
+# and a KDC certificate from it (<app>-pkinit-kdc, 10 years). A card's certificate,
+# <app>-card-<login>, is public, and is made by
+#   avc idp enrol <app> <login>
+# on the operator's machine with the card plugged in: the key is generated on the
+# card, in slot 9a, RSA-4096, and the CA signs it only after Yubico's attestation
+# proves that (modules/kinds/samba-dc/pki.py). A lost card is the same command
+# with the new card's serial in pkinit.cards: the old certificate no longer maps to
+# the user the moment the new one deploys. Until a new card is there,
+# server.users.<login>.disabled = true shuts the user out.
+# Machines trust ca.pem, which is public, as the KDC's anchor and the cards' CA:
+#   secrets/shared/<app>-pkinit-ca/ca.pem
 #
 # ── first start ─────────────────────────────────────────────────────────────
 # Provisioning takes under a minute, authentik's first migrations a few more.
@@ -78,7 +97,36 @@ let
       oidcClients = lib.mapAttrs (_: c: c.oidc) (
         lib.filterAttrs (_: c: c.oidc != null && c.oidc.idp == name) hostApps
       );
+      # The name each card's certificate carries, as samba-nix requires it.
+      upnOf =
+        login: "${login}@${if a.sambaDc.upnSuffix != null then a.sambaDc.upnSuffix else a.sambaDc.realm}";
     };
+
+  # The smart-card PKI (modules/kinds/samba-dc/pki.py), as the generators run it on the
+  # operator's machine.
+  pkiPython = pkgs.python3.withPackages (ps: [ ps.cryptography ]);
+  pki = "python3 -I ${./samba-dc/pki.py}";
+  caGen = name: "${name}-pkinit-ca";
+  kdcGen = name: "${name}-pkinit-kdc";
+  cardGen = name: login: "${name}-card-${login}";
+  # Inside the container, outside the Nix store as samba-nix requires; rewritten on
+  # every start (pkinitInstall).
+  pkiDir = "/run/samba-dc-pkinit";
+  # A public file of a generator (the certificates), or null before it is made.
+  publicFile =
+    gen: file:
+    let
+      f = config.cluster.secrets.generators.${gen}.files.${file};
+    in
+    # Copied on its own, so the container depends on that one file and not on the
+    # whole of the site's source.
+    if f.exists then
+      builtins.path {
+        path = f.source;
+        name = "${gen}-${file}";
+      }
+    else
+      null;
 
   # clusterApps.<app>.oidc: this app signs its users in through <idp>'s authentik.
   # Its client secret is <idp>-oidc-<app>/secret, for the app to mount; authentik
@@ -134,6 +182,39 @@ let
           inside the container, routed to WARP clients through the app's tunnel.
         '';
       };
+      upnSuffix = mkOption {
+        type = types.nullOr (
+          types.strMatching "[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"
+        );
+        default = null;
+        example = "example.com";
+        description = ''
+          The users' sign-in domain, usually the one their email addresses are at: each
+          user is <login>@<upnSuffix> in the directory, on their card and in authentik,
+          and the realm stays the realm. null: <login>@<realm>.
+        '';
+      };
+      pkinit = {
+        enable = lib.mkEnableOption "smart-card sign-in: every declared user signs in with a YubiKey (PKINIT), and no user has a password";
+        cards = mkOption {
+          type = types.attrsOf types.ints.positive;
+          default = { };
+          example = {
+            alice = 12345678;
+          };
+          description = ''
+            Each declared user's YubiKey, by its serial number (`ykman list --serials`).
+            Every declared user needs one. A card's certificate is made by
+            `avc idp enrol <app> <login>`, and only for a key that card attests it
+            generated, in slot 9a.
+          '';
+        };
+        cardDays = mkOption {
+          type = types.ints.between 1 3650;
+          default = 1825;
+          description = "How long a card's certificate is valid. Renew with `avc idp enrol <app> <login> --renew`, which keeps the card's key.";
+        };
+      };
       server = mkOption {
         type = types.attrsOf types.anything;
         default = { };
@@ -147,7 +228,7 @@ let
         description = ''
           More of services.samba-dc.server (Avunu/samba-nix's docs/options.md),
           merged into the container's: users, groups, passwordPolicy, joinRight,
-          pkinit, logLevel. The domain, address, TLS and secrets are this kind's.
+          logLevel. The domain, address, TLS, PKINIT and secrets are this kind's.
         '';
       };
       authentik = {
@@ -174,6 +255,22 @@ let
     ${pkgs.coreutils}/bin/install -m 0644 ${secretsDir}/samba-dc-tls-cert "$d/cert.pem"
     ${pkgs.coreutils}/bin/install -m 0600 ${secretsDir}/samba-dc-tls-key "$d/key.pem"
   '';
+
+  # The PKINIT files, from the app's mounts, where the DC reads them: the key 0600 as
+  # samba-nix requires. Before every start, as the TLS files are.
+  pkinitInstall =
+    inst:
+    pkgs.writeShellScript "samba-dc-pkinit-install" ''
+      set -eu
+      d=${pkiDir}
+      ${pkgs.coreutils}/bin/install -d -m 0755 "$d" "$d/users"
+      ${pkgs.coreutils}/bin/install -m 0644 ${secretsDir}/samba-dc-pkinit-ca "$d/ca.pem"
+      ${pkgs.coreutils}/bin/install -m 0644 ${secretsDir}/samba-dc-pkinit-kdc-cert "$d/kdc-cert.pem"
+      ${pkgs.coreutils}/bin/install -m 0600 ${secretsDir}/samba-dc-pkinit-kdc-key "$d/kdc-key.pem"
+      ${lib.concatMapStrings (login: ''
+        ${pkgs.coreutils}/bin/install -m 0644 ${secretsDir}/samba-dc-card-${login} "$d/users/${login}.pem"
+      '') (lib.attrNames inst.pkinit.cards)}
+    '';
 
   prefixLen = net.cidrPrefix topology.privateServices;
 
@@ -206,7 +303,8 @@ let
         enable = true;
         domain = {
           inherit (inst) realm netbiosName;
-        };
+        }
+        // lib.optionalAttrs (inst.upnSuffix != null) { inherit (inst) upnSuffix; };
         inherit (inst) hostName;
         hostIp = inst.privateIp4;
         adminPasswordFile = "${secretsDir}/samba-dc-admin-password";
@@ -217,7 +315,29 @@ let
           bindPasswordFile = "${secretsDir}/samba-dc-authentik-bind-password";
         };
       }
+      (lib.mkIf inst.pkinit.enable {
+        pkinit = {
+          enable = true;
+          caFile = "${pkiDir}/ca.pem";
+          kdcCertificate = "${pkiDir}/kdc-cert.pem";
+          kdcKey = "${pkiDir}/kdc-key.pem";
+        };
+        users = lib.mapAttrs (login: _: {
+          certificateFile = "${pkiDir}/users/${login}.pem";
+        }) inst.pkinit.cards;
+      })
     ];
+
+    systemd.services.samba-dc-pkinit-install = lib.mkIf inst.pkinit.enable {
+      description = "Install the DC's PKINIT files from the app's mounts";
+      before = [ "samba-dc.service" ];
+      requiredBy = [ "samba-dc.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkinitInstall inst;
+      };
+    };
 
     systemd.services.samba-dc-tls-install = {
       description = "Install the DC's certificate from the app's secrets";
@@ -327,6 +447,53 @@ let
           file = "secret";
         }
       ) inst.oidcClients
+    )
+    // lib.optionalAttrs inst.pkinit.enable {
+      samba-dc-pkinit-kdc-key = {
+        generator = kdcGen name;
+        file = "kdc-key.pem";
+      };
+    };
+    # The certificates are public files, committed in the clear: each is mounted where
+    # a secret would be, from the site's source. One not made yet is not mounted, and
+    # the assertion below names the command that makes it.
+    extraBindMounts = lib.mkIf inst.pkinit.enable (
+      lib.filterAttrs (_: m: m != null) (
+        lib.mapAttrs'
+          (guest: f: {
+            name = "${secretsDir}/${guest}";
+            value =
+              let
+                src = publicFile f.gen f.file;
+              in
+              if src == null then
+                null
+              else
+                {
+                  hostPath = "${src}";
+                  isReadOnly = true;
+                };
+          })
+          (
+            {
+              samba-dc-pkinit-ca = {
+                gen = caGen name;
+                file = "ca.pem";
+              };
+              samba-dc-pkinit-kdc-cert = {
+                gen = kdcGen name;
+                file = "kdc-cert.pem";
+              };
+            }
+            // lib.mapAttrs' (
+              login: _:
+              lib.nameValuePair "samba-dc-card-${login}" {
+                gen = cardGen name login;
+                file = "cert.pem";
+              }
+            ) inst.pkinit.cards
+          )
+      )
     );
     # The condition is on the leaf, not on `tunnel`: on the whole option it would
     # need tunnel.id to decide tunnel.id.
@@ -440,21 +607,58 @@ in
   config = {
     assertions =
       lib.concatLists (
-        lib.mapAttrsToList (name: inst: [
-          {
-            assertion = net.cidrContains topology.privateServices inst.privateIp4;
-            message = "clusterApps.${name}.sambaDc: privateIp4 ${inst.privateIp4} is outside topology.privateServices (${topology.privateServices}).";
-          }
-          {
-            assertion =
-              lib.length (lib.filter (i: i.privateIp4 == inst.privateIp4) (lib.attrValues instances)) == 1;
-            message = "clusterApps.${name}.sambaDc: privateIp4 ${inst.privateIp4} is used twice.";
-          }
-          {
-            assertion = inst.authentik.enable -> inst.tunnelId != "";
-            message = "clusterApps.${name}.sambaDc.authentik: needs tunnel.id -- it is served on the app's tunnel.";
-          }
-        ]) instances
+        lib.mapAttrsToList (
+          name: inst:
+          [
+            {
+              assertion = net.cidrContains topology.privateServices inst.privateIp4;
+              message = "clusterApps.${name}.sambaDc: privateIp4 ${inst.privateIp4} is outside topology.privateServices (${topology.privateServices}).";
+            }
+            {
+              assertion =
+                lib.length (lib.filter (i: i.privateIp4 == inst.privateIp4) (lib.attrValues instances)) == 1;
+              message = "clusterApps.${name}.sambaDc: privateIp4 ${inst.privateIp4} is used twice.";
+            }
+            {
+              assertion = inst.authentik.enable -> inst.tunnelId != "";
+              message = "clusterApps.${name}.sambaDc.authentik: needs tunnel.id -- it is served on the app's tunnel.";
+            }
+            {
+              assertion = !(inst.server ? pkinit);
+              message = "clusterApps.${name}.sambaDc.server.pkinit: PKINIT is this kind's: use sambaDc.pkinit.";
+            }
+            {
+              assertion = !(inst.server ? domain);
+              message = "clusterApps.${name}.sambaDc.server.domain: the domain is this kind's: realm, netbiosName and upnSuffix.";
+            }
+            {
+              assertion =
+                inst.pkinit.enable -> lib.attrNames inst.pkinit.cards == lib.attrNames (inst.server.users or { });
+              message = "clusterApps.${name}.sambaDc.pkinit.cards: every declared user needs a card, and every card a declared user. Users without a card: ${
+                toString (lib.attrNames (removeAttrs (inst.server.users or { }) (lib.attrNames inst.pkinit.cards)))
+              }; cards without a user: ${
+                toString (lib.attrNames (removeAttrs inst.pkinit.cards (lib.attrNames (inst.server.users or { }))))
+              }.";
+            }
+            {
+              assertion = inst.pkinit.cards != { } -> inst.pkinit.enable;
+              message = "clusterApps.${name}.sambaDc.pkinit.cards: set pkinit.enable, or the cards are not used.";
+            }
+          ]
+          ++ lib.optionals inst.pkinit.enable (
+            lib.mapAttrsToList (login: _: {
+              assertion = publicFile (cardGen name login) "cert.pem" != null;
+              message = "clusterApps.${name}.sambaDc.pkinit.cards.${login}: the card has no certificate yet (secrets/shared/${cardGen name login}/cert.pem): with it plugged in, `avc idp enrol ${name} ${login}`.";
+            }) inst.pkinit.cards
+            ++ [
+              {
+                assertion =
+                  publicFile (caGen name) "ca.pem" != null && publicFile (kdcGen name) "kdc-cert.pem" != null;
+                message = "clusterApps.${name}.sambaDc.pkinit: the card CA and the KDC's certificate are not made yet: `avc secrets provision`.";
+              }
+            ]
+          )
+        ) instances
       )
       ++ lib.mapAttrsToList (n: a: {
         assertion = hostApps ? ${a.oidc.idp} && withAuthentik ? ${a.oidc.idp};
@@ -531,6 +735,83 @@ in
             '';
           };
         }
+        // lib.optionalAttrs inst.pkinit.enable (
+          {
+            # The card CA. Its key is the operators' alone: no node is given it, and a
+            # card is signed on the operator's machine. Made again only with the realm,
+            # which is fixed: a new CA would need every card enrolled again.
+            ${caGen name} = {
+              share = true;
+              files = {
+                "ca-key.pem".deploy = false;
+                "ca.pem".secret = false;
+              };
+              validation = {
+                inherit (inst) realm;
+              };
+              runtimeInputs = [ pkiPython ];
+              script = ''
+                ${pki} ca --out "$out" --realm ${lib.escapeShellArg inst.realm} --days 7300
+              '';
+            };
+            # The KDC's certificate, which names the realm and the DC.
+            ${kdcGen name} = {
+              share = true;
+              dependencies = [ (caGen name) ];
+              files = {
+                "kdc-key.pem" = { };
+                "kdc-cert.pem".secret = false;
+              };
+              validation = {
+                inherit (inst) realm fqdn;
+              };
+              runtimeInputs = [ pkiPython ];
+              script = ''
+                ${pki} kdc --out "$out" \
+                  --ca-cert "$in/${caGen name}/ca.pem" --ca-key "$in/${caGen name}/ca-key.pem" \
+                  --realm ${lib.escapeShellArg inst.realm} --fqdn ${lib.escapeShellArg inst.fqdn} --days 3650
+              '';
+            };
+          }
+          // lib.mapAttrs' (
+            login: serial:
+            # One card's certificate, from its signing request and attestation, which
+            # `avc idp enrol` reads off the card. Made again for another card, another
+            # name or another lifetime.
+            lib.nameValuePair (cardGen name login) {
+              share = true;
+              dependencies = [ (caGen name) ];
+              prompts = {
+                request = {
+                  type = "multiline";
+                  description = "the signing request from YubiKey ${toString serial}, slot 9a (`avc idp enrol ${name} ${login}` reads it off the card)";
+                };
+                attestation = {
+                  type = "multiline";
+                  description = "the slot 9a attestation and the f9 certificate of YubiKey ${toString serial} (`avc idp enrol ${name} ${login}` reads them off the card)";
+                };
+              };
+              files."cert.pem".secret = false;
+              validation = {
+                inherit serial;
+                upn = inst.upnOf login;
+                days = inst.pkinit.cardDays;
+              };
+              runtimeInputs = [
+                pkiPython
+                pkgs.openssl
+              ];
+              script = ''
+                ${pki} card --out "$out" \
+                  --ca-cert "$in/${caGen name}/ca.pem" --ca-key "$in/${caGen name}/ca-key.pem" \
+                  --request "$prompts/request" --attestation "$prompts/attestation" \
+                  --serial ${toString serial} --login ${lib.escapeShellArg login} \
+                  --upn ${lib.escapeShellArg (inst.upnOf login)} --days ${toString inst.pkinit.cardDays} \
+                  --roots ${./samba-dc/yubico-piv-roots.pem} --intermediates ${./samba-dc/yubico-piv-intermediates.pem}
+              '';
+            }
+          ) inst.pkinit.cards
+        )
         // lib.optionalAttrs inst.authentik.enable (
           {
             # authentik's secret key, akadmin's first password and an API token, as

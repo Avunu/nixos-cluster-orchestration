@@ -99,7 +99,7 @@
       inputs.flake-parts.follows = "flake-parts";
     };
     samba-nix = {
-      url = "github:Avunu/samba-nix/v1.1.0";
+      url = "github:Avunu/samba-nix/a5d47d76002849f641cbeee132b1746c8aa7ab55";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.authentik-nix.follows = "authentik-nix";
