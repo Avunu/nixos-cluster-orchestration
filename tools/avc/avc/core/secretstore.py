@@ -46,7 +46,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -601,24 +601,26 @@ class Store:
         targets: Iterable[tuple[str, str]] | None = None,
         regenerate: bool = False,
         reference: str | None = None,
+        skip: Collection[str] = (),
     ) -> list[Unit]:
         """What to run, in order. `targets` are (machine, generator); none means every
         generator with a file missing or its validation changed. A generator is run when
-        one it depends on is: its files were derived from the old ones."""
+        one it depends on is: its files were derived from the old ones. A generator named
+        in `skip` is never run, as a dependent or otherwise: one another command makes."""
         units = self.units(reference)
         if targets is None:
-            wanted = {k for k, u in units.items() if self.needs(u.gen)}
+            wanted = {k for k, u in units.items() if self.needs(u.gen) and u.gen.name not in skip}
         else:
             wanted = set()
             for machine, name in targets:
                 unit = units[Unit(machine, self.generator(machine, name)).key]
-                if regenerate or self.needs(unit.gen):
+                if (regenerate or self.needs(unit.gen)) and unit.gen.name not in skip:
                     wanted.add(unit.key)
         grew = True
         while grew:
             grew = False
             for k, u in units.items():
-                if k not in wanted and any(d.key in wanted for d in self._deps(u, units)):
+                if k not in wanted and u.gen.name not in skip and any(d.key in wanted for d in self._deps(u, units)):
                     wanted.add(k)
                     grew = True
 
@@ -639,6 +641,13 @@ class Store:
         for k in sorted(wanted, key=lambda k: (k[0] or "", k[1])):
             visit(k, ())
         return order
+
+    def unmade_inputs(self, machine: str, name: str, reference: str | None = None) -> list[str]:
+        """The generators `name` reads (on `machine`) that have a file missing or were made
+        from other inputs: running `name` alone would fail, or read stale files."""
+        units = self.units(reference)
+        unit = units[Unit(machine, self.generator(machine, name)).key]
+        return sorted({d.gen.name for d in self._deps(unit, units) if self.needs(d.gen)})
 
     def realise(self, units: list[Unit]) -> None:
         """Build the scripts that are not in the store yet."""
@@ -903,11 +912,13 @@ def generate(
     targets: list[tuple[str, str]] | None = None,
     regenerate: bool = False,
     reference: str | None = None,
+    skip: Collection[str] = (),
 ) -> list[str]:
     """Run the generators `targets` name ((machine, generator); none: whatever is missing
-    or outdated) and what derives from them. Returns the files written."""
+    or outdated) and what derives from them, except those in `skip`. Returns the files
+    written."""
     s = store(root)
-    return s.run(s.plan(targets, regenerate, reference))
+    return s.run(s.plan(targets, regenerate, reference, skip))
 
 
 def set_value(root: Path, machine: str, var_id: str, value: str) -> None:

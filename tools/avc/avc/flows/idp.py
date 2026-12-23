@@ -156,6 +156,16 @@ def enrol(ctx: Ctx, app: str, login: str, renew: bool = False) -> None:
     card = _card(ctx, app, login)
     ui.header(f"Enrol {card.upn} on YubiKey {card.serial}")
 
+    # The card CA first: checked before the card is touched, so
+    # a key is never made that cannot be signed yet.
+    unmade = secretstore.store(ctx.root).unmade_inputs(
+        ctx.index.reference, card.generator, reference=ctx.index.reference
+    )
+    if unmade:
+        raise AvcError(
+            f"{', '.join(unmade)} not made yet: `avc secrets provision` first. Nothing on the card was changed"
+        )
+
     if card.serial not in plugged_in():
         raise AvcError(
             f"YubiKey {card.serial} is not plugged in (plugged in: {', '.join(map(str, plugged_in())) or 'none'})"

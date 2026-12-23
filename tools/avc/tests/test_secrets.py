@@ -39,7 +39,7 @@ def generated(monkeypatch):
     calls = []
     rekeyed = []
 
-    def generate(root, targets=None, regenerate=False, reference=None):
+    def generate(root, targets=None, regenerate=False, reference=None, skip=()):
         calls.append((targets, regenerate))
         return []
 
