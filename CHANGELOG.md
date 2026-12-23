@@ -1,5 +1,18 @@
 # Changelog
 
+## [6.2.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.1.1...v6.2.0) (2026-12-23)
+
+
+### Features
+
+* **rakazo:** sign-in through a directory app's authentik, for chosen groups ([#119](https://github.com/Avunu/nixos-cluster-orchestration/issues/119)) ([6705a9b](https://github.com/Avunu/nixos-cluster-orchestration/commit/6705a9b1912420c27aecff8b9cdb00cb1e23ba95))
+
+
+### Bug Fixes
+
+* **avc:** ignore PYTHONPATH, so a dev shell's avc never shadows another ([#116](https://github.com/Avunu/nixos-cluster-orchestration/issues/116)) ([81d3754](https://github.com/Avunu/nixos-cluster-orchestration/commit/81d375446d6a2397b7094ed1eb3db668a79df3f2))
+* **secrets:** export a generator's PATH, so what it starts finds its tools ([#117](https://github.com/Avunu/nixos-cluster-orchestration/issues/117)) ([be74e54](https://github.com/Avunu/nixos-cluster-orchestration/commit/be74e541651f70212ca8584eff36cc28534b4bc6))
+
 ## [6.1.1](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.1.0...v6.1.1) (2026-12-23)
 
 
