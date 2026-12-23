@@ -362,6 +362,13 @@ let
         ExecStart = tlsInstall;
       };
     };
+    # The last start's LDAP sockets, which the persistent state directory keeps. samba-nix's
+    # configure step takes one that exists for a DC that serves: it "connects" to the dead
+    # socket before Samba replaces it, and fails on its first search, and the reconciler
+    # with it. So every start but the domain's first left the directory as it was.
+    systemd.services.samba-dc.serviceConfig.ExecStartPre = lib.mkBefore [
+      "${pkgs.coreutils}/bin/rm -f ${stateDir}/private/ldapi ${stateDir}/private/ldap_priv/ldapi"
+    ];
     # The backups' directory, outside the state they tar.
     systemd.tmpfiles.rules = [ "d ${backupDir} 0700 root root -" ];
     # The health check's probe of authentik (lib/alert-rules.nix SambaDC*).
@@ -388,6 +395,28 @@ let
         };
       };
     };
+    # A user of its own, not authentik-nix's DynamicUser: systemd keeps a dynamic user's
+    # state under /var/lib/private and moves /var/lib/authentik there, which is a mount
+    # here (localState) and cannot be moved ("Device or resource busy"). systemd gives the
+    # directory to this user at the start, whatever its uid was on the node before.
+    users.users.authentik = {
+      isSystemUser = true;
+      group = "authentik";
+      description = "authentik";
+    };
+    users.groups.authentik = { };
+    systemd.services = lib.genAttrs [ "authentik" "authentik-migrate" "authentik-worker" ] (_: {
+      serviceConfig = {
+        DynamicUser = lib.mkForce false;
+        # What DynamicUser implies, kept.
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectHome = "read-only";
+        ProtectSystem = "strict";
+        RemoveIPC = true;
+        RestrictSUIDSGID = true;
+      };
+    });
     services.samba-dc.authentik = {
       ldap = {
         caFile = "${secretsDir}/samba-dc-tls-ca";
