@@ -105,7 +105,9 @@ let
   # The smart-card PKI (modules/kinds/samba-dc/pki.py), as the generators run it on the
   # operator's machine.
   pkiPython = pkgs.python3.withPackages (ps: [ ps.cryptography ]);
-  pki = "python3 -I ${./samba-dc/pki.py}";
+  # By its full path: under -I, Python ignores PATH, so started as `python3` it cannot
+  # find its own environment and runs as the bare interpreter, without cryptography.
+  pki = "${pkiPython}/bin/python3 -I ${./samba-dc/pki.py}";
   caGen = name: "${name}-pkinit-ca";
   kdcGen = name: "${name}-pkinit-kdc";
   cardGen = name: login: "${name}-card-${login}";
