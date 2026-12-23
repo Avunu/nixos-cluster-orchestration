@@ -361,6 +361,33 @@ def test_an_input_from_the_repository_is_decrypted_once_for_every_generator_that
     assert store.plan([("node1", "tls")]) == []
 
 
+def test_what_a_generator_reads_is_decrypted_before_any_spinner(site, monkeypatch):
+    # age-plugin-yubikey asks for the PIN and a touch on the terminal: a spinner drawn
+    # over it hides the question.
+    import contextlib
+
+    provision(site.store())
+    store = site.store()
+    events: list[str] = []
+    real = store._age
+
+    def counted(args, data, what):
+        if args[0] == "-d":
+            events.append("decrypt " + Path(args[-1]).name)
+        return real(args, data, what)
+
+    @contextlib.contextmanager
+    def spin(text):
+        events.append("spin")
+        yield
+
+    monkeypatch.setattr(store, "_age", counted)
+    monkeypatch.setattr(secretstore.ui, "spin", spin)
+    store.run(store.plan([("node1", "tls")], regenerate=True))
+    assert events and events[0] == "decrypt key.age"
+    assert "decrypt key.age" not in events[events.index("spin"):]
+
+
 def test_a_generator_that_reads_one_never_generated_is_refused(site):
     store = site.store()
     with pytest.raises(AvcError, match="ca/cert is needed as an input and has not been generated"):

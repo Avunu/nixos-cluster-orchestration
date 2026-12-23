@@ -677,6 +677,25 @@ class Store:
             for name, value in answers[u.key].items():
                 check_value(f"{u.gen.name}/{name}", value)
 
+        # What these generators read from the repository, decrypted first and outside any
+        # spinner: age-plugin-yubikey asks for the PIN and a touch on the terminal, and a
+        # spinner drawn over it hides the question.
+        making = {f.stored_as for u in units for f in u.gen.files}
+        reads = sorted(
+            {
+                path
+                for u in units
+                for d in self._deps(u, units_by_key)
+                for f in d.gen.files
+                if f.secret and f.stored_as not in making
+                and (path := d.gen.path(self.root, f)).exists() and path not in self._plain
+            }
+        )
+        if reads:
+            ui.say(f"decrypting {len(reads)} file(s) these generators read: the YubiKey asks for its PIN, then a touch")
+            for path in reads:
+                self.decrypt(path)
+
         made: dict[str, bytes] = {}
         for u in units:
             with ui.spin(f"generating {u.label}"):
