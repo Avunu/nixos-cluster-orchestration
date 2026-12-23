@@ -67,6 +67,11 @@ python.pkgs.buildPythonApplication {
   # Python apps) a "--prefix X : y" string stays a single arg and makeWrapper
   # rejects it.
   makeWrapperArgs = [
+    # Only its own modules. A dev shell puts its avc on PYTHONPATH, which Python reads
+    # before the site directories the wrapper adds, so `nix run` of another avc from
+    # inside one would otherwise run the dev shell's code.
+    "--unset"
+    "PYTHONPATH"
     # What `avc boot stage` copies into the installer a node is booted into, and `avc
     # boot identity` to a running node, to make the node's age identity on its TPM there
     # (tools/avc/avc/flows/boot.py): a node's own age and `cluster-age-identity`
