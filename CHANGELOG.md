@@ -1,5 +1,20 @@
 # Changelog
 
+## [6.1.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.0.0...v6.1.0) (2026-12-23)
+
+
+### Features
+
+* **apps:** clusterApps.&lt;n&gt;.e2e, an app's browser tests on a timer in its container ([#106](https://github.com/Avunu/nixos-cluster-orchestration/issues/106)) ([ad15616](https://github.com/Avunu/nixos-cluster-orchestration/commit/ad15616d09648f778606a137d51613842f54e3e9))
+* **apps:** put an app's previous version back when its migration fails ([#111](https://github.com/Avunu/nixos-cluster-orchestration/issues/111)) ([ecf00f4](https://github.com/Avunu/nixos-cluster-orchestration/commit/ecf00f4c6ba0401d0f04d66fdaa0f3e43fbdd2cf))
+* **ci:** tell a pull request when it is in production ([#110](https://github.com/Avunu/nixos-cluster-orchestration/issues/110)) ([5dccab1](https://github.com/Avunu/nixos-cluster-orchestration/commit/5dccab137f595d8713869ca9e52dc742c07c92da))
+* **samba-dc:** sign-in with attested YubiKeys, and email-address sign-in names ([#108](https://github.com/Avunu/nixos-cluster-orchestration/issues/108)) ([a9dfe7c](https://github.com/Avunu/nixos-cluster-orchestration/commit/a9dfe7c9c0d47579f5cd50193b9a973af1253f99))
+
+
+### Bug Fixes
+
+* **deps:** pin samba-nix to the v1.3.0 release ([#109](https://github.com/Avunu/nixos-cluster-orchestration/issues/109)) ([b674200](https://github.com/Avunu/nixos-cluster-orchestration/commit/b67420017004bed74fb579fb86aa05202b9bf62a))
+
 ## [6.0.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v5.0.0...v6.0.0) (2026-12-21)
 
 
