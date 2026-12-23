@@ -1,6 +1,7 @@
 # modules/kinds/rakazo.nix — clusterApps.<name>.rakazo: a Rakazo server.
 #
-#   rakazo = { hostname; computers = { provider; max; memoryMB; }; settings; package; };
+#   rakazo = { hostname; loginName; computers = { provider; max; memoryMB; }; settings; package; };
+#   oidc = { idp = "<the sambaDc app whose authentik signs users in>"; allowGroups; };  # optional
 #
 # A Tier-0 monolith: rakazo-nix's server (api, worker, web, and a local PostgreSQL 18)
 # in one container on whichever node Nomad picks. rakazo-nix builds the server itself
@@ -20,10 +21,19 @@
 #   - No preview. A preview's database is a clone of the app's, with the connector
 #     tokens and routines it holds, and Rakazo would run them.
 #   - Signups are off: the first account is made with `rakazo first-account-link` or
-#     `rakazo bootstrap-owner` (rakazo-nix docs, production/server.md).
+#     `rakazo bootstrap-owner` (rakazo-nix docs, production/server.md). With `oidc.idp`
+#     they are the identity provider's instead (Sign-in, below).
 #   - Its migrations are one-way (no down-migrations), and the module snapshots the
 #     database before each and restores it when one fails. The library's flake input
 #     is kept out of Dependabot's group for that reason (.github/dependabot.yml).
+#
+# Sign-in. With `oidc.idp`, users sign in through that app's authentik (OpenID Connect),
+# and only through it: password sign-in is off, which upstream enforces in the API for
+# signup and reset too. Upstream makes an account at a user's first sign-in only while
+# signups are on, so they are, and authentik is the gate: `oidc.allowGroups` says who
+# passes. No signup allowlist, because a non-empty one asks for a verified email, and
+# authentik's email scope says `email_verified: false` of everyone. For the same reason
+# RAKAZO_ADMIN_EMAILS names nobody here: upstream wants that address verified.
 #
 # Bot computers. `computers.provider = "incus"` runs each bot's computer as an
 # unprivileged Incus container inside the app's own. That needs what the generic
@@ -33,7 +43,7 @@
 # runs its users' code belongs on a node of its own (`nomad.constraints`).
 #
 # What this asks of rakazo-nix: nixosModules.server, with services.rakazo.server's
-# secretsFile, publicUrl, webSocketPath, signups, computers.provider,
+# secretsFile, publicUrl, webSocketPath, signups, units.api.credentials, computers.provider,
 # computers.incus.settings."limits.containers", computer.memory, settings and package.
 {
   inputs,
@@ -64,6 +74,11 @@ let
         example = "rakazo.example.com";
         description = "Public hostname, served on the app's tunnel. It is the server's `publicUrl`, https.";
       };
+      loginName = mkOption {
+        type = types.str;
+        default = "Single sign-on";
+        description = "What Rakazo calls the identity provider on its sign-in button, with `oidc.idp`.";
+      };
       computers = {
         provider = mkOption {
           type = types.enum [
@@ -93,10 +108,16 @@ let
         };
       };
       settings = mkOption {
-        type = types.attrsOf types.str;
+        type = types.attrsOf (
+          types.oneOf [
+            types.bool
+            types.int
+            types.str
+          ]
+        );
         default = { };
         example = {
-          AUTH_PASSWORD_ENABLED = "true";
+          SANDBOX_IDLE_MS = "300000";
         };
         description = ''
           Non-secret variables for the server (services.rakazo.server.settings), in
@@ -115,6 +136,8 @@ let
     };
   };
 
+  hostApps = config.clusterApps;
+
   # Not the preview slots (which the kind refuses anyway).
   apps = lib.filterAttrs (_: a: a.rakazo != null && a.preview.of == null) config.clusterApps;
 in
@@ -127,8 +150,23 @@ in
           o = config.rakazo;
           pv = config.preview;
           incus = o.computers.provider == "incus";
+          sso = config.oidc != null;
+          authHost = hostApps.${config.oidc.idp}.sambaDc.authentik.hostname;
         in
         {
+          # The client this kind is to an identity provider, for the app that names one
+          # (`oidc.idp`, modules/kinds/samba-dc.nix). Set inside the option's own
+          # submodule, so an app without `oidc` keeps none.
+          options.oidc = mkOption {
+            type = types.nullOr (
+              types.submodule {
+                config = lib.mkIf (config.rakazo != null) {
+                  name = lib.mkDefault "Rakazo";
+                  redirectUris = [ "https://${o.hostname}/api/auth/callback/oidc" ];
+                };
+              }
+            );
+          };
           options.rakazo = mkOption {
             type = types.nullOr rakazoType;
             default = null;
@@ -146,7 +184,7 @@ in
                 secretsFile = "/run/secrets/env";
                 publicUrl = "https://${o.hostname}";
                 webSocketPath = webSocket;
-                signups.enable = false;
+                signups.enable = sso;
                 computers = {
                   inherit (o.computers) provider;
                 }
@@ -154,7 +192,21 @@ in
                   incus.settings."limits.containers" = o.computers.max;
                 };
                 computer.memory = "${toString o.computers.memoryMB}m";
-                settings = o.settings;
+                settings = lib.mkMerge [
+                  o.settings
+                  (lib.mkIf sso {
+                    AUTH_PASSWORD_ENABLED = false;
+                    # Exactly the discovery document's issuer, trailing slash included:
+                    # upstream compares them (authentik's issuer_mode per_provider).
+                    OIDC_ISSUER = "https://${authHost}/application/o/${name}/";
+                    OIDC_CLIENT_ID = name;
+                    OIDC_NAME = o.loginName;
+                  })
+                ];
+                # Not in the env file: authentik reads the same generated secret.
+                units.api.credentials = lib.mkIf sso {
+                  OIDC_CLIENT_SECRET = "/run/secrets/oidc-client-secret";
+                };
               }
               // lib.optionalAttrs (o.package != null) { inherit (o) package; };
             };
@@ -171,9 +223,15 @@ in
               "/var/lib/rakazo-incus" = "${pv.stateRoot}/clients/${pv.base}/rakazo-incus";
             };
 
-            secrets.env = {
-              generator = pv.base;
-              file = "env";
+            secrets = {
+              env = {
+                generator = pv.base;
+                file = "env";
+              };
+              oidc-client-secret = lib.mkIf sso {
+                generator = "${config.oidc.idp}-oidc-${name}";
+                file = "secret";
+              };
             };
 
             incus.enable = lib.mkDefault incus;
