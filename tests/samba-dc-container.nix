@@ -31,6 +31,7 @@ let
   name = "demo-idm";
   app = c.clusterApps.${name};
   gens = c.cluster.secrets.generators;
+  rakazoIssuer = c.containers.demo-rakazo.config.services.rakazo.server.settings.OIDC_ISSUER;
   secretsDir = "/run/samba-dc-test-secrets";
 
   # The app's secrets, as a node makes them: each generator the app reads, run by its
@@ -266,6 +267,21 @@ pkgs.testers.runNixOSTest {
         secret = machine.succeed(f"cat {SECRETS}/authentik-oidc-demo-grafana").strip()
         assert grafana["client_secret"] == secret, "Grafana's client secret is not the one it mounts"
         assert [u["url"] for u in grafana["redirect_uris"]] == ["https://grafana.example.com/login/generic_oauth"], grafana
+
+    with subtest("authentik has Rakazo's application, at the issuer Rakazo is told, for its groups only"):
+        api_ready("/providers/oauth2/?client_id=demo-rakazo", ".results | length == 1")
+        # As the tunnel sends it: Rakazo compares this issuer with its own setting, exactly.
+        discovery = json.loads(run(
+            "curl -sf -H 'Host: auth.example.com' -H 'X-Forwarded-Proto: https' "
+            "http://127.0.0.1:9000/application/o/demo-rakazo/.well-known/openid-configuration"
+        ))
+        assert discovery["issuer"] == "${rakazoIssuer}", discovery
+        assert "S256" in discovery["code_challenge_methods_supported"], discovery
+        # The application's own answer for a user in the group. For one in none, samba-nix's
+        # server-authentik test covers the refusal.
+        alice = json.loads(api("/core/users/?username=alice@example.com"))["results"][0]["pk"]
+        access = json.loads(api(f"/core/applications/demo-rakazo/check_access/?for_user={alice}"))
+        assert access["passing"] is True, access
 
     with subtest("the host's health check reports the DC and authentik up"):
         machine.succeed("${health}")

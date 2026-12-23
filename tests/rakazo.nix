@@ -27,6 +27,8 @@ let
     { clusterApps.demo-rakazo.rakazo.computers.provider = lib.mkForce "none"; }
   ];
   noIncusEnable = extended [ { clusterApps.demo-rakazo.incus.enable = lib.mkForce false; } ];
+  noOidc = extended [ { clusterApps.demo-rakazo.oidc = lib.mkForce null; } ];
+  rkNoOidc = noOidc.containers.demo-rakazo.config.services.rakazo.server;
   withSlots = extended [ { clusterApps.demo-rakazo.preview.slots = 1; } ];
   # The dedicated node: Nomad's own attribute for the node's name.
   pinned = extended [
@@ -50,15 +52,48 @@ let
 
   checks = [
     {
-      name = "rakazo-nix's server module, enabled, with the env file the app's secret is, and signups off";
+      name = "rakazo-nix's server module, enabled, with the env file the app's secret is";
       ok =
         rk.enable
         && rk.secretsFile == "/run/secrets/env"
         && rk.publicUrl == "https://rakazo.example.com"
-        && !rk.signups.enable
         && rk.package == app.rakazo.package
         && guest.boot.isContainer
         && !rk.cloudflare.enable;
+    }
+    {
+      # Upstream makes an account at a first sign-in only while signups are on; a signup
+      # allowlist would refuse authentik's unverified emails.
+      name = "with oidc.idp: single sign-on and nothing else, for whoever authentik lets through";
+      ok =
+        rk.settings.AUTH_PASSWORD_ENABLED == false
+        && !rk.signups.firstAccountSetup
+        && rk.signups.enable
+        && rk.signups.allowlist == [ ]
+        && rk.settings.OIDC_ISSUER == "https://auth.example.com/application/o/demo-rakazo/"
+        && rk.settings.OIDC_CLIENT_ID == "demo-rakazo"
+        && guest.systemd.services.rakazo-api.environment.OIDC_ISSUER == rk.settings.OIDC_ISSUER;
+    }
+    {
+      name = "authentik has the client, for the allowed groups only, and both read one secret, which is in no setting";
+      ok =
+        let
+          idp = c.containers.demo-idm.config.services.samba-dc.authentik.oidcApplications.demo-rakazo;
+        in
+        idp.redirectUris == [ "https://rakazo.example.com/api/auth/callback/oidc" ]
+        && idp.allowGroups == [ "staff" ]
+        && app.secrets.oidc-client-secret == c.clusterApps.demo-idm.secrets.authentik-oidc-demo-rakazo
+        && lib.elem "OIDC_CLIENT_SECRET:/run/secrets/oidc-client-secret" guest.systemd.services.rakazo-api.serviceConfig.LoadCredential
+        && !(rk.settings ? OIDC_CLIENT_SECRET);
+    }
+    {
+      name = "without oidc.idp: signups off, the first account by a one-time link, and no client anywhere";
+      ok =
+        !rkNoOidc.signups.enable
+        && rkNoOidc.signups.firstAccountSetup
+        && !(rkNoOidc.settings ? OIDC_ISSUER)
+        && !(noOidc.clusterApps.demo-rakazo.secrets ? oidc-client-secret)
+        && !(noOidc.clusterApps.demo-idm.secrets ? authentik-oidc-demo-rakazo);
     }
     {
       name = "the tunnel's origin is the web socket systemd holds, which the connector reaches through the web group, probed on the path that answers without signing in";

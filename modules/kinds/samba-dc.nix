@@ -148,6 +148,16 @@ let
         type = types.listOf types.str;
         description = "The redirect URIs the app may use, compared exactly.";
       };
+      allowGroups = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "staff" ];
+        description = ''
+          The directory groups (the IdP's sambaDc.server.groups) whose members may use
+          the app: authentik refuses anyone else, before the app hears of them. Empty =
+          every user authentik signs in.
+        '';
+      };
     };
   };
 
@@ -384,7 +394,7 @@ let
         uri = "ldaps://${inst.fqdn}";
       };
       oidcApplications = lib.mapAttrs (id: c: {
-        inherit (c) name redirectUris;
+        inherit (c) name redirectUris allowGroups;
         secretFile = "${secretsDir}/authentik-oidc-${id}";
       }) inst.oidcClients;
     };

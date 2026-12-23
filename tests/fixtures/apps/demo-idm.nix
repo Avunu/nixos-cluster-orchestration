@@ -11,9 +11,15 @@
       cards.alice = 12345678;
     };
     server = {
-      groups.grafana-admins = {
-        gidNumber = 10100;
-        members = [ "alice" ];
+      groups = {
+        grafana-admins = {
+          gidNumber = 10100;
+          members = [ "alice" ];
+        };
+        staff = {
+          gidNumber = 10101;
+          members = [ "alice" ];
+        };
       };
       users.alice = {
         mail = "alice@example.com";
