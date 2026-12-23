@@ -314,7 +314,9 @@ let
           default = pkgs.writeScript "generator-${name}" ''
             #!${pkgs.runtimeShell}
             set -euo pipefail
-            PATH=${lib.makeBinPath (config.runtimeInputs ++ [ pkgs.coreutils ])}
+            # Exported: avc runs a generator with no environment, where a PATH bash sets is
+            # its own, and a program the script starts would find nothing on it.
+            export PATH=${lib.makeBinPath (config.runtimeInputs ++ [ pkgs.coreutils ])}
             ${lib.concatMapStrings (p: ''
               cat "$prompts/${p}" > "$out/${p}"
             '') persisted}
