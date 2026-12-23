@@ -6,6 +6,18 @@ order: 8
 
 # Upgrading a running cluster
 
+## The files copied from the template
+
+A bump of the `cluster` input moves `flake.lock` and nothing else. The files a site copied from `templates/cluster` (`.github/`, `README.md`, `secrets/policy.toml`) stay as they were, so a change to one of them reaches a running site only when a person copies it over. The library's `CHANGELOG.md` lists such changes under `template`. To see what changed between the release the site's copies came from and the one it runs, in a checkout of the library:
+
+```sh
+git diff v3.0.0 v6.1.0 -- templates/cluster
+```
+
+Carry that over by pull request, keeping the site's own edits (its action pins, any jobs it added to `merge-gate.yml`). Take `.github/flake-update.sh`, `flake-update.yml` and `merge-gate.yml` together: they call each other.
+
+## Hard cuts between versions
+
 This version is written for fresh installs. A cluster running an earlier version of this library can't take it as an ordinary deploy, because several changes are hard cuts:
 
 - **Disk encryption needs a reinstall.** A running plaintext node can only stay as it is with `insecurePlaintextBoot` (and the site's `insecureFleetKeysOnPlaintextDisk`), or be reinstalled through [Installing a node](../nodes/installing.md).
