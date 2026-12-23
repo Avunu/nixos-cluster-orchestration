@@ -54,7 +54,8 @@ let
     work=$(mktemp -d)
     ${lib.concatMapStrings (g: ''
       mkdir -p "$work/${g}"
-      out="$work/${g}" in="$work" ${gens.${g}.finalScript}
+      # With nothing of this environment, as avc runs a generator (in bubblewrap, --clearenv).
+      env -i out="$work/${g}" in="$work" HOME=/var/empty ${gens.${g}.finalScript}
     '') generators}
     # alice's card: a stand-in that attests its key under a root of its own, and the
     # card generator's own signing step, checked against that root in place of Yubico's.

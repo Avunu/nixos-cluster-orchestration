@@ -333,6 +333,24 @@ def test_what_reads_a_regenerated_generator_is_regenerated_with_it(site, monkeyp
     assert touches == []
 
 
+def test_a_skipped_generator_is_never_made_even_as_a_dependent(site):
+    # What `avc secrets provision` does with a card's certificate: it reads the CA, but
+    # only `avc idp enrol` makes it.
+    store = site.store()
+    names = [u.gen.name for u in store.plan(None, reference="node1", skip={"tls"})]
+    assert "ca" in names and "tls" not in names
+    assert [u.label for u in store.plan([("node1", "ca")], regenerate=True, skip={"tls"})] == ["ca"]
+    assert store.plan([("node1", "tls")], regenerate=True, skip={"tls"}) == []
+
+
+def test_unmade_inputs_are_what_a_generator_reads_and_is_not_made(site):
+    assert site.store().unmade_inputs("node1", "tls", reference="node1") == ["ca"]
+    provision(site.store())
+    assert site.store().unmade_inputs("node1", "tls", reference="node1") == []
+    (site.root / "secrets/shared/ca/cert").unlink()
+    assert site.store().unmade_inputs("node1", "tls", reference="node1") == ["ca"]
+
+
 def test_an_input_from_the_repository_is_decrypted_once_for_every_generator_that_reads_it(site, monkeypatch):
     provision(site.store())
     store = site.store()

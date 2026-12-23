@@ -51,6 +51,7 @@ def card(monkeypatch):
         "signed": [],
         "shipped": [],
         "plugged": [12345678],
+        "unmade": [],
     }
 
     def ykman(serial, *args, interactive=False):
@@ -63,6 +64,11 @@ def card(monkeypatch):
 
     monkeypatch.setattr(idp, "ykman", ykman)
     monkeypatch.setattr(idp, "plugged_in", lambda: state["plugged"])
+    monkeypatch.setattr(
+        idp.secretstore,
+        "store",
+        lambda root: type("S", (), {"unmade_inputs": lambda self, m, n, reference=None: state["unmade"]})(),
+    )
     monkeypatch.setattr(
         idp,
         "sign",
@@ -194,6 +200,37 @@ def test_old_firmware_is_refused(cards, card, monkeypatch):
         )
 
 
+def test_a_card_ca_not_made_yet_is_refused_before_the_card_is_touched(cards, card):
+    card["unmade"] = ["demo-idm-pkinit-ca"]
+    with pytest.raises(AvcError, match="demo-idm-pkinit-ca not made yet: `avc secrets provision` first"):
+        actions.find("idp", "enrol").run(
+            cards, {"app": "demo-idm", "login": "alice", "renew": False}
+        )
+    assert card["calls"] == []
+
+
+def test_provision_makes_the_card_ca_and_skips_the_card(cards, monkeypatch):
+    calls = []
+    monkeypatch.setattr(secretstore, "generators", lambda root, machine: [])
+    monkeypatch.setattr(secrets, "cloud_issued", lambda ctx: set())
+    monkeypatch.setattr(
+        secretstore,
+        "generate",
+        lambda root, targets=None, regenerate=False, reference=None, skip=(): calls.append(
+            (targets, set(skip))
+        ),
+    )
+    monkeypatch.setattr(secretstore, "rekey", lambda root: None)
+    monkeypatch.setattr(secrets.ship, "ship", lambda *a, **k: True)
+    missing = ["demo-idm-card-alice/cert.pem", "demo-idm-pkinit-ca/ca.pem"]
+    monkeypatch.setattr(secretstore, "status", lambda root, m: Summary(missing, [], []))
+    with ui.scripted([True]):
+        actions.find("secrets", "provision").run(cards, {})
+    [(targets, skip)] = calls
+    assert {g for _, g in targets} == {"demo-idm-pkinit-ca"}
+    assert skip == {"demo-idm-card-alice"}
+
+
 def test_provision_leaves_a_card_to_enrol(cards, monkeypatch):
     nodes = {n: dict(cards.index.nodes["node1"]) for n in ("node1", "node2", "node3")}
     cards.__dict__["index"] = dataclasses.replace(cards.index, nodes=nodes)
@@ -203,7 +240,7 @@ def test_provision_leaves_a_card_to_enrol(cards, monkeypatch):
     monkeypatch.setattr(
         secretstore,
         "generate",
-        lambda root, targets=None, regenerate=False, reference=None: calls.append(
+        lambda root, targets=None, regenerate=False, reference=None, skip=(): calls.append(
             targets
         ),
     )

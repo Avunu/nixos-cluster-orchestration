@@ -425,7 +425,9 @@ def provision(ctx: Ctx) -> None:
         ):
             return
         targets = sorted((m, g) for m in todo for g in needing[m] - held_shared)
-        secretstore.generate(ctx.root, targets, reference=_machine(ctx))
+        # A card's certificate reads the card CA, so making the CA would make it too: it
+        # is skipped, and `avc idp enrol` makes it from the card.
+        secretstore.generate(ctx.root, targets, reference=_machine(ctx), skip=cards)
         _stored(ctx)
         names = sorted({g for _, g in targets})
         _say_restarts(ctx, names)
