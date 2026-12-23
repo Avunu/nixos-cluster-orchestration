@@ -48,6 +48,7 @@ let
       lib.makeBinPath [
         pkiPython
         pkgs.coreutils
+        pkgs.gnugrep
         pkgs.openssl
       ]
     }
@@ -66,6 +67,21 @@ let
       --request "$work/card/request.pem" --attestation "$work/card/attestation.pem" \
       --serial 12345678 --login alice --upn alice@example.com --days 30 \
       --roots "$work/card/roots.pem" --intermediates "$work/card/intermediates.pem"
+    # The card generator itself, as avc runs it (no environment), on the stand-in's
+    # attestation: refused, as Yubico's roots are the only ones it trusts, and by the
+    # chain check, which starts openssl from the PATH the script sets.
+    mkdir -p "$work/prompts" "$work/card-generator"
+    cp "$work/card/request.pem" "$work/prompts/request"
+    cp "$work/card/attestation.pem" "$work/prompts/attestation"
+    if env -i out="$work/card-generator" in="$work" prompts="$work/prompts" HOME=/var/empty \
+        ${gens."demo-idm-card-alice".finalScript} 2> "$work/card-generator.err"; then
+      echo "the card generator signed a stand-in card's attestation" >&2
+      exit 1
+    fi
+    if ! grep -q "does not chain to Yubico's PIV roots" "$work/card-generator.err"; then
+      cat "$work/card-generator.err" >&2
+      exit 1
+    fi
     install -d -m 0700 ${secretsDir}
     ${lib.concatStrings (
       lib.mapAttrsToList (guestName: s: ''
