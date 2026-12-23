@@ -1,5 +1,13 @@
 # Changelog
 
+## [6.1.1](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.1.0...v6.1.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **avc:** provision skips cards, enrol checks the CA first, and the card PKI runs outside a dev shell ([#113](https://github.com/Avunu/nixos-cluster-orchestration/issues/113)) ([d489051](https://github.com/Avunu/nixos-cluster-orchestration/commit/d489051b3f264c51bde6d643e1ebe91652fee708))
+* **deps:** frappe-nix 3.1.3, so a bench with Insights evaluates ([#114](https://github.com/Avunu/nixos-cluster-orchestration/issues/114)) ([8aa9dd7](https://github.com/Avunu/nixos-cluster-orchestration/commit/8aa9dd72591aaac2fa2a0ca53a600b4873c9501f))
+
 ## [6.1.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.0.0...v6.1.0) (2026-12-23)
 
 
