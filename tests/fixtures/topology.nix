@@ -52,6 +52,19 @@
 
   privateServices = "10.21.0.0/24";
 
+  # Blocks an app can have an address of its own from (network.publicIPv4, publicIPv6).
+  # No fixture app does: the tests that need one add it.
+  publicBlocks = {
+    v4 = {
+      cidr = "203.0.113.0/29";
+      gateway = "203.0.113.6";
+    };
+    v6 = {
+      cidr = "2001:db8:e::/64";
+      gateway = "2001:db8:e::1";
+    };
+  };
+
   # WireGuard control mesh. A node takes <subnet base>.<index>.
   mesh = {
     subnet = "10.25.0.0/24";

@@ -6,6 +6,7 @@ in
 net
 // {
   net = net;
+  dns = import ./dns.nix { inherit lib; };
   juicefs = import ./juicefs.nix { inherit lib; };
   backupTarget = import ./backup-target.nix { inherit lib; };
   mkAppContainer = import ./mk-app-container.nix { inherit lib; };

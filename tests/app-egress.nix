@@ -1,5 +1,5 @@
-# VM test: an app's reserved egress addresses (clusterApps.<n>.network.egressIPv4
-# and egressIPv6), with the REAL modules/overlay-network.nix on two nodes and a
+# VM test: an app's public addresses (clusterApps.<n>.network.publicIPv4
+# and publicIPv6), with the REAL modules/overlay-network.nix on two nodes and a
 # stand-in for the provider's side of the vRack.
 #
 #   e1, e2   nodes of one site. Their trunk (vrack0) carries the three VLANs tagged and
@@ -122,7 +122,7 @@ let
     privateServices = "10.21.0.0/24";
     mesh.subnet = "10.25.0.0/24";
     stateVersion = "25.11";
-    egressBlocks = {
+    publicBlocks = {
       test = block;
       test6 = block6;
     };
@@ -143,12 +143,21 @@ let
   # an IPv6 one as well, and its ingressPorts are open on both.
   apps = {
     ctr = {
-      egressIPv4 = addr.ctr;
-      egressIPv6 = addr6.ctr;
-      ingressPorts = [ 993 ];
+      publicIPv4 = addr.ctr;
+      publicIPv6 = addr6.ctr;
+      ingressPorts = [
+        25
+        993
+      ];
+      ingressUDPPortRanges = [
+        {
+          from = 16384;
+          to = 16387;
+        }
+      ];
       hostOctet = 5;
     };
-    two.egressIPv4 = addr.two;
+    two.publicIPv4 = addr.two;
     web = { };
   };
   markOf = n: net.appMark apps n;
@@ -171,17 +180,18 @@ let
       cluster.appFirewall.apps = apps;
 
       # The stand-in containers: their lifecycle, which cluster-egress@ follows.
-      systemd.services = lib.genAttrs (map (n: "container@${n}") (lib.attrNames apps)) (_: {
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${pkgs.coreutils}/bin/true";
-        };
-      })
-      # Two tries, not twenty: the refusal is under test, not its patience.
-      // lib.genAttrs [ "cluster-egress@ctr" "cluster-egress@two" "cluster-egress6@ctr" ] (_: {
-        environment.CLUSTER_EGRESS_DAD_TRIES = "2";
-      });
+      systemd.services =
+        lib.genAttrs (map (n: "container@${n}") (lib.attrNames apps)) (_: {
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${pkgs.coreutils}/bin/true";
+          };
+        })
+        # Two tries, not twenty: the refusal is under test, not its patience.
+        // lib.genAttrs [ "cluster-egress@ctr" "cluster-egress@two" "cluster-egress6@ctr" ] (_: {
+          environment.CLUSTER_EGRESS_DAD_TRIES = "2";
+        });
 
       networking.useNetworkd = true;
       networking.useDHCP = false;
@@ -239,8 +249,22 @@ let
       ok = lib.any (lib.hasInfix needle) f;
       detail = f;
     };
-  withBlock = b: topology // { egressBlocks = topology.egressBlocks // { test = b; }; };
-  withBlock6 = b: topology // { egressBlocks = topology.egressBlocks // { test6 = b; }; };
+  withBlock =
+    b:
+    topology
+    // {
+      publicBlocks = topology.publicBlocks // {
+        test = b;
+      };
+    };
+  withBlock6 =
+    b:
+    topology
+    // {
+      publicBlocks = topology.publicBlocks // {
+        test6 = b;
+      };
+    };
   tagged = egressEval { topo = withBlock (block // { vlan = 40; }); };
   untagged = egressEval { };
   allRules = untagged.config.systemd.network.networks."15-vrack".routingPolicyRules;
@@ -256,9 +280,11 @@ let
         inherit pkgs;
         clusterSite.appsDir = pkgs.writeTextDir "demo.nix" ''
           { ... }: {
-            network.egressIPv4 = "${addr.ctr}";
-            network.egressIPv6 = "${addr6.ctr}";
+            network.publicIPv4 = "${addr.ctr}";
+            network.publicIPv6 = "${addr6.ctr}";
             network.ingressPorts = [ 993 ];
+            network.ingressUDPPorts = [ 5060 ];
+            network.publicHostnames = [ "demo.example.com" ];
             network.hostOctet = 5;
             network.hostAccess = [ 3100 ];
             preview.slots = 1;
@@ -300,7 +326,7 @@ let
       } "`vlan` is null";
       "two blocks that overlap" = refusedFor {
         topo = topology // {
-          egressBlocks = {
+          publicBlocks = {
             test = block;
             other = {
               cidr = "203.0.113.0/30";
@@ -312,32 +338,32 @@ let
       } "two blocks overlap";
       "an address in no block" = refusedFor {
         appSet = apps // {
-          ctr.egressIPv4 = "203.0.113.9";
+          ctr.publicIPv4 = "203.0.113.9";
         };
-      } "is in none of topology.egressBlocks";
+      } "is in none of topology.publicBlocks";
       "the block's gateway as an address" = refusedFor {
         appSet = apps // {
-          ctr.egressIPv4 = block.gateway;
+          ctr.publicIPv4 = block.gateway;
         };
       } "network, broadcast or gateway";
       "the block's broadcast address" = refusedFor {
         appSet = apps // {
-          ctr.egressIPv4 = "203.0.113.7";
+          ctr.publicIPv4 = "203.0.113.7";
         };
       } "network, broadcast or gateway";
       "not an address at all" = refusedFor {
         appSet = apps // {
-          ctr.egressIPv4 = "nope";
+          ctr.publicIPv4 = "nope";
         };
       } "is not an IPv4 address";
       "one address for two apps" = refusedFor {
         appSet = apps // {
-          two.egressIPv4 = addr.ctr;
+          two.publicIPv4 = addr.ctr;
         };
       } "is given to more than one app";
       "a name nspawn would shorten" = refusedFor {
         appSet = {
-          thirteen-char.egressIPv4 = addr.ctr;
+          thirteen-char.publicIPv4 = addr.ctr;
         };
       } "at most 12 characters";
       "a long name on a peerAccess port is accepted" =
@@ -345,7 +371,7 @@ let
           f = failed (egressEval {
             appSet = {
               thirteen-char = {
-                egressIPv4 = addr.ctr;
+                publicIPv4 = addr.ctr;
                 peerAccess = [
                   {
                     app = "thirteen-char";
@@ -406,7 +432,9 @@ let
           && untagged.config.systemd.services ? "cluster-egress6@ctr"
           && !(untagged.config.systemd.services ? "cluster-egress6@two")
           && lib.hasInfix "parent=vrack0\n" untagged.config.systemd.services."cluster-egress6@ctr".script
-          && builtins.elem "${net.appUla6Gw topology.nodes.e1}/64" untagged.config.systemd.network.networks."40-br-app".address;
+          &&
+            builtins.elem "${net.appUla6Gw topology.nodes.e1}/64"
+              untagged.config.systemd.network.networks."40-br-app".address;
         detail = {
           inherit rules6;
           brApp = untagged.config.systemd.network.networks."40-br-app".address;
@@ -416,14 +444,15 @@ let
         let
           sys = egressEval {
             appSet = apps // {
-              ctr = removeAttrs apps.ctr [ "egressIPv6" ];
+              ctr = removeAttrs apps.ctr [ "publicIPv6" ];
             };
           };
         in
         {
           ok =
             failed sys == [ ]
-            && sys.config.systemd.network.networks."40-br-app".address == [ (net.appBridgeCidr topology.nodes.e1) ]
+            &&
+              sys.config.systemd.network.networks."40-br-app".address == [ (net.appBridgeCidr topology.nodes.e1) ]
             && !(sys.config.boot.kernel.sysctl ? "net.ipv6.conf.all.forwarding");
           detail = sys.config.systemd.network.networks."40-br-app".address;
         };
@@ -442,47 +471,47 @@ let
       "an IPv6 address in no block" = refusedFor {
         appSet = apps // {
           ctr = apps.ctr // {
-            egressIPv6 = "2001:db8:f::5";
+            publicIPv6 = "2001:db8:f::5";
           };
         };
-      } "is in none of the IPv6 topology.egressBlocks";
+      } "is in none of the IPv6 topology.publicBlocks";
       "the IPv6 block's gateway as an address" = refusedFor {
         appSet = apps // {
           ctr = apps.ctr // {
-            egressIPv6 = "2001:db8:e:0::0001";
+            publicIPv6 = "2001:db8:e:0::0001";
           };
         };
       } "own address (Subnet-Router anycast) or the gateway";
       "the IPv6 block's own address" = refusedFor {
         appSet = apps // {
           ctr = apps.ctr // {
-            egressIPv6 = "2001:db8:e::";
+            publicIPv6 = "2001:db8:e::";
           };
         };
       } "own address (Subnet-Router anycast) or the gateway";
       "not an IPv6 address at all" = refusedFor {
         appSet = apps // {
           ctr = apps.ctr // {
-            egressIPv6 = "203.0.113.1";
+            publicIPv6 = "203.0.113.1";
           };
         };
       } "is not an IPv6 address";
       "one IPv6 address for two apps, spelt two ways" = refusedFor {
         appSet = apps // {
-          two.egressIPv6 = "2001:DB8:E:0:0:0:0:05";
+          two.publicIPv6 = "2001:DB8:E:0:0:0:0:05";
         };
-      } "network.egressIPv6 is given to more than one app";
+      } "network.publicIPv6 is given to more than one app";
       "an IPv6 address on a name nspawn would shorten" = refusedFor {
         appSet = {
-          thirteen-char.egressIPv6 = addr6.ctr;
+          thirteen-char.publicIPv6 = addr6.ctr;
         };
-      } "network.egressIPv6 needs a name of at most 12";
+      } "network.publicIPv6 needs a name of at most 12";
       "ingressPorts on an IPv6 address alone need no fixed IPv4 address" =
         let
           f = failed (egressEval {
             appSet = apps // {
               ctr = {
-                egressIPv6 = addr6.ctr;
+                publicIPv6 = addr6.ctr;
                 ingressPorts = [ 993 ];
               };
             };
@@ -499,19 +528,61 @@ let
             hostOctet = 6;
           };
         };
-      } "needs network.egressIPv4";
+      } "needs network.publicIPv4";
       "ingressPorts without a fixed address" = refusedFor {
         appSet = apps // {
           ctr = removeAttrs apps.ctr [ "hostOctet" ];
         };
       } "needs network.hostOctet";
-      "port 25" = refusedFor {
+      "UDP ports without a public address" = refusedFor {
+        appSet = apps // {
+          web.ingressUDPPorts = [ 5060 ];
+        };
+      } "needs network.publicIPv4";
+      "a UDP range the wrong way round" = refusedFor {
         appSet = apps // {
           ctr = apps.ctr // {
-            ingressPorts = [ 25 ];
+            ingressUDPPortRanges = [
+              {
+                from = 20;
+                to = 10;
+              }
+            ];
           };
         };
-      } "never includes 25";
+      } "must not be above";
+      "the old names still work, and say so" =
+        let
+          sys = egressEval {
+            topo = removeAttrs topology [ "publicBlocks" ] // {
+              egressBlocks = topology.publicBlocks;
+            };
+            appSet = apps // {
+              ctr =
+                removeAttrs apps.ctr [
+                  "publicIPv4"
+                  "publicIPv6"
+                ]
+                // {
+                  egressIPv4 = addr.ctr;
+                  egressIPv6 = addr6.ctr;
+                };
+            };
+          };
+          w = sys.config.warnings;
+        in
+        {
+          ok =
+            failed sys == [ ]
+            &&
+              sys.config.system.build.clusterNftablesRuleset
+              == untagged.config.system.build.clusterNftablesRuleset
+            && lib.any (lib.hasInfix "topology.publicBlocks now") w
+            && lib.any (lib.hasInfix "clusterApps.ctr: network.egressIPv4 is called network.publicIPv4 now") w
+            && lib.any (lib.hasInfix "network.publicIPv6 now") w
+            && !(lib.any (lib.hasInfix "publicIPv4 now") untagged.config.warnings);
+          detail = w;
+        };
       "a fixed address in the DHCP pool" = refusedFor {
         appSet = apps // {
           ctr = apps.ctr // {
@@ -531,12 +602,14 @@ let
       } "network.hostOctet needs a name of at most 12";
       "a preview slot does not take its app's address" = {
         ok =
-          (slotEval.demo.network.egressIPv4 or null) == addr.ctr
+          (slotEval.demo.network.publicIPv4 or null) == addr.ctr
           && slotEval.demo.network.ingressPorts == [ 993 ]
-          && (slotEval.demo.network.egressIPv6 or null) == addr6.ctr
-          && !(slotEval.demo-pv1.network ? egressIPv4)
-          && !(slotEval.demo-pv1.network ? egressIPv6)
+          && (slotEval.demo.network.publicIPv6 or null) == addr6.ctr
+          && !(slotEval.demo-pv1.network ? publicIPv4)
+          && !(slotEval.demo-pv1.network ? publicIPv6)
           && !(slotEval.demo-pv1.network ? ingressPorts)
+          && !(slotEval.demo-pv1.network ? ingressUDPPorts)
+          && !(slotEval.demo-pv1.network ? publicHostnames)
           && !(slotEval.demo-pv1.network ? hostOctet)
           && slotEval.demo-pv1.network.hostAccess == [ 3100 ];
         detail = {
@@ -587,10 +660,16 @@ pkgs.testers.runNixOSTest {
                 prefixLength = 64;
               }
             ];
-            gwwan.ipv6.routes = map (i: {
-              address = "2001:db8:0:${toString i}::";
-              prefixLength = 64;
-            }) [ 1 2 ];
+            gwwan.ipv6.routes =
+              map
+                (i: {
+                  address = "2001:db8:0:${toString i}::";
+                  prefixLength = 64;
+                })
+                [
+                  1
+                  2
+                ];
             gwvrack.ipv4.addresses = [
               {
                 address = block.gateway;
@@ -622,6 +701,12 @@ pkgs.testers.runNixOSTest {
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
           serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP-LISTEN:80,bind=${internet},reuseaddr,fork SYSTEM:'echo $SOCAT_PEERADDR'";
+        };
+        # Another mail server's port 25, on both families.
+        systemd.services.mx = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP6-LISTEN:25,ipv6only=0,reuseaddr,fork SYSTEM:'echo $SOCAT_PEERADDR'";
         };
         systemd.services.whoami6 = {
           wantedBy = [ "multi-user.target" ];
@@ -676,7 +761,7 @@ pkgs.testers.runNixOSTest {
         n.wait_until_succeeds(f"ip netns exec {app} ping -c1 -W2 10.20.{i}.1", timeout=60)
         if app == "ctr":
             # Its ULA and IPv6 default route through the host, as lib/mk-app-container.nix
-            # gives an app with network.egressIPv6.
+            # gives an app with network.publicIPv6.
             n.succeed(f"ip -n ctr addr add {ULA[n.name]}/64 dev eth0 nodad"
                       f" && ip -n ctr -6 route add default via {ULA_GW[n.name]}")
             n.wait_until_succeeds(f"ip netns exec ctr ping -6 -c1 -W2 {ULA_GW[n.name]}", timeout=60)
@@ -698,6 +783,20 @@ pkgs.testers.runNixOSTest {
         b = f",bind={bind}" if bind else ""
         rc, out = n.execute(f"{pre}timeout 10 socat -u TCP:{INTERNET}:80,connect-timeout=5{b} - 2>&1")
         return out.strip() if rc == 0 else f"(failed: {out.strip()})"
+
+    def mail(n, app):
+        """The address another mail server sees app's connection to its port 25 from."""
+        out = []
+        for dest in (f"TCP4:{INTERNET}", f"TCP6:[{INTERNET6}]"):
+            rc, got = n.execute(f"ip netns exec {app} timeout 6 socat -u {dest}:25,connect-timeout=4 - 2>&1")
+            out.append(norm6(got).removeprefix("::ffff:") if rc == 0 else "refused")
+        return out
+
+    def dial_udp(port, six=False):
+        """What the internet gets back for a datagram to ctr's address on port."""
+        dest = f"UDP6:[{ADDR6}]:{port},bind=[{INTERNET6}]" if six else f"UDP4:{ADDR['ctr']}:{port},bind={INTERNET}"
+        # socat sends an empty datagram too when its input ends, and may be answered twice.
+        return " ".join(sorted(set(gw.execute(f"echo hello | timeout 6 socat -t 3 - {dest} 2>&1")[1].split())))
 
     def norm6(out):
         """socat writes the peer's address in full: 2001:0db8:0000:... ."""
@@ -732,6 +831,9 @@ pkgs.testers.runNixOSTest {
             container(n, "ctr")
             listen(n, "ctr", 993, f"ctr-on-{n.name}")
             listen(n, "ctr", 994, f"ctr-on-{n.name}")
+            for port in (16385, 16400):
+                n.succeed(f"systemd-run --unit listen-ctr-udp-{port} ip netns exec ctr"
+                          f" ${pkgs.socat}/bin/socat UDP6-RECVFROM:{port},ipv6only=0,fork SYSTEM:'echo ctr-on-{n.name}'")
         container(e1, "two")
         container(e1, "web")
 
@@ -742,6 +844,11 @@ pkgs.testers.runNixOSTest {
             got6 = {n.name: seen6(n, "ctr") for n in (e1, e2)}
             print(f"egress6-falls-open: {got6}")
             control("egress6-falls-open", got6 == NODE_IP6, f"want {NODE_IP6}, got {got6}")
+            # But no mail: ctr takes mail (25 in ingressPorts), so it sends none from a node's address.
+            ctr_mail, web_mail = mail(e1, "ctr"), mail(e1, "web")
+            print(f"mail-falls-closed: ctr {ctr_mail}, web {web_mail}")
+            control("mail-falls-closed", ctr_mail == ["refused", "refused"] and web_mail[0] == NODE_IP["e1"],
+                    f"ctr {ctr_mail}, web {web_mail}")
 
         with subtest("egress-claimed: the app's container takes its address on e1"):
             e1.succeed("systemctl start container@ctr.service")
@@ -771,7 +878,7 @@ pkgs.testers.runNixOSTest {
             detail6 = f"ctr {ctr6}, the host from ctr's IPv6 address {host6}, web {web6!r}"
             print(f"egress6-claimed: {detail6}\n{log6}")
             # web has no IPv6 at all here: the stand-in gets none, and the host routes none
-            # for an app without network.egressIPv6.
+            # for an app without network.publicIPv6.
             control("egress6-claimed", ctr6 == ADDR6 and host6 == ADDR6 and web6.startswith("(failed"), detail6)
 
         with subtest("ingress-reachable: the internet reaches ctr's listed port on its address, and no other"):
@@ -790,6 +897,14 @@ pkgs.testers.runNixOSTest {
             control("ingress6-reachable",
                     listed6 == "ctr-on-e1" and unlisted6.startswith("(failed") and INTERNET6 in peers6,
                     detail6)
+
+        with subtest("ingress-udp: a datagram reaches ctr on a listed UDP port, and on no other"):
+            got = {p: (dial_udp(p), dial_udp(p, six=True)) for p in (16385, 16400)}
+            print(f"ingress-udp: {got}")
+            control("ingress-udp", got[16385] == ("ctr-on-e1", "ctr-on-e1") and "ctr-on" not in "".join(got[16400]), str(got))
+            sent = mail(e1, "ctr")
+            print(f"mail-from-own-address: {sent}")
+            control("mail-from-own-address", sent == [ADDR["ctr"], ADDR6], str(sent))
 
         with subtest("ingress-not-stolen: web takes ctr's fixed address, connections still reach ctr"):
             fixed = f"10.20.1.{HOST['ctr']}"

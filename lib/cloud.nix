@@ -19,6 +19,8 @@
 #                object VERSION, and the state backup's bucket is versioned, with
 #                versions past `noncurrentDays` expired: a node taken over can hide what
 #                is there, not destroy it.
+#                And the reverse name of an app's public address, where its block names
+#                the OVH block it is in (publicBlocks.<b>.ovhBlock).
 #   MinIO        the nightly backup's bucket (`backup.target`), and the state backup's
 #                when it is on the same server: a MinIO-compatible one (MinIO itself,
 #                PGSTY Silo), reached with its admin API. Per bucket: the bucket,
@@ -28,7 +30,10 @@
 #                `s3:DeleteObjectVersion` or any change to the bucket's own settings.
 #   Cloudflare   per app with a hostname: its tunnel (locally configured, as the
 #                container expects), a proxied CNAME per hostname in a zone the
-#                topology lists, and for a Samba DC the private route to its address. The
+#                topology lists, and for a Samba DC the private route to its address.
+#                An app's public addresses under their names, and the records an app, its
+#                kind (a mail server's MX, SPF, DKIM and DMARC) or the topology asks for,
+#                in those zones (lib/dns.nix). The
 #                audit trail's R2 bucket, locked, when the topology names one. Not for
 #                an app whose tunnel.accountId is another account: that tunnel and its
 #                records are made where the zone is (a WordPress site's, by
@@ -42,9 +47,9 @@
 # `tunnel.id` gets an `import` block for it, which is a no-op once it is in the state,
 # and its secret and name are left as they are. An OVH bucket that exists already is
 # adopted too: the provider lists the project's buckets at every plan, and each one it
-# lists is imported (below, "From ovh_cloud_project_storage"). A DNS record made by hand
-# has no id the topology knows, so it is imported by hand or deleted first (`avc cloud
-# tofu import`). So is the backup's bucket on a MinIO server: an `import` block for one
+# lists is imported (below, "From ovh_cloud_project_storage"). So is a DNS record that says
+# what ours would; one that says something else is left alone, with a warning, until the
+# topology adopts it (lib/dns.nix). Not so the backup's bucket on a MinIO server: an `import` block for one
 # would fail the plan where the bucket does not exist yet, so adopting one is
 # `avc cloud tofu "import minio_s3_bucket.backup <bucket>"`, once.
 #
@@ -455,7 +460,134 @@ let
       }) (lib.attrNames a.tunnel.ingress)
     ) tunneled
   );
-  managedHosts = lib.filter (h: h.zone != null) hostnames;
+  # ── DNS records (lib/dns.nix) ─────────────────────────────────────────────
+  inherit (clusterLib) dns net;
+  publicHosts = lib.concatLists (
+    lib.mapAttrsToList (
+      app: a:
+      let
+        n = a.network or { };
+      in
+      map (host: {
+        inherit app host;
+        v4 = n.publicIPv4 or null;
+        v6 = n.publicIPv6 or null;
+      }) (n.publicHostnames or [ ])
+    ) apps
+  );
+  wanted =
+    map (h: {
+      inherit (h) app;
+      name = h.host;
+      type = "CNAME";
+      content = "${ref "cloudflare_zero_trust_tunnel_cloudflared" (slug h.app) "id"}.cfargotunnel.com";
+      # What the content is before OpenTofu has made anything: a new tunnel's is unknown.
+      known =
+        if apps.${h.app}.tunnel.id == "" then null else "${apps.${h.app}.tunnel.id}.cfargotunnel.com";
+      key = slug h.host;
+      proxied = true;
+    }) hostnames
+    ++ lib.concatMap (
+      h:
+      lib.optional (h.v4 != null) {
+        inherit (h) app;
+        name = h.host;
+        type = "A";
+        content = h.v4;
+      }
+      ++ lib.optional (h.v6 != null) {
+        inherit (h) app;
+        name = h.host;
+        type = "AAAA";
+        content = h.v6;
+      }
+    ) publicHosts
+    ++ lib.concatLists (lib.mapAttrsToList (app: a: map (r: r // { inherit app; }) (a.dns or [ ])) apps)
+    ++ map (r: r // { app = null; }) (cf.records or [ ]);
+  zoned = map (r: dns.full r // { zone = zoneOf (lib.toLower r.name); }) wanted;
+  dnsParts = lib.optionalAttrs (cf != null) (
+    dns.render {
+      records = lib.filter (r: r.zone != null) zoned;
+      inherit zoneIds;
+      owner = clusterName;
+      adopt = cf.adopt or [ ];
+    }
+  );
+  # A zone with no id in the topology is looked up by its name, in the site's account.
+  zoneIds = lib.mapAttrs (
+    z: id: if id == null then ref "data.cloudflare_zone" (slug z) "zone_id" else id
+  ) zones;
+  zoneData =
+    let
+      unnamed = lib.filterAttrs (_: id: id == null) zones;
+    in
+    lib.optionalAttrs (unnamed != { }) {
+      cloudflare_zone = lib.mapAttrs' (
+        z: _:
+        lib.nameValuePair (slug z) {
+          filter = {
+            name = z;
+            account.id = cf.accountId;
+          };
+        }
+      ) unnamed;
+    };
+
+  # ── Reverse names, at OVH ─────────────────────────────────────────────────
+  # An address's PTR belongs to whoever has the block. The first of the app's names, and
+  # only once that name leads back to the address: OVH refuses one that does not.
+  blocks = net.publicBlocks topology;
+  blockOf =
+    ip:
+    lib.findFirst (
+      b:
+      let
+        c = blocks.${b}.cidr;
+      in
+      if net.isCidr6 ip then
+        net.isCidr6 c && net.cidr6Contains c ip
+      else
+        !(net.isCidr6 c) && net.cidrContains c ip
+    ) null (lib.attrNames blocks);
+  reverses = lib.optionals (ovh != null) (
+    lib.concatLists (
+      lib.mapAttrsToList (
+        app: a:
+        let
+          n = a.network or { };
+          names = n.publicHostnames or [ ];
+          name = lib.head names;
+          one =
+            ip: type:
+            let
+              b = blockOf ip;
+              key = dns.keyOf (
+                dns.full {
+                  inherit name type;
+                  content = ip;
+                }
+              );
+              made = cf != null && zoneOf (lib.toLower name) != null;
+            in
+            lib.optional (ip != null && b != null && (blocks.${b}.ovhBlock or null) != null) (
+              lib.nameValuePair "${slug app}_${lib.toLower type}" (
+                {
+                  ip = blocks.${b}.ovhBlock;
+                  ip_reverse = ip;
+                  reverse = "${name}.";
+                }
+                // lib.optionalAttrs made {
+                  count = "\${local.dns_made[\"${key}\"] ? 1 : 0}";
+                  depends_on = [ "cloudflare_dns_record.${key}" ];
+                }
+              )
+            );
+        in
+        lib.optionals (names != [ ]) (one (n.publicIPv4 or null) "A" ++ one (n.publicIPv6 or null) "AAAA")
+      ) apps
+    )
+  );
+  ovhReverse = lib.optionalAttrs (reverses != [ ]) { ovh_ip_reverse = lib.listToAttrs reverses; };
   privateRoutes = lib.filterAttrs (_: a: (a.sambaDc or null) != null) tunneled;
 
   cfResources =
@@ -483,22 +615,7 @@ let
         }
       ) tunneled;
     }
-    // lib.optionalAttrs (managedHosts != [ ]) {
-      cloudflare_dns_record = lib.listToAttrs (
-        map (
-          h:
-          lib.nameValuePair (slug h.host) {
-            zone_id = zones.${h.zone};
-            name = h.host;
-            type = "CNAME";
-            content = "${ref "cloudflare_zero_trust_tunnel_cloudflared" (slug h.app) "id"}.cfargotunnel.com";
-            proxied = true;
-            ttl = 1;
-            comment = "${clusterName}: ${h.app}";
-          }
-        ) managedHosts
-      );
-    }
+    // (dnsParts.resource or { })
     // lib.optionalAttrs (privateRoutes != { }) {
       # WARP clients reach the DC's private address through its tunnel
       # (modules/kinds/samba-dc.nix).
@@ -538,17 +655,20 @@ let
   resources = lib.foldl' lib.recursiveUpdate { } [
     ovhResources
     ovhLifecycle
+    ovhReverse
     minioResources
     cfResources
   ];
-  data = lib.recursiveUpdate ovhData minioData;
+  data = ovhData // minioData // zoneData // (dnsParts.data or { });
+  locals = ovhLocals // (dnsParts.locals or { });
   imports =
     ovhImports
     # Adopt the tunnel an app already names. Nothing happens for one already adopted.
     ++ lib.mapAttrsToList (app: a: {
       to = "cloudflare_zero_trust_tunnel_cloudflared.${slug app}";
       id = "${cf.accountId}/${a.tunnel.id}";
-    }) (lib.filterAttrs (_: a: a.tunnel.id != "") tunneled);
+    }) (lib.filterAttrs (_: a: a.tunnel.id != "") tunneled)
+    ++ dnsParts.imports or [ ];
 in
 {
   # Whether there is anything to run OpenTofu for.
@@ -582,7 +702,8 @@ in
   }
   // lib.optionalAttrs (resources != { }) { resource = resources; }
   // lib.optionalAttrs (data != { }) { inherit data; }
-  // lib.optionalAttrs (ovhLocals != { }) { locals = ovhLocals; }
+  // lib.optionalAttrs (locals != { }) { inherit locals; }
+  // lib.optionalAttrs (dnsParts ? check) { inherit (dnsParts) check; }
   // lib.optionalAttrs (imports != [ ]) { "import" = imports; }
   // lib.optionalAttrs (ovhRemoved != [ ]) { removed = ovhRemoved; }
   // {
@@ -647,7 +768,8 @@ in
     }) tunneled;
     # Hostnames in no zone the topology lists, and those of a tunnel in another
     # account: their records are someone else's to make.
-    unmanagedHosts = map (h: h.host) (lib.filter (h: h.zone == null) hostnames) ++ externalHosts;
+    unmanagedHosts =
+      lib.unique (map (r: r.name) (lib.filter (r: r.zone == null) zoned)) ++ externalHosts;
     # A machine to name when reading and writing vars: any holds the shared ones.
     machine = reference;
   };

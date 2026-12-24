@@ -21,6 +21,39 @@ let
   extended = modules: (nodeSystem.extendModules { inherit modules; }).config;
   withSlots = extended [ { clusterApps.demo-mail.preview.slots = 1; } ];
 
+  # The same app on public addresses of its own (stalwart.delivery = "direct").
+  directCfg = extended [
+    (
+      { lib, ... }:
+      {
+        clusterApps.demo-mail = {
+          stalwart.delivery = "direct";
+          tunnel.id = lib.mkForce "";
+          network = {
+            publicIPv4 = "203.0.113.1";
+            publicIPv6 = "2001:db8:e::5";
+            hostOctet = 5;
+          };
+        };
+      }
+    )
+  ];
+  direct = directCfg.clusterApps.demo-mail;
+  directGuest = directCfg.containers.demo-mail.config;
+  directPlan = map builtins.fromJSON (
+    lib.filter (l: l != "") (
+      lib.splitString "\n" (
+        builtins.unsafeDiscardStringContext (
+          builtins.readFile directGuest.services.cluster-stalwart.planFile
+        )
+      )
+    )
+  );
+  directOps = object: lib.filter (op: op.object == object) directPlan;
+  record =
+    name: type: map (r: r.content) (lib.filter (r: r.name == name && r.type == type) direct.dns);
+  withoutAddress = extended [ { clusterApps.demo-mail.stalwart.delivery = "direct"; } ];
+
   messages = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
   refuses = cfg: needle: lib.any (lib.hasInfix needle) (messages cfg);
 
@@ -166,6 +199,69 @@ let
     {
       name = "no secret is in the plan";
       ok = !(lib.hasInfix "fixture placeholder" (builtins.readFile sw.planFile));
+    }
+    {
+      name = "direct: the mail and web ports on the app's own addresses, and no tunnel";
+      ok =
+        lib.sort lib.lessThan direct.network.ingressPorts == [
+          25
+          80
+          443
+          465
+          993
+        ]
+        && direct.tunnel.ingress == { }
+        && lib.head direct.network.publicHostnames == "mail.example.com"
+        && lib.elem 25 directGuest.networking.firewall.interfaces.eth0.allowedTCPPorts;
+    }
+    {
+      name = "direct: no relay, no token, and a DKIM key for each domain, its public half committed";
+      ok =
+        lib.attrNames direct.secrets == [
+          "admin-password"
+          "dkim-example.com"
+          "dkim-example.net"
+        ]
+        && !(directGuest.services.cloudflare-email-lmtp.enable)
+        && !(directCfg.cluster.secrets.generators ? demo-mail-email)
+        && !directCfg.cluster.secrets.generators.demo-mail-dkim-example-com.files.public.secret
+        && lib.elem "dkim-example.com:/run/secrets/dkim-example.com" directGuest.systemd.services.stalwart.serviceConfig.LoadCredential
+        && refuses directCfg "example.com has no DKIM key yet";
+    }
+    {
+      name = "direct: mail goes to each domain's MX, signed, and comes in on 25, 465 and 993 with TLS";
+      ok =
+        (lib.head (directOps "MtaOutboundStrategy")).value.route."else" == "'mx'"
+        && (lib.head (directOps "MtaRoute")).value.mx.ipLookupStrategy == "v4ThenV6"
+        &&
+          lib.attrNames (lib.head (directOps "NetworkListener")).value == [
+            "http"
+            "imaps"
+            "smtp"
+            "submissions"
+          ]
+        && lib.length (lib.attrValues (lib.head (directOps "DkimSignature")).value) == 2;
+    }
+    {
+      name = "direct: the DNS a mail domain needs";
+      ok =
+        record "example.net" "MX" == [ "mail.example.com" ]
+        && record "example.net" "TXT" == [ "v=spf1 ip4:203.0.113.1 ip6:2001:db8:e::5 -all" ]
+        &&
+          record "_dmarc.example.net" "TXT" == [
+            "v=DMARC1; p=quarantine; rua=mailto:postmaster@example.net"
+          ]
+        && lib.length (record "_mta-sts.example.net" "TXT") == 1
+        && lib.length (record "_smtp._tls.example.net" "TXT") == 1
+        && lib.elem "mta-sts.example.net" direct.network.publicHostnames
+        && lib.length (record "mail.example.com" "CAA") == 1;
+    }
+    {
+      name = "direct without a public address, or with a tunnel, is refused";
+      ok =
+        refuses withoutAddress "needs network.publicIPv4"
+        && refuses withoutAddress "so it takes no tunnel"
+        && !(refuses directCfg "needs network.publicIPv4");
     }
     {
       name = "no preview: no slot, and a slot is refused";

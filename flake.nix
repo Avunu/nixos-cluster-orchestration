@@ -169,6 +169,9 @@
         # The directory: a Samba AD DC, with authentik for web sign-in (Avunu/samba-nix).
         samba-dc = ./modules/kinds/samba-dc.nix;
         stalwart = ./modules/kinds/stalwart.nix;
+        # Telephones and a password manager for the directory's users.
+        asterisk = ./modules/kinds/asterisk.nix;
+        vaultwarden = ./modules/kinds/vaultwarden.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;
         # Job registration, on every Nomad server.
         nomadRegister = ./modules/nomad-register.nix;
@@ -681,6 +684,10 @@
             }
           );
 
+          # The same guest in direct mode, with another mail server, DNS and an ACME server
+          # beside it: a certificate issued, mail in and out, and the DKIM signature verified.
+          checks.stalwart-direct = detach (_: import ./tests/stalwart-direct.nix { inherit pkgs; });
+
           # The stalwart kind's guest on a real Stalwart 1.x: the plan applied and accepted,
           # and a relay push delivered over LMTP into a mailbox.
           checks.stalwart-vm = detach (
@@ -688,6 +695,30 @@
             import ./tests/stalwart-vm.nix {
               inherit pkgs;
               cloudflareEmail = inputs.cloudflare-email;
+            }
+          );
+
+          # The asterisk kind's wiring on the fixture node1, and what it refuses.
+          checks.asterisk = detach (
+            _:
+            import ./tests/asterisk.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # Its guest with real calls: softphones, a trunk's provider, voicemail, recording,
+          # each user's settings behind sign-in, and the API.
+          checks.asterisk-vm = detach (_: import ./tests/asterisk-vm.nix { inherit pkgs; });
+
+          # The vaultwarden kind's wiring on the fixture node1, and the server started with it.
+          checks.vaultwarden = detach (
+            _:
+            import ./tests/vaultwarden.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
             }
           );
 
@@ -909,6 +940,17 @@
           checks.cloud-accounts = detach (
             _:
             import ./tests/cloud-accounts.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              clusterLib = import ./lib { inherit (nixpkgs) lib; };
+            }
+          );
+
+          # DNS records (lib/dns.nix): planned and applied against a stand-in for Cloudflare's
+          # API, with nothing, someone else's records, the same ones by hand, and our own there.
+          checks.cloud-dns = detach (
+            _:
+            import ./tests/cloud-dns.nix {
               inherit pkgs;
               lib = nixpkgs.lib;
               clusterLib = import ./lib { inherit (nixpkgs) lib; };
@@ -1962,6 +2004,28 @@
                         text = config.system.build.clusterNftablesRuleset;
                         edited = lib.concatStringsSep "\n" (
                           lib.filter (l: !(lib.hasInfix "ct status dnat" l)) (lib.splitString "\n" text)
+                        );
+                      in
+                      assert edited != text;
+                      lib.mkForce edited;
+                  };
+              }
+            );
+
+            # A mail server's port 25 is not held back where no node has its address: its
+            # mail leaves from the node's own.
+            no-mail-guard = detach (
+              _:
+              appEgress {
+                mutant = "mail-falls-closed";
+                extraModule =
+                  { config, lib, ... }:
+                  {
+                    networking.nftables.ruleset =
+                      let
+                        text = config.system.build.clusterNftablesRuleset;
+                        edited = lib.concatStringsSep "\n" (
+                          lib.filter (l: !(lib.hasInfix "tcp dport 25 drop" l)) (lib.splitString "\n" text)
                         );
                       in
                       assert edited != text;
