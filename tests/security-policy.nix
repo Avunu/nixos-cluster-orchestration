@@ -2267,7 +2267,7 @@ let
             ]
             [
               "the core refuses an initrd without TPM support"
-              "nixosCommon.bootSecurity: boot.initrd.systemd.enable and its tpm2.enable must stay on"
+              "nixosCommon.bootSecurity: boot.initrd.systemd.tpm2.enable must stay on"
             ]
             [
               "the core refuses LUKS devices that are too few or misnamed"

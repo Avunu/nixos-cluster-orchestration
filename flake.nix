@@ -211,6 +211,7 @@
         clusterModules = lib.attrValues clusterModuleSet ++ [
           inputs.lanzaboote.nixosModules.lanzaboote
           inputs.nixos-common.nixosModules.bootSecurityCore
+          inputs.nixos-common.nixosModules.console
           inputs.disko.nixosModules.default
         ];
       };
