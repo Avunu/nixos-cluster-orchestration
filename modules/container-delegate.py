@@ -141,7 +141,7 @@ def in_child(work, *args) -> None:
 
 
 def zfs(*argv: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["zfs", *argv], capture_output=True, text=True)
+    return subprocess.run(["zfs", *argv], check=False, capture_output=True, text=True)
 
 
 class Leader:
@@ -150,6 +150,7 @@ class Leader:
     def __init__(self, machine: str, first: int) -> None:
         p = subprocess.run(
             ["machinectl", "show", machine, "-p", "Leader", "--value"],
+            check=False,
             capture_output=True,
             text=True,
         )

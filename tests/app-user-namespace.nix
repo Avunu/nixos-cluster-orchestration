@@ -45,6 +45,13 @@ let
   guestSecret = "/run/secrets/env";
   guestState = "/var/lib/rakazo";
 
+  # systemd stops the unit just as the container's end makes it run `zfs unzone`. Slow, so that
+  # the stop always finds it running, and must leave it to finish.
+  slowUnzone = pkgs.writeShellScriptBin "zfs" ''
+    if [ "$1" = unzone ]; then sleep 2; fi
+    exec ${pkgs.zfs}/bin/zfs "$@"
+  '';
+
   host =
     enable:
     let
@@ -86,7 +93,8 @@ let
               c.systemd.services."container@${app}".serviceConfig.ExecStartPre;
         };
         "container-delegate@${app}" = {
-          inherit (unit) partOf path restartIfChanged;
+          inherit (unit) partOf restartIfChanged;
+          path = [ slowUnzone ] ++ unit.path;
           serviceConfig = {
             inherit (unit.serviceConfig)
               Type
@@ -94,6 +102,7 @@ let
               ExecStart
               Restart
               RestartSec
+              KillMode
               TimeoutStopSec
               ;
           };

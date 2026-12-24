@@ -964,6 +964,9 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       );
       Restart = "on-failure";
       RestartSec = 1;
+      # The stop signal to the script alone: sent to the whole unit it would also kill a
+      # `zfs unzone` that the container's end had just started, and leave the dataset zoned.
+      KillMode = "mixed";
       # `zfs unzone` at the end is quick; the container's own stop is waited for before.
       TimeoutStopSec = 60;
     };
