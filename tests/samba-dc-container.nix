@@ -123,10 +123,18 @@ pkgs.testers.runNixOSTest {
       # As a node gives it: authentik migrates its database on the first start.
       timeoutStartSec = app.startTimeout;
       inherit (app) additionalCapabilities;
-      bindMounts."/run/secrets" = {
-        hostPath = secretsDir;
-        isReadOnly = true;
-      };
+      bindMounts = {
+        "/run/secrets" = {
+          hostPath = secretsDir;
+          isReadOnly = true;
+        };
+      }
+      # The state is mounts of host directories, as on a node: a unit that wants to move or
+      # replace its state directory cannot.
+      // lib.mapAttrs (_: hostPath: {
+        inherit hostPath;
+        isReadOnly = false;
+      }) app.localState;
       config = {
         imports = [
           app.module
@@ -141,6 +149,8 @@ pkgs.testers.runNixOSTest {
         system.stateVersion = c.containers.${name}.config.system.stateVersion;
       };
     };
+    # Made root's and empty, as a node makes them (lib/mk-app-container.nix, bindSources).
+    systemd.tmpfiles.rules = map (d: "d ${d} 0755 root root -") (lib.attrValues app.localState);
     # The secrets exist before the container starts, as agenix has them on a node.
     systemd.services.samba-dc-test-secrets = {
       before = [ "container@${name}.service" ];
@@ -166,7 +176,6 @@ pkgs.testers.runNixOSTest {
 
     NAME = "${name}"
     SECRETS = "${secretsDir}"
-    ROOT = f"/var/lib/nixos-containers/{NAME}"
 
     def run(cmd):
         return machine.succeed(f"nixos-container run {NAME} -- sh -c {shlex.quote(cmd)}")
@@ -310,14 +319,28 @@ pkgs.testers.runNixOSTest {
         run(${builtins.toJSON app.backup.preCommand})
         backups = run("ls /var/lib/samba-dc-backup").split()
         assert len(backups) == 1 and backups[0].endswith(".tar.bz2"), backups
-        machine.succeed(f"ROOT={ROOT} bash -euo pipefail -c {shlex.quote(${builtins.toJSON app.backup.verifyCommand})}")
+        # The rehearsal reads the restored state under one root.
+        for guest, host in ${builtins.toJSON app.localState}.items():
+            machine.succeed(f"mkdir -p $(dirname /root/rehearsal{guest}) && ln -s {host} /root/rehearsal{guest}")
+        machine.succeed(f"ROOT=/root/rehearsal bash -euo pipefail -c {shlex.quote(${builtins.toJSON app.backup.verifyCommand})}")
 
-    with subtest("after a restart the DC comes back on its provisioned state"):
+    with subtest("after a restart the DC comes back on its provisioned state, and so does authentik"):
         machine.succeed(f"systemctl restart container@{NAME}.service")
         machine.wait_until_succeeds(
             f"nixos-container run {NAME} -- samba-tool processes | grep -q kdc_server", timeout=600
         )
         log = run("journalctl -b -u samba-dc-provision --no-pager")
         assert "already provisioned" in log, log
+        # The configure step and the reconciler ran again on it, against this start's LDAP
+        # server: the state directory still has the last one's sockets.
+        machine.execute(f"nixos-container run {NAME} -- systemctl is-system-running --wait", timeout=900)
+        for unit in ["samba-dc-configure", "samba-dc-reconcile"]:
+            state = run(f"systemctl show {unit} -p Result -p ExecMainStatus -p ExecMainExitTimestampMonotonic")
+            log = run(f"journalctl -b -u {unit} --no-pager | tail -n 40")
+            assert "Result=success" in state and "ExitTimestampMonotonic=0" not in state, state + log
+        machine.wait_until_succeeds(
+            f"nixos-container run {NAME} -- curl -sf -o /dev/null http://127.0.0.1:9000/-/health/ready/", timeout=900
+        )
+        machine.succeed("${health}")
   '';
 }
