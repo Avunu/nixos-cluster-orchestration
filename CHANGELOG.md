@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.3.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.2.0...v6.3.0) (2026-12-24)
+
+
+### Features
+
+* **niks3:** a public cache is served at a fixed URL, its name ([#121](https://github.com/Avunu/nixos-cluster-orchestration/issues/121)) ([f1f6851](https://github.com/Avunu/nixos-cluster-orchestration/commit/f1f68515289ddeccce049ee1f2704e9074bbc6d5))
+
+
+### Bug Fixes
+
+* **samba-dc:** the directory survives a restart, and authentik starts on a node ([#120](https://github.com/Avunu/nixos-cluster-orchestration/issues/120)) ([300c725](https://github.com/Avunu/nixos-cluster-orchestration/commit/300c7252e18356d72e6df1f901aee127c26f3eb5))
+
 ## [6.2.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.1.1...v6.2.0) (2026-12-23)
 
 
