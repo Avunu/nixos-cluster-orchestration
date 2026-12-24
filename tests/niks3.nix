@@ -6,7 +6,7 @@
 #     database, bucket and key
 #   - the gateway (nginx on the tunnel's socket) serves a cache under its path and
 #     nothing else: not `/`, not a wrong path, not the bare path, not a write to a
-#     read path
+#     read path. A public one (`beta`) is served under its name as well
 #   - a push through the gateway, with an OIDC token: taken when the token is for
 #     the cache's audience, from a repository (or owner) its rule names, from main, on
 #     a push; refused for another repository, another ref, a pull request, another
@@ -106,6 +106,7 @@ let
         };
         beta = {
           bucket = buckets.beta;
+          public = true;
           push.ownerId = 4242;
         };
       };
@@ -182,6 +183,13 @@ let
       };
     } "already binds";
     assert refuses { gamma.bucket = buckets.alpha; } "same bucket";
+    assert refuses { cluster.public = true; } "cannot be `public`";
+    assert refuses {
+      Gamma_1 = {
+        bucket = "fixture-cache-gamma";
+        public = true;
+      };
+    } "is its URL";
     true;
 
   # The stand-in for GitHub's OIDC issuer: discovery, its key, and a token for whatever
@@ -371,9 +379,9 @@ pkgs.testers.runNixOSTest {
     def digest(path):
         return path.split("/")[-1].split("-")[0]
 
-    def push(cache, tok, path):
+    def push(cache, tok, path, at=None):
         return node1.execute(
-            f"niks3 push --server-url {GW}/{PATHS[cache]} --auth-token '{tok}' {path} 2>&1"
+            f"niks3 push --server-url {GW}/{at or PATHS[cache]} --auth-token '{tok}' {path} 2>&1"
         )
 
     wan.start()
@@ -422,6 +430,15 @@ pkgs.testers.runNixOSTest {
         # The API wants a token, the path is not one.
         assert status(f"{GW}/{PATHS['alpha']}/api/pins") in ("401", "403")
 
+    with subtest("a public cache is served under its name too, and a private one is not"):
+        assert "StoreDir: /nix/store" in node1.succeed(f"curl -fsS {GW}/beta/nix-cache-info")
+        assert status(f"{GW}/beta/") == "404"
+        assert status(f"{GW}/beta/x.narinfo", "-X PUT", "--data x") == "403"
+        assert status(f"{GW}/beta/api/pins") in ("401", "403")
+        for c in ("alpha", "cluster"):
+            assert status(f"{GW}/{c}/nix-cache-info") == "404"
+            assert status(f"{GW}/{c}/api/pins") == "404"
+
     with subtest("a push with a token its rule names, through the path, and nothing else"):
         a = new_path("alpha")
         # Refused: another repository, another ref, a pull request, beta's audience, no token.
@@ -445,6 +462,16 @@ pkgs.testers.runNixOSTest {
         assert rc != 0, out
         rc, out = push("beta", github("beta", repository="beta-org/site", owner_id="4242"), b)
         assert rc == 0, out
+        # The same rule under the public name: a token it does not name is refused there too.
+        b2 = new_path("beta-public")
+        rc, out = push("beta", github("beta"), b2, at="beta")
+        assert rc != 0, out
+        rc, out = push("beta", github("beta", repository="beta-org/site", owner_id="4242"), b2, at="beta")
+        assert rc == 0, out
+        node1.succeed(f"nix-store --delete {b2} && test ! -e {b2}")
+        node1.succeed(
+            f"nix-store --realise {b2} --option substituters {GW}/beta "
+            f"--option trusted-public-keys {PUB['beta']}")
         # Each holds its own.
         assert status(f"{GW}/{PATHS['beta']}/{digest(a)}.narinfo") == "404"
         assert status(f"{GW}/{PATHS['alpha']}/{digest(b)}.narinfo") == "404"

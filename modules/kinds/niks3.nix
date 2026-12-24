@@ -9,11 +9,14 @@
 #
 #   https://<hostname>/<path of cache>/          a substituter, GET and HEAD
 #   https://<hostname>/<path of cache>/api/…     niks3's API, for pushes (OIDC)
+#   https://<hostname>/<name of a public cache>/ the same, for a cache with `public`
 #   anything else                                404
 #
 # A project commits that URL in its flake's nixConfig, with the cache's public key.
 # The path is a secret of the site's (`cache-<cache>-path`, 128 random bits), put into
-# nginx's configuration when the container starts and never into the store.
+# nginx's configuration when the container starts and never into the store. A `public`
+# cache, a public repository's, is served under its name as well: its URL is no secret,
+# so it is one that can be read and remembered.
 #
 # ── one container, a server per cache ───────────────────────────────────────
 # niks3 has no namespaces: one server has one bucket, one database and one set of
@@ -198,6 +201,11 @@ let
           type = types.ints.positive;
           default = 30;
           description = "A closure pushed longer ago than this, and not pushed again since, is dropped, and what nothing else holds leaves the bucket.";
+        };
+        public = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Serve this cache at `https://<hostname>/<cache>` too, a fixed URL anyone can guess: for a public repository's. Its random path keeps working. Pushes still need a token its `push` rule takes.";
         };
         push = mkOption {
           type = types.submodule pushType;
@@ -389,21 +397,25 @@ let
         export PATH=${lib.makeBinPath [ pkgs.coreutils ]}
         install -d -m 0750 -o root -g nginx ${gatewayDir}
         tmp=$(mktemp -p ${gatewayDir})
+        serve() { # path port
+          cat >> "$tmp" <<EOF
+        location = /$1/ { return 404; }
+        location /$1/api/ {
+          client_max_body_size 64m;
+          proxy_pass http://127.0.0.1:$2/api/;
+        }
+        location /$1/ {
+          limit_except GET HEAD { deny all; }
+          proxy_pass http://127.0.0.1:$2/;
+        }
+        EOF
+        }
         ${lib.concatMapStrings (c: ''
+          ${lib.optionalString ga.caches.${c}.public "serve ${c} ${toString (port c)}"}
           if p=$(tr -d '\r\n' < ${inGuest c "path"} 2>/dev/null) && [[ "$p" =~ ^[0-9a-f]{32}$ ]]; then
-            cat >> "$tmp" <<EOF
-          location = /$p/ { return 404; }
-          location /$p/api/ {
-            client_max_body_size 64m;
-            proxy_pass http://127.0.0.1:${toString (port c)}/api/;
-          }
-          location /$p/ {
-            limit_except GET HEAD { deny all; }
-            proxy_pass http://127.0.0.1:${toString (port c)}/;
-          }
-          EOF
+            serve "$p" ${toString (port c)}
           else
-            echo "niks3-gateway: no path for cache ${c} (${secretName c "path"}): not served" >&2
+            echo "niks3-gateway: no path for cache ${c} (${secretName c "path"}): not served under one" >&2
           fi
         '') names}
         chown root:nginx "$tmp"
@@ -741,7 +753,8 @@ let
       '';
     };
     # The path the cache is served under: 128 random bits, the read credential. It is
-    # also in every flake that uses the cache. Rotating it changes the URL.
+    # also in every flake that uses the cache. Rotating it changes the URL. A `public`
+    # cache has one as well, for the flakes that named it before it was public.
     ${secretName c "path"} = {
       share = true;
       files.path = { };
@@ -891,6 +904,16 @@ in
                 in
                 lib.length buckets == lib.length (lib.unique buckets);
               message = "clusterApps.${appName}: two niks3 caches name the same bucket; each one's GC would delete what the other holds.";
+            }
+            {
+              assertion = g.nodeCache == null || !(g.caches.${g.nodeCache}.public or false);
+              message = "clusterApps.${appName}: niks3.caches.${toString g.nodeCache} is the nodes' cache, which holds their systems: it cannot be `public`.";
+            }
+            {
+              assertion = lib.all (c: builtins.match "[a-z0-9][a-z0-9-]*" c != null) (
+                lib.attrNames (lib.filterAttrs (_: cc: cc.public) g.caches)
+              );
+              message = "clusterApps.${appName}: a public niks3 cache's name is its URL: lower case letters, digits and hyphens.";
             }
             {
               assertion = lib.length cacheNames <= 200;
