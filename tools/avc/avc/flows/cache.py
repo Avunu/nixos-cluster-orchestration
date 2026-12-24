@@ -1,5 +1,6 @@
 """Binary caches (modules/kinds/niks3.nix): one per project, served by one app at one
-hostname, each under a random path that is its read credential.
+hostname, each under a random path that is its read credential, and a public one under
+its name too.
 
 `avc cache new` adds a cache to the serving app's JSON file (which merges with its
 .nix) and makes its secrets; `avc cache show` prints what a project commits in its
@@ -48,6 +49,10 @@ def cache_url(hostname: str, path: str) -> str:
     return f"https://{hostname}/{path.strip()}"
 
 
+def is_public(served: dict[str, Any], cache: str) -> bool:
+    return bool(served["caches"][cache].get("public"))
+
+
 def nix_config(entries: list[tuple[str, str]]) -> str:
     """The nixConfig a project's flake commits: each cache's URL and key, in order."""
     subs = "\n".join(f'    "{u}"' for u, _ in entries)
@@ -67,12 +72,12 @@ def push_rule(repositories: list[str], owner_id: int | None, schedule: bool) -> 
     return rule
 
 
-def add_cache(data: dict[str, Any], cache: str, rule: dict[str, Any]) -> dict[str, Any]:
+def add_cache(data: dict[str, Any], cache: str, rule: dict[str, Any], *, public: bool = False) -> dict[str, Any]:
     """The app's JSON with the cache added. Refuses one already there."""
     caches = data.setdefault("niks3", {}).setdefault("caches", {})
     if cache in caches:
         raise AvcError(f"cache {cache} is already in the app's JSON")
-    caches[cache] = {"push": rule}
+    caches[cache] = {"push": rule, **({"public": True} if public else {})}
     return data
 
 
@@ -100,7 +105,7 @@ def list_caches(ctx: Ctx) -> None:
     for name, c in sorted(s["caches"].items()):
         p = c["push"]
         who = ", ".join(p["repositories"]) if p["repositories"] else (f"owner id {p['ownerId']}" if p["ownerId"] else "-")
-        rows.append([name, c["bucket"], who, ", ".join(p["events"]) if who != "-" else "-", "nodes" if name == s.get("nodeCache") else ""])
+        rows.append([name, c["bucket"], who, ", ".join(p["events"]) if who != "-" else "-", "nodes" if name == s.get("nodeCache") else "public" if is_public(s, name) else ""])
     ui.table(f"caches of {s['app']} at {s['hostname'] or '(the mesh only)'}", ["cache", "bucket", "push from", "on", ""], rows)
 
 
@@ -120,9 +125,11 @@ def show(ctx: Ctx, cache: str, layers: str | None) -> None:
         if n not in s["caches"]:
             raise AvcError(f"no cache {n!r}")
     # The URL is a credential: asked only of a terminal, as `avc secrets reveal` asks.
-    if sys.stdout.isatty() and not ui.confirm(f"Print the URL of {', '.join(names)} (the read credential) on this terminal?"):
+    # A public cache's is its name, and no secret is read for it.
+    private = [n for n in names if not is_public(s, n)]
+    if private and sys.stdout.isatty() and not ui.confirm(f"Print the URL of {', '.join(private)} (the read credential) on this terminal?"):
         return
-    entries = [(cache_url(s["hostname"], _value(ctx, f"cache-{n}-path/path")), _value(ctx, f"cache-{n}-signing/public")) for n in names]
+    entries = [(cache_url(s["hostname"], n if is_public(s, n) else _value(ctx, f"cache-{n}-path/path")), _value(ctx, f"cache-{n}-signing/public")) for n in names]
     ui.out(nix_config(entries))
     ui.say(f"CI pushes to {entries[0][0]} with an OIDC token for the audience {s['caches'][cache]['push']['audience']}")
 
@@ -135,8 +142,9 @@ def show(ctx: Ctx, cache: str, layers: str | None) -> None:
     Arg("repository", "Repositories that may push: owner/name, comma-separated", option=True),
     Arg("owner_id", "Or: every repository of the GitHub owner with this numeric id", option=True),
     Arg("schedule", "Scheduled runs may push too: a layer's populate job", flag=True),
+    Arg("public", "A public repository's: served under its name, a URL anyone can guess", flag=True),
 )
-def new(ctx: Ctx, cache: str, repository: str | None, owner_id: str | None, schedule: bool) -> None:
+def new(ctx: Ctx, cache: str, repository: str | None, owner_id: str | None, schedule: bool, public: bool) -> None:
     s = _served(ctx)
     if not NAME.match(cache):
         raise AvcError(f"{cache!r}: lower case letters, digits and hyphens, up to 41")
@@ -151,7 +159,7 @@ def new(ctx: Ctx, cache: str, repository: str | None, owner_id: str | None, sche
         raise AvcError(f"--owner-id {owner_id!r} is not a number") from e
     rule = push_rule(repos, oid, schedule)
     path, data = _json(ctx, s["app"])
-    path.write_text(json.dumps(add_cache(data, cache, rule), indent=2) + "\n")
+    path.write_text(json.dumps(add_cache(data, cache, rule, public=public), indent=2) + "\n")
     ui.ok(f"cache {cache} in apps/{s['app']}.json")
     secretstore.store(ctx.root).reload()
     secretstore.generate(ctx.root, [(ctx.index.reference, g) for g in generators(cache)], reference=ctx.index.reference)
@@ -164,7 +172,8 @@ def new(ctx: Ctx, cache: str, repository: str | None, owner_id: str | None, sche
 def rotate_path(ctx: Ctx, cache: str) -> None:
     from avc.flows import secrets
 
-    _served(ctx)
+    if is_public(_served(ctx), cache):
+        raise AvcError(f"{cache} is public: its URL is its name, which stays. Take `public` out of the app's file first")
     ui.warn(f"every flake that names {cache}'s URL must commit the new one: `avc cache show {cache}` once this is deployed")
     secrets.rotate(ctx, f"cache-{cache}-path")
 

@@ -119,7 +119,12 @@ in
         inherit app;
         inherit (n) hostname nodeCache;
         caches = lib.mapAttrs (_: c: {
-          inherit (c) bucket keyName retentionDays;
+          inherit (c)
+            bucket
+            keyName
+            retentionDays
+            public
+            ;
           push = {
             inherit (c.push)
               repositories

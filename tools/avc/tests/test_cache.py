@@ -6,6 +6,7 @@ from avc.flows.cache import (
     add_cache,
     cache_url,
     generators,
+    is_public,
     nix_config,
     push_rule,
     remove_cache,
@@ -32,6 +33,15 @@ def test_a_cache_is_added_to_and_removed_from_the_json() -> None:
     assert remove_cache(data, "acme")
     assert not remove_cache(data, "acme")
     assert data["niks3"]["caches"] == {}
+
+
+def test_a_public_cache_says_so_and_a_private_one_does_not() -> None:
+    data = add_cache({}, "layer", {"ownerId": 7}, public=True)
+    add_cache(data, "acme", {"ownerId": 7})
+    assert data["niks3"]["caches"]["layer"] == {"push": {"ownerId": 7}, "public": True}
+    assert "public" not in data["niks3"]["caches"]["acme"]
+    assert is_public(data["niks3"], "layer")
+    assert not is_public(data["niks3"], "acme")
 
 
 def test_the_flake_snippet_lists_each_cache_with_its_key_in_order() -> None:
