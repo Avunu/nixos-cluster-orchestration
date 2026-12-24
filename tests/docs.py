@@ -240,7 +240,7 @@ check(
 
 # ── 6. paths and metrics the docs name exist in the code ────────────────────
 
-code = read_tree(facts["modules"]) + read_tree(facts["lib"]) + flows + read_tree(facts["avcCore"])
+code = core + read_tree(facts["modules"]) + read_tree(facts["lib"]) + flows + read_tree(facts["avcCore"])
 problems = []
 for where, text in docs.items():
     for frag in code_fragments(text):
