@@ -2804,11 +2804,11 @@
         "rakazo": "rakazo"
       },
       "locked": {
-        "lastModified": 1797873369,
-        "narHash": "sha256-HRasX6IX9aoFMTWo1tO1LjSDZ0pD3Y/G1NaT5HjaKlk=",
+        "lastModified": 1798122521,
+        "narHash": "sha256-8EWxcMcsr1+NI/Ke9LZrOXAktrQcTWt7DQ+pnYa7Rkw=",
         "owner": "Avunu",
         "repo": "rakazo-nix",
-        "rev": "c2712497442f34d5d37bd29f0c3850bccc495a36",
+        "rev": "4906d94cfb1416ea5c366c41678ab7d500c7be31",
         "type": "github"
       },
       "original": {
