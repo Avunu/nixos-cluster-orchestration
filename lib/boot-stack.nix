@@ -17,7 +17,7 @@
 # Built outputs, not sources. Until this file the stack named the sources a boot is built
 # from (nixpkgs, the kernel, agenix, agenix-rekey, Lanzaboote, disko and the whole of this
 # library's modules/ and lib/), so any change there was a new stack: a fix to a userspace
-# tool like cluster-boot-seal, which lives in modules/boot-security-core.nix, held every
+# tool like cluster-boot-seal, which modules/boot-security-core.nix configures, held every
 # follower for a canary reboot that tested nothing new. Every value below is an input-
 # addressed store path or a hash of generated text, so it changes when, and only when,
 # something a boot runs changes, whichever source that came from: a nixpkgs bump that

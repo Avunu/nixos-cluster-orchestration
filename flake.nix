@@ -33,6 +33,13 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
+    # Boot security's mechanism and its VM tests (modules/boot-security-core.nix).
+    nixos-common = {
+      url = "github:Avunu/nixos-common/release";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.lanzaboote.follows = "lanzaboote";
+    };
+
     # The installer (lib/mk-cluster.nix, `installers`): nixos-anywhere with a step
     # between the kexec and the partitioning, where `avc boot install` makes the node's
     # TPM identity and hands over the partitioning secrets. Not part of what a node
@@ -203,6 +210,7 @@
         # disko: the disk layout (modules/zfs-host.nix) is its `disko.devices`.
         clusterModules = lib.attrValues clusterModuleSet ++ [
           inputs.lanzaboote.nixosModules.lanzaboote
+          inputs.nixos-common.nixosModules.bootSecurityCore
           inputs.disko.nixosModules.default
         ];
       };
@@ -253,7 +261,10 @@
                 inherit pkgs;
                 lib = nixpkgs.lib;
                 diskoModule = inputs.disko.nixosModules.disko;
-                lanzabooteModule = inputs.lanzaboote.nixosModules.lanzaboote;
+                lanzabooteModule.imports = [
+                  inputs.lanzaboote.nixosModules.lanzaboote
+                  inputs.nixos-common.nixosModules.bootSecurityCore
+                ];
               }
               // args
             );
@@ -1153,6 +1164,7 @@
               inherit pkgs;
               lib = nixpkgs.lib;
               checkNames = builtins.attrNames self'.checks;
+              nixosCommon = inputs.nixos-common;
             }
           );
 
@@ -1489,7 +1501,7 @@
                 mutant = "audit-says-burned";
                 extraModule =
                   auditEdit
-                    [ "if [ -e /run/cluster-boot/pcr7-burned ]; then burned=1" ]
+                    [ ''if [ -e "$burn_marker" ]; then burned=1'' ]
                     [
                       "if false; then burned=1"
                     ];
@@ -1512,7 +1524,7 @@
                 mutant = "bind-reruns-the-audit";
                 sealEdit =
                   builtins.replaceStrings
-                    [ "if ! systemctl start cluster-boot-audit.service; then" ]
+                    [ ''if ! systemctl start "$audit_service"; then'' ]
                     [
                       "if false; then"
                     ];

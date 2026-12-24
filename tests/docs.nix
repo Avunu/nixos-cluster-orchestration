@@ -10,6 +10,7 @@
   pkgs,
   lib,
   checkNames,
+  nixosCommon,
 }:
 let
   # Leaf paths of a topology, with every node's fields under `nodes.<n>`, one level deep:
@@ -44,7 +45,14 @@ let
     );
     avcFlows = ../tools/avc/avc/flows;
     avcCore = ../tools/avc/avc/core;
-    bootCore = ../modules/boot-security-core.nix;
+    # The seal tool and the boot audit, under this library's names for them
+    # (modules/boot-security-core.nix).
+    bootCore = pkgs.writeText "boot-security-scripts" (
+      lib.replaceStrings [ "$tool" "@prefix@" ] [ "cluster-boot-seal" "cluster" ] (
+        builtins.readFile "${nixosCommon}/modules/boot-security/seal.sh"
+        + builtins.readFile "${nixosCommon}/modules/boot-security/audit.sh"
+      )
+    );
     alertRules = [
       ../lib/alert-rules.nix
       ../lib/log-alert-rules.nix
