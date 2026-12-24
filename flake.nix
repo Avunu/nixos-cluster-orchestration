@@ -98,8 +98,10 @@
       url = "github:nix-community/authentik-nix";
       inputs.flake-parts.follows = "flake-parts";
     };
+    # samba-nix's `release` branch moves only to a release, so each bump of the lock is one.
+    # Dependabot proposes it on its own, without the cooldown (.github/dependabot.yml).
     samba-nix = {
-      url = "github:Avunu/samba-nix/v1.3.0";
+      url = "github:Avunu/samba-nix/release";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
       inputs.authentik-nix.follows = "authentik-nix";

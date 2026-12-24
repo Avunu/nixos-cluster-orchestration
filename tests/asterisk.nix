@@ -9,8 +9,7 @@
 }:
 let
   extended = modules: (nodeSystem.extendModules { inherit modules; }).config;
-  # The directory's own container is not read here, so its users need no such attributes in
-  # the samba-nix this is locked to.
+  # The directory's own container is not read here.
   base =
     { lib, ... }:
     {

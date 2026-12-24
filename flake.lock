@@ -2982,16 +2982,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1797938050,
-        "narHash": "sha256-g9Tfa7MnLWXi2/HKqYLzEjmqQSBYs9SsbcSK2yMgVmM=",
+        "lastModified": 1798120299,
+        "narHash": "sha256-ir0Ow5V4xn8vAEXeM2RoEP26IUb62eMEExIhZ2RXlv8=",
         "owner": "Avunu",
         "repo": "samba-nix",
-        "rev": "a7cc04eb3741d2b57f4ce2ef52a398e9dbc861d6",
+        "rev": "6bc48f32c9aa3f64ac5e51c71d4088e562479172",
         "type": "github"
       },
       "original": {
         "owner": "Avunu",
-        "ref": "v1.3.0",
+        "ref": "release",
         "repo": "samba-nix",
         "type": "github"
       }
