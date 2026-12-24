@@ -1586,7 +1586,11 @@
               _:
               bootTest ./tests/boot-attack.nix {
                 mutant = "sb-toggled-off";
-                sealEdit = builtins.replaceStrings [ "--tpm2-pcrs=7 " ] [ "--tpm2-pcrs= " ];
+                # The bind's own look at the slots it leaves would refuse this one, so that goes too.
+                sealEdit =
+                  builtins.replaceStrings
+                    [ "--tpm2-pcrs=7 " ''if [ "$(sealed_tokens "$d")" != "$(tpm_tokens "$d")" ]; then'' ]
+                    [ "--tpm2-pcrs= " "if false; then" ];
               }
             );
 
@@ -1598,7 +1602,7 @@
                 sealEdit =
                   builtins.replaceStrings
                     [ "need_unburned\n    need_own_authority_only\n" ]
-                    [ "need_unburned\n" ];
+                    [ "need_unburned\n    proof=none\n" ];
               }
             );
 
