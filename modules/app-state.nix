@@ -83,6 +83,7 @@ let
     peers = lib.mapAttrs (_: n: net.meshIp topology n) (removeAttrs topology.nodes [ nodeName ]);
     apps = lib.mapAttrs (name: a: {
       mount = mountOf name;
+      quota = a.stateQuota or null;
       # A cut-off node stops the app this long after its last heartbeat, and the stop
       # itself may take the whole kill timeout.
       fence = clusterLib.nomad.stopOnClientAfterSeconds + a.nomad.killTimeoutSeconds + 15;
@@ -105,6 +106,22 @@ let
 in
 {
   options.cluster.state = {
+    dataset = mkOption {
+      type = types.str;
+      default = "rpool/state";
+      internal = true;
+      description = ''
+        The dataset mounted at /state, for what has to know its name when it is built (an
+        app's `scratchDataset`). `cluster-state` asks the node.
+      '';
+    };
+    scratchDatasetOf = mkOption {
+      type = types.functionTo types.str;
+      readOnly = true;
+      default = name: "${cfg.dataset}/scratch/${name}";
+      defaultText = lib.literalMD "`<app>: \"rpool/state/scratch/<app>\"`";
+      description = "The name of an app's `scratchDataset`, on every node.";
+    };
     enable = mkOption {
       type = types.bool;
       default = true;

@@ -135,7 +135,7 @@ The site is not created here: `wordpress-nix site import` loads its converted da
 }
 ```
 
-- **One allocation.** PostgreSQL's data, the server's state directory (`DATA_DIR` is its `appdata/`: the bots' homes and files, and the database snapshots before each migration), and, with Incus, `/var/lib/incus` and the certificate the server uses to reach it are directories of the app's one dataset. Nothing is on JuiceFS: Incus mounts each bot's home into its computer, which a FUSE mount cannot be.
+- **One allocation.** PostgreSQL's data, the server's state directory (`DATA_DIR` is its `appdata/`: the bots' homes and files, and the database snapshots before each migration), and, with Incus, `/var/lib/incus` and the certificate the server uses to reach it are directories of the app's one dataset (with `userNamespace.enable`, `/var/lib/incus` is not: below). Nothing is on JuiceFS: Incus mounts each bot's home into its computer, which a FUSE mount cannot be.
 - **Ingress.** The tunnel's origin is the web server's unix socket (rakazo-nix's `webSocketPath`, `unix:/run/rakazo-web/web.sock`), which systemd holds, so a request that arrives while the web server restarts waits instead of failing; the connector reaches it through the `rakazo-web` group. Probed at `/api/auth/ok`. The server's own `cloudflare` option stays off: the app's tunnel is the library's.
 - **Secrets.** `<name>/env` is one env file, bind-mounted at `/run/secrets/env`, with the five names the server reads (`POSTGRES_APP_PASSWORD`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `SCREEN_PROXY_SECRET`, `SANDBOX_SUPERVISOR_TOKEN`), generated as hex and shared, so the server keeps its sessions and what it encrypted (connector tokens) on whichever node it runs. Never rotate it: `ENCRYPTION_KEY` changing makes that data unreadable. A model provider's key is not one of them; the kind has no place for one yet.
 - **Sign-in.** With `oidc.idp = "<a sambaDc app>"`, users sign in through that app's authentik and no other way: password sign-in is off, and a user's account is made at their first sign-in. `oidc.allowGroups = [ "staff" ]` limits that to those directory groups; without it, every user authentik signs in gets an account. After the deploy, `nomad job restart app-<idp>`, so authentik mounts the new client's secret. authentik reports every email address as unverified, so Rakazo's `RAKAZO_ADMIN_EMAILS` (its server admins) and its signup allowlist, which want a verified one, do not work with it. Switch it on before the first account is made: Rakazo never joins a sign-in to an existing password account by its email address.
@@ -157,7 +157,32 @@ The site is not created here: `wordpress-nix site import` loads its converted da
 
 It gives no user namespace and no `/dev/zfs`, and the instances' own isolation is the unprivileged Incus container and the kernel: AppArmor does not confine instances inside a container. The guest side (the proc and sysfs mounts Incus's nesting needs, nftables, UDP 53 and 67 on the bot bridge, `ipv6.address = none`) is the rakazo-nix module's. What no one has run: the module's own VM tests (rakazo-nix's `incus-nspawn`) put the stack and Incus in an nspawn container set up as above and start a computer in it; a real node, and a node reboot or move with Incus's state on the dataset, are not covered.
 
-A bot's code runs in an instance, in a container, whose root is effectively the node's root ([Residual risks](../security/residual-risks.md)). Put such an app on a node of its own with a constraint:
+**For people you do not trust with the node.** A bot's code runs in an instance, in a container, whose root is effectively the node's root ([Residual risks](../security/residual-risks.md)). `userNamespace.enable` changes that: the container's root is an unprivileged user of the node.
+
+```nix
+{ ... }:
+{
+  userNamespace.enable = true;
+  stateQuota = "200G";              # the database and the bots' homes, with their snapshots
+  scratchDataset.quota = "100G";    # the image and the running computers' disks
+  rakazo = {
+    hostname = "rakazo.example.com";
+    computers = {
+      provider = "incus";
+      diskGB = 20;                  # one computer's disk
+    };
+  };
+  tunnel.id = "<tunnel uuid>";
+}
+```
+
+- **Storage.** Incus then drives ZFS itself, on a dataset that is the app's on each node, `rpool/state/scratch/<app>`: a computer is a clone of the image, made in an instant, with a disk limit. ZFS shows the container that dataset and what is in it, and refuses it every other. Incus's own state is there too.
+- **What follows the app.** The database and the state directory, with the bots' homes, are replicated to every node as before. The scratch dataset is not: a computer lasts until it sleeps, and on a node the app has not run on, Incus starts empty and pulls the image again (several GB, for the first computer). A computer that was running when the app stopped, moved or died is deleted at the next start, and its bot gets a new one on the same home.
+- **Each start** also runs `container-delegate@<app>` on the node, which hands the dataset over and gives nested instances the proc, sysfs and cgroup files the kernel and LXC ask for. `journalctl -u container-delegate@<app>` says so.
+- **An app that has data.** Turning it on, or off, changes no file's owner. It takes effect at the container's next start, and the deploy that brings it cannot apply it to the one that runs: that deploy reports the app degraded until `nomad job restart app-<name>`. Computers running then are lost, their homes are not. The old Incus state stays in `/state/clients/<app>/incus` and is not used again; delete it on the node that runs the app once the bots work.
+- **Not for** an app with files on JuiceFS or with previews, which is refused.
+
+Without it, or besides it, put the app on a node of its own with a constraint:
 
 ```nix
 nomad.constraints = [

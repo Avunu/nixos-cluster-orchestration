@@ -936,6 +936,17 @@
             }
           );
 
+          # An app's container in a user namespace of its own, with a dataset it manages:
+          # into one and out again with its files whole, and what its root cannot reach.
+          checks.app-user-namespace = detach (
+            _:
+            import ./tests/app-user-namespace.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
           # Installs the real disk layout into a VM, REBOOTS it, and asserts it
           # comes back. Added after a node was bricked by a config that installed
           # cleanly and then panicked with

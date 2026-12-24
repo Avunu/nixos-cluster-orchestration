@@ -276,6 +276,57 @@ let
     };
   };
 
+  # userNamespace.enable: root in the container is `idBase` on the node. nspawn maps the
+  # container's root file system, and every bind mount below says `:idmap`, so that a file
+  # owned by root on disk is root's in the container, and the other way round: the files are
+  # as they would be without the namespace.
+  isolated = app.userNamespace.enable;
+  idBase = net.userNsIdBase app.userNamespace.slot;
+  # `mountPoint` is the rest of nspawn's --bind argument, options and all. Not a device
+  # node: any user may open these two, and /dev is not a file system that can be mapped.
+  idmapped = lib.mapAttrs (
+    guest: m:
+    m
+    // optionalAttrs (isolated && !(lib.hasPrefix "/dev/" (m.hostPath or guest))) {
+      mountPoint = "${m.mountPoint or guest}:idmap";
+    }
+  );
+
+  # scratchDataset: this node's own, outside <state>/apps, which is what is replicated
+  # (modules/app-state.nix). `zfs` in the container reads which properties there are from
+  # /sys/module/zfs, which nspawn's sysfs for a user namespace leaves out.
+  scratch = app.scratchDataset.enable;
+  scratchDataset = config.cluster.state.scratchDatasetOf n;
+  zfsMounts = optionalAttrs scratch {
+    "/dev/zfs" = {
+      hostPath = "/dev/zfs";
+      isReadOnly = false;
+    };
+  };
+
+  # What the node does for a container in a user namespace while it runs
+  # (modules/container-delegate.py): nested instances' proc, sysfs and cgroup, and the
+  # delegation of the dataset.
+  delegates = isolated && (app.incus.enable || scratch);
+  delegateUnit = "container-delegate@${n}.service";
+
+  # nixos-containers' start script makes and chmods these in the container's root file
+  # system, as the node's root and by plain paths. The container's root owns that file
+  # system: `/root` as a link to `/` had the node's own / made 0700 at the next start, and a
+  # dangling /etc/machine-id has a file made wherever it points. So a link where the script
+  # wants a directory or a file goes first. The container is down, so nothing puts it back.
+  # Not without a user namespace: that root is the node's already.
+  plainRoot = pkgs.writeShellScript "container-plain-root-${n}" ''
+    set -eu
+    root=/var/lib/nixos-containers/${n}
+    for path in "" usr usr/bin etc etc/machine-id var var/lib var/lib/private root; do
+      if [ -L "$root/$path" ]; then
+        echo "${n}: /$path in the container is a symbolic link to $(${pkgs.coreutils}/bin/readlink "$root/$path"); removing it"
+        ${pkgs.coreutils}/bin/rm -f "$root/$path"
+      fi
+    done
+  '';
+
   # incus.enable: lxcfs needs /dev/fuse, in the container and allowed by its device
   # cgroup (nspawn's DeviceAllow). The kernel modules and sysctls are the node's
   # (modules/app-container.nix).
@@ -286,8 +337,15 @@ let
     };
   };
 
-  bindMounts =
-    secretMounts // jfsMounts // localMounts // previewMounts // incusMounts // app.extraBindMounts;
+  bindMounts = idmapped (
+    secretMounts
+    // jfsMounts
+    // localMounts
+    // previewMounts
+    // incusMounts
+    // zfsMounts
+    // app.extraBindMounts
+  );
 
   # Bind-mount sources must exist before nspawn starts. tmpfiles can't order
   # after the JuiceFS service mount, so create them in ExecStartPre instead.
@@ -649,11 +707,21 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     hostBridge = if peerPort then null else "br-app";
     # Incus applies each instance's device limits with a cgroup BPF program, which
     # nspawn's seccomp filter blocks without CAP_BPF.
-    additionalCapabilities = app.additionalCapabilities ++ optional app.incus.enable "CAP_BPF";
-    allowedDevices = optional app.incus.enable {
-      node = "/dev/fuse";
-      modifier = "rwm";
-    };
+    # In a user namespace it cannot (the capability would be good for nothing there), and
+    # Incus does without.
+    additionalCapabilities =
+      app.additionalCapabilities ++ optional (app.incus.enable && !isolated) "CAP_BPF";
+    allowedDevices =
+      optional app.incus.enable {
+        node = "/dev/fuse";
+        modifier = "rwm";
+      }
+      ++ optional scratch {
+        node = "/dev/zfs";
+        modifier = "rw";
+      };
+    # The start script maps the store and the profiles for this one too.
+    privateUsers = lib.mkIf isolated idBase;
     inherit bindMounts;
     # As the guest sees it: its own profile, /nix/var/nix/profiles/per-container/<name>
     # on the host, which the agent points at the closure it built. So a deploy of the
@@ -670,7 +738,16 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     ]
     # host end vp-<iid>, container end eth0. Not `extraVeths`, which names both ends
     # the same.
-    ++ optional peerPort "--network-veth-extra=${peerIf}:eth0";
+    ++ optional peerPort "--network-veth-extra=${peerIf}:eth0"
+    ++ optionals isolated [
+      # After nixos-containers' own --private-users, which has no size and means 65536 ids:
+      # too few for instances with namespaces of their own.
+      "--private-users=${toString idBase}:${toString net.userNsIdCount}"
+      "--private-users-ownership=map"
+      # Whoever the daemon takes the container's root for, it could fill the node's store.
+      "--inaccessible=/nix/var/nix/daemon-socket/socket"
+    ]
+    ++ optional scratch "--bind-ro=/sys/module/zfs";
     config =
       { ... }:
       {
@@ -766,8 +843,12 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
     # take the host's public address on its slave, and with it the host's inbound
     # traffic. Wants, not Requires: a restart of wan-reserve (a deploy that changes
     # it) must not restart every app. ExecStartPre below refuses to start without it.
-    wants = [ "wan-reserve.service" ];
-    after = [ "wan-reserve.service" ] ++ optionals usesJfs [ jfsUnit ];
+    wants = [ "wan-reserve.service" ] ++ optional delegates delegateUnit;
+    after = [
+      "wan-reserve.service"
+    ]
+    ++ optionals usesJfs [ jfsUnit ]
+    ++ optional delegates delegateUnit;
     bindsTo = optionals usesJfs [ jfsUnit ];
     serviceConfig = {
       ExecStartPre = [
@@ -778,6 +859,7 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
         # does not stop this unit from starting when it failed half-way.
         "${config.systemd.package}/bin/systemctl is-active --quiet wan-reserve.service"
       ]
+      ++ optional isolated plainRoot
       ++ optional (
         bindSources != [ ]
       ) "${pkgs.coreutils}/bin/mkdir -p ${lib.escapeShellArgs bindSources}";
@@ -832,6 +914,58 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStart = secretsRecord;
+    };
+  };
+
+  # Before the container, which waits for what this gives it while it boots, and so after
+  # it on the way down: the container unmounts what is on the dataset itself. A unit of its
+  # own because container@'s own processes may not open /dev/zfs as the host's root
+  # (modules/app-state.nix), and because it outlives a guest's reboot.
+  systemd.services."container-delegate@${n}" = lib.mkIf delegates {
+    description = "What container@${n} is given beyond its user namespace";
+    partOf = [ "container@${n}.service" ];
+    after = optional stateful "cluster-state-hold@${n}.service";
+    restartIfChanged = false;
+    path = [
+      config.boot.zfs.package
+      config.systemd.package
+      pkgs.coreutils
+    ];
+    serviceConfig = {
+      Type = "exec";
+      ExecStartPre = optional scratch (
+        pkgs.writeShellScript "scratch-dataset-${n}" ''
+          set -eu
+          d=${lib.escapeShellArg scratchDataset}
+          group=''${d%/*}
+          have() { zfs list -H -o name "$1" >/dev/null 2>&1; }
+          have "$group" || zfs create -o mountpoint=none -o canmount=off -o com.sun:auto-snapshot=false "$group"
+          # zoned: the node never mounts it, or anything the app makes in it, whatever
+          # mountpoint the app gives that.
+          have "$d" || zfs create -o mountpoint=none -o zoned=on "$d"
+          # The app may not change these three on this dataset (ZFS refuses a namespace the
+          # properties of the dataset it was handed). The counts bound the pool's metadata.
+          zfs set quota=${lib.escapeShellArg app.scratchDataset.quota} filesystem_limit=10000 snapshot_limit=10000 "$d"
+        ''
+      );
+      ExecStart = lib.escapeShellArgs (
+        [
+          "${pkgs.python3}/bin/python3"
+          "-I"
+          "${../modules/container-delegate.py}"
+          n
+          (toString idBase)
+        ]
+        ++ optional app.incus.enable "--nesting"
+        ++ optionals scratch [
+          "--dataset"
+          scratchDataset
+        ]
+      );
+      Restart = "on-failure";
+      RestartSec = 1;
+      # `zfs unzone` at the end is quick; the container's own stop is waited for before.
+      TimeoutStopSec = 60;
     };
   };
 

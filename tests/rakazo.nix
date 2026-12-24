@@ -43,6 +43,25 @@ let
     }
   ];
 
+  # In a user namespace of its own, where Incus drives a ZFS dataset itself.
+  isolated = extended [ { clusterApps.demo-rakazo.userNamespace.enable = true; } ];
+  isoContainer = isolated.containers.demo-rakazo;
+  isoIncus = isoContainer.config.services.rakazo.server.computers.incus;
+  isoUnit = isolated.systemd.services."container-delegate@demo-rakazo";
+  idBase = toString isoContainer.privateUsers;
+  # A dataset without the namespace that confines it.
+  bareScratch = extended [ { clusterApps.demo-rakazo.scratchDataset.enable = lib.mkForce true; } ];
+  sameSlot = extended [
+    {
+      clusterApps = lib.genAttrs [ "demo-rakazo" "demo-idm" ] (_: {
+        userNamespace = {
+          enable = true;
+          slot = 7;
+        };
+      });
+    }
+  ];
+
   messages = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
   refuses = cfg: needle: lib.any (lib.hasInfix needle) (messages cfg);
   job = cfg: lib.head cfg.system.build.nomadJobSpecs.demo-rakazo.Job.TaskGroups;
@@ -204,6 +223,48 @@ let
         && !(lib.elem "CAP_SYS_ADMIN" container.additionalCapabilities)
         && !(lib.elem "all" container.additionalCapabilities)
         && container.privateNetwork;
+    }
+    {
+      name = "userNamespace.enable: a range of ids of the app's own, every mount id-mapped, no CAP_BPF, no Nix daemon";
+      ok =
+        messages isolated == messages c
+        && isoContainer.privateUsers >= 536870912
+        && isoContainer.privateUsers + 1048576 <= 2147483648
+        && lib.elem "--private-users=${idBase}:1048576" isoContainer.extraFlags
+        && lib.elem "--private-users-ownership=map" isoContainer.extraFlags
+        && lib.elem "--inaccessible=/nix/var/nix/daemon-socket/socket" isoContainer.extraFlags
+        && isoContainer.additionalCapabilities == [ ]
+        && lib.all (m: (lib.hasPrefix "/dev/" m.hostPath) != (lib.hasSuffix ":idmap" m.mountPoint)) (
+          lib.attrValues isoContainer.bindMounts
+        )
+        && !(lib.isInt container.privateUsers)
+        && !(lib.any (lib.hasPrefix "--private-users") container.extraFlags);
+    }
+    {
+      name = "and with it Incus drives ZFS, on this node's dataset for the app, which is not the replicated one";
+      ok =
+        isoIncus.storage.driver == "zfs"
+        && isoIncus.storage.dataset == "rpool/state/scratch/demo-rakazo"
+        && isoIncus.storage.computerDiskSize == "20GiB"
+        && isoIncus.userNamespace.enable
+        && isoIncus.userNamespace.idCount == 1048576
+        && !(isolated.clusterApps.demo-rakazo.localState ? "/var/lib/incus")
+        && isolated.clusterApps.demo-rakazo.localState ? "/var/lib/rakazo"
+        && lib.elem "/dev/zfs" (map (d: d.node) isoContainer.allowedDevices)
+        && lib.elem "--bind-ro=/sys/module/zfs" isoContainer.extraFlags
+        && lib.hasInfix "--nesting" isoUnit.serviceConfig.ExecStart
+        && lib.hasInfix "rpool/state/scratch/demo-rakazo" isoUnit.serviceConfig.ExecStart
+        &&
+          lib.elem "container-delegate@demo-rakazo.service"
+            isolated.systemd.services."container@demo-rakazo".after
+        && !isoUnit.restartIfChanged;
+    }
+    {
+      name = "/dev/zfs without a user namespace is refused, and so are two apps with the same ids";
+      ok =
+        refuses bareScratch "scratchDataset.enable needs userNamespace.enable"
+        && refuses sameSlot "would have the same user ids on the node"
+        && !(refuses isolated "would have the same user ids on the node");
     }
     {
       name = "an app that did not ask for incus.enable keeps nspawn's defaults, whatever its neighbour has";

@@ -362,19 +362,80 @@ let
               - `/dev/fuse`, allowed (`rwm`) and bound in: Incus's lxcfs needs it.
               - `CAP_BPF` in the container's bounding set: Incus applies each instance's
                 device limits with a cgroup BPF program, which nspawn's seccomp filter
-                blocks without it.
+                blocks without it. Not with `userNamespace.enable`, where Incus uses none.
               - On EVERY node, since Nomad places the app on any of them: the kernel
                 modules Incus's bridge, NAT and lxcfs need (a container cannot load
                 them), Incus's own sysctls, and `br_netfilter` kept out, which would
                 send an instance's DHCP request through the container's firewall as
                 connection-tracking-invalid.
 
-              It adds no user namespace and no access to /dev/zfs. Root in an app
-              container is effectively root on its node whether or not this is on
-              (docs/security/residual-risks.md), so an app that runs
-              code of its users' belongs on a node of its own: `nomad.constraints`.
+              It adds no user namespace and no access to /dev/zfs. Without
+              `userNamespace.enable`, root in an app container is effectively root on its
+              node whether or not this is on (docs/security/residual-risks.md): an app that
+              runs code of its users' wants that on, or a node of its own
+              (`nomad.constraints`).
             '';
           };
+        };
+        userNamespace = {
+          enable = mkOption {
+            type = types.bool;
+            default = false;
+            description = ''
+              Run the app's container in a user namespace of its own, so that root in it is
+              an unprivileged user of the node. Without one, it is in effect the node's
+              root (docs/security/residual-risks.md). For an app that runs code its operator
+              does not trust, such as a client's.
+
+              Every bind mount is id-mapped, so files on disk keep the owners they have
+              without it: it can be turned on and off for an app that has data. The node's
+              Nix daemon is not reachable from the container. With `incus.enable` it needs no
+              `CAP_BPF`, and the node mounts what nested instances need.
+
+              Refused with files on JuiceFS, which cannot be id-mapped, and with previews.
+              Takes effect when the container starts: `nomad job restart app-<name>`.
+            '';
+          };
+          slot = mkOption {
+            type = types.ints.between 0 1023;
+            default = clusterLib.net.userNsSlot name;
+            defaultText = lib.literalMD "from the app's name";
+            description = ''
+              Which range of the node's user ids the container has. No two apps may have the
+              same. Set it only when an assertion says two names collide.
+            '';
+          };
+        };
+        scratchDataset = {
+          enable = mkOption {
+            type = types.bool;
+            default = false;
+            description = ''
+              A ZFS dataset the app manages itself, with `zfs` inside its container: it may
+              make, snapshot, clone and destroy what is in it, and see and touch no other
+              dataset. Needs `userNamespace.enable`, which is what confines it.
+
+              Each node has its own, named by `cluster.state.scratchDatasetOf`. It is not
+              replicated, not backed up, and not moved with the app: for what can be made
+              again, such as an Incus storage pool. What must follow the app is `localState`.
+            '';
+          };
+          quota = mkOption {
+            type = types.str;
+            default = "100G";
+            description = "The most it may hold, snapshots included. The app cannot raise it.";
+          };
+        };
+        stateQuota = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "200G";
+          description = ''
+            The most the app's `localState` may hold on the node it runs on, the snapshots
+            of the last days included (`cluster.state.keep`), so that one app cannot fill the
+            pool every app is on. An app at its quota cannot write, and deleting files frees
+            space only as the snapshots that hold them expire: leave room. `null` is no limit.
+          '';
         };
         startTimeout = mkOption {
           type = types.str;
@@ -784,6 +845,46 @@ in
             + " boot.kernelModules.";
         }
         ++ lib.concatMap (f: f.assertions or [ ]) frags
+        ++ (
+          let
+            isolated = lib.filterAttrs (_: a: a.userNamespace.enable) config.clusterApps;
+            clash = clusterLib.net.duplicates (lib.mapAttrsToList (_: a: a.userNamespace.slot) isolated);
+          in
+          lib.optional (clash != [ ]) {
+            assertion = false;
+            message =
+              "clusterApps: "
+              + lib.concatStringsSep ", " (
+                lib.attrNames (lib.filterAttrs (_: a: lib.elem a.userNamespace.slot clash) isolated)
+              )
+              + " would have the same user ids on the node (userNamespace.slot), so one's root could"
+              + " reach the other's processes. Give one of them another slot.";
+          }
+        )
+        ++ lib.concatLists (
+          lib.mapAttrsToList (n: a: [
+            {
+              assertion = a.userNamespace.enable -> a.juicefsPaths == { };
+              message =
+                "clusterApps.${n}: userNamespace.enable with juicefsPaths. JuiceFS is a FUSE mount,"
+                + " which cannot be id-mapped into the container. Keep the files in localState.";
+            }
+            {
+              assertion = a.userNamespace.enable -> a.preview.slots == 0 && a.preview.of == null;
+              message = "clusterApps.${n}: userNamespace.enable has no previews (preview.slots must be 0).";
+            }
+            {
+              assertion = a.scratchDataset.enable -> a.userNamespace.enable;
+              message =
+                "clusterApps.${n}: scratchDataset.enable needs userNamespace.enable. Without a user"
+                + " namespace, the /dev/zfs it gives the container controls every pool of the node.";
+            }
+            {
+              assertion = a.scratchDataset.enable -> config.cluster.state.enable;
+              message = "clusterApps.${n}: scratchDataset.enable needs /state on ZFS (cluster.state.enable).";
+            }
+          ]) config.clusterApps
+        )
         ++ lib.mapAttrsToList (n: a: {
           assertion = a.homeNode == null;
           message =

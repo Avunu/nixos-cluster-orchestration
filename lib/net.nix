@@ -295,7 +295,18 @@ rec {
   # link): the bridge's output chain lets it reach only that app's own port.
   ingressInMark = 65537;
   # Host number h in a node's app subnet (a /24, as appBridgeCidr says).
-  appHostIp = node: h: lib.concatStringsSep "." (lib.take 3 (lib.splitString "." node.appBridgeIp) ++ [ (toString h) ]);
+  appHostIp =
+    node: h:
+    lib.concatStringsSep "." (lib.take 3 (lib.splitString "." node.appBridgeIp) ++ [ (toString h) ]);
+
+  # ── user namespaces (clusterApps.<name>.userNamespace) ──────────────────────
+  # The host ids an app's container has as its 0 and up: a range of its own, from the
+  # app's name, so that it is the same on every node (what the app writes in its scratch
+  # dataset is owned by them). 1024 ranges of 2^20 ids, from 2^29: below 2^31, and above
+  # every account, DynamicUser and subordinate range NixOS hands out.
+  userNsIdCount = 1048576;
+  userNsSlot = name: lib.mod (lib.fromHexString (gua6Iid name)) 1024;
+  userNsIdBase = slot: 536870912 + slot * userNsIdCount;
 
   # ::0 is the Subnet-Router anycast address (RFC 4291 2.6.1) and ::1 is the
   # host itself, so neither may be handed to a container.
@@ -488,7 +499,10 @@ rec {
   # VLAN on it.
   egressParent =
     node: block:
-    if (block.vlan or null) == null then node.vrackInterface else vlanChild node.vrackInterface block.vlan;
+    if (block.vlan or null) == null then
+      node.vrackInterface
+    else
+      vlanChild node.vrackInterface block.vlan;
 
   # ── Reserved IPv6 addresses (clusterApps.<n>.network.egressIPv6) ──────────
   # The same for IPv6: an address from an IPv6 block on the vRack segment, held by

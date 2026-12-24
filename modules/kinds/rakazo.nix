@@ -38,9 +38,12 @@
 # Bot computers. `computers.provider = "incus"` runs each bot's computer as an
 # unprivileged Incus container inside the app's own. That needs what the generic
 # `incus.enable` option gives the container and the nodes (modules/app-container.nix),
-# and the kind turns it on. It adds no isolation: root in an app container is effectively
-# root on its node (docs/security/residual-risks.md), so an app that
-# runs its users' code belongs on a node of its own (`nomad.constraints`).
+# and the kind turns it on. By itself it adds no isolation: root in an app container is
+# effectively root on its node (docs/security/residual-risks.md). `userNamespace.enable` on
+# the app makes that root an unprivileged user, and Incus then drives ZFS itself, on the
+# app's scratchDataset: each computer a clone of the image with a disk limit. Computers are
+# ephemeral (one that sleeps is deleted, and its home, in the state directory, stays), so
+# nothing on that dataset has to follow the app to another node.
 #
 # What this asks of rakazo-nix: nixosModules.server, with services.rakazo.server's
 # secretsFile, publicUrl, webSocketPath, signups, units.api.credentials, computers.provider,
@@ -50,6 +53,7 @@
   lib,
   pkgs,
   config,
+  clusterLib,
   ...
 }:
 let
@@ -106,6 +110,15 @@ let
           default = 2048;
           description = "Memory limit of one bot computer, and what each adds to the app's `resources.memoryMB`.";
         };
+        diskGB = mkOption {
+          type = types.ints.positive;
+          default = 20;
+          description = ''
+            Disk limit of one bot computer's root disk, with the app's `userNamespace.enable`.
+            Its home is not on it (`stateQuota` limits that), and it is gone when the computer
+            sleeps.
+          '';
+        };
       };
       settings = mkOption {
         type = types.attrsOf (
@@ -137,6 +150,7 @@ let
   };
 
   hostApps = config.clusterApps;
+  hostConfig = config;
 
   # Not the preview slots (which the kind refuses anyway).
   apps = lib.filterAttrs (_: a: a.rakazo != null && a.preview.of == null) config.clusterApps;
@@ -150,6 +164,9 @@ in
           o = config.rakazo;
           pv = config.preview;
           incus = o.computers.provider == "incus";
+          # Incus on a dataset of its own (scratchDataset), which only a user namespace makes
+          # safe. Its state goes there with its pool: neither is any use without the other.
+          delegated = incus && config.userNamespace.enable;
           sso = config.oidc != null;
           authHost = hostApps.${config.oidc.idp}.sambaDc.authentik.hostname;
         in
@@ -189,7 +206,21 @@ in
                   inherit (o.computers) provider;
                 }
                 // lib.optionalAttrs incus {
-                  incus.settings."limits.containers" = o.computers.max;
+                  incus = {
+                    settings."limits.containers" = o.computers.max;
+                  }
+                  // lib.optionalAttrs delegated {
+                    userNamespace = {
+                      enable = true;
+                      idCount = clusterLib.net.userNsIdCount;
+                    };
+                    storage = {
+                      driver = "zfs";
+                      dataset = hostConfig.cluster.state.scratchDatasetOf name;
+                      computerDiskSize = "${toString o.computers.diskGB}GiB";
+                      zfsPackage = hostConfig.boot.zfs.package;
+                    };
+                  };
                 };
                 computer.memory = "${toString o.computers.memoryMB}m";
                 settings = lib.mkMerge [
@@ -219,8 +250,10 @@ in
               "/var/lib/rakazo" = "${pv.stateRoot}/clients/${pv.base}/rakazo";
             }
             // lib.optionalAttrs incus {
-              "/var/lib/incus" = "${pv.stateRoot}/clients/${pv.base}/incus";
               "/var/lib/rakazo-incus" = "${pv.stateRoot}/clients/${pv.base}/rakazo-incus";
+            }
+            // lib.optionalAttrs (incus && !delegated) {
+              "/var/lib/incus" = "${pv.stateRoot}/clients/${pv.base}/incus";
             };
 
             secrets = {
@@ -235,6 +268,7 @@ in
             };
 
             incus.enable = lib.mkDefault incus;
+            scratchDataset.enable = delegated;
 
             backup = {
               # The database is dumped. What the snapshot adds is the state directory:

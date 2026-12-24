@@ -27,6 +27,7 @@
 #     restoring nor on another, and a restore that fails leaves the state as it was;
 #   - a directory from before datasets is adopted where it is, and refused elsewhere;
 #   - a new app is not started empty while a node that might hold it is silent;
+#   - an app's stateQuota is a wall where it runs, and not in the way of a replica;
 #   - `cluster-state held` names the app on the node that runs it, and on no other; and on
 #     the node that released it, until another node has its release snapshot: the node
 #     Nomad placed it on, however late, or, with it placed nowhere, any;
@@ -76,6 +77,10 @@ let
                 type = lib.types.attrsOf lib.types.str;
                 default = { };
               };
+              stateQuota = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+              };
               nomad.killTimeoutSeconds = lib.mkOption {
                 type = lib.types.int;
                 default = 5;
@@ -124,6 +129,7 @@ let
     boot.enableContainers = false;
 
     clusterApps.demo.localState."/var/lib/demo" = "/state/clients/demo/data";
+    clusterApps.demo.stateQuota = "400M";
     clusterApps.old.localState."/var/lib/old" = "/state/clients/old/data";
     clusterApps.fresh.localState."/var/lib/fresh" = "/state/clients/fresh/data";
     systemd.services."container@demo" = app "demo";
@@ -254,6 +260,12 @@ pkgs.testers.runNixOSTest {
         assert a.succeed("cluster-state orphans").strip() == ""
         a.succeed(f"zfs list -H -t snapshot -o name {released}")
         a.fail("journalctl -u cluster-state-replicate.service | grep -q 'set aside'")
+
+    with subtest("stateQuota is in force where the app runs, and never on a replica"):
+        assert prop(b, "quota") == "400M"
+        assert prop(a, "quota") == "none" and prop(c, "quota") == "none", (prop(a, "quota"), prop(c, "quota"))
+        b.fail("head -c 500M /dev/urandom > /state/clients/demo/data/toomuch")
+        b.succeed("rm -f /state/clients/demo/data/toomuch; sync")
 
     with subtest("a released app is held where it stopped until another node has its release snapshot"):
         # What `avc boot reboot` waits on after a drain. A release only marks the copy:
