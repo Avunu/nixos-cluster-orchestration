@@ -2110,7 +2110,7 @@ let
           # The core's copy, which the posture's own message would otherwise stand in for.
           (refuses "the core refuses Lanzaboote off" (secureWith [
             { boot.lanzaboote.enable = lib.mkForce false; }
-          ]) "cluster.boot: boot.lanzaboote.enable must stay on")
+          ]) "nixosCommon.bootSecurity: boot.lanzaboote.enable must stay on")
           # Two devices, so the count clause holds and only the name does not.
           (refuses "the core refuses a LUKS device outside the crypt- names" (secureWith [
             {
@@ -2119,7 +2119,7 @@ let
                 other.device = "/dev/sdz";
               };
             }
-          ]) "cluster.boot: needs at least two LUKS devices, each named crypt-*")
+          ]) "nixosCommon.bootSecurity: needs at least one LUKS device, each named crypt-*")
         ]
         (sharing (secureWith [ { disko.devices = lib.mkForce plainLayout; } ]) [
           [
@@ -2263,11 +2263,11 @@ let
           [
             [
               "the core refuses a leg without the TPM option"
-              "cluster.boot: every LUKS device needs tpm2-device=auto"
+              "nixosCommon.bootSecurity: every LUKS device needs tpm2-device=auto"
             ]
             [
               "the core refuses an initrd without TPM support"
-              "cluster.boot: boot.initrd.systemd.tpm2.enable must stay on"
+              "nixosCommon.bootSecurity: boot.initrd.systemd.tpm2.enable must stay on"
             ]
             [
               "the core refuses LUKS devices that are too few or misnamed"
@@ -2275,27 +2275,27 @@ let
             ]
             [
               "the core refuses a wider zfs scan"
-              "cluster.boot: zfs must scan only /dev/mapper"
+              "nixosCommon.bootSecurity: zfs must scan only /dev/mapper"
             ]
             [
               "the core refuses plaintext swap"
-              "cluster.boot: every swap device needs randomEncryption"
+              "nixosCommon.bootSecurity: every swap device needs randomEncryption"
             ]
             [
               "the core refuses an emergencyAccess that is not a hash"
-              "cluster.boot: initrd emergencyAccess has to be a crypt(3) hash"
+              "nixosCommon.bootSecurity: initrd emergencyAccess has to be a crypt(3) hash"
             ]
             [
               "the core refuses the boot menu's editor"
-              "cluster.boot: the boot menu's editor grants root"
+              "nixosCommon.bootSecurity: the boot menu's editor grants root"
             ]
             [
               "the core refuses NVRAM writes"
-              "cluster.boot: no NVRAM writes"
+              "nixosCommon.bootSecurity: no NVRAM writes"
             ]
             [
               "the core refuses keeping initrd addresses"
-              "cluster.boot: flushBeforeStage2 has to stay on"
+              "nixosCommon.bootSecurity: flushBeforeStage2 has to stay on"
             ]
           ]
         )
@@ -2335,7 +2335,7 @@ let
             ]
             [
               "the core refuses to run without the initrd's NIC drivers"
-              "cluster.boot: network.kernelModules must be set"
+              "nixosCommon.bootSecurity: initrdSsh.network.kernelModules must be set"
             ]
             [
               "no auditUrl"

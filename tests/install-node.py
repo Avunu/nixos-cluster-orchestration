@@ -286,7 +286,7 @@ def main():
     prompt = next_prompt(target, 0, timeout=180)
     unlocked = wait_stage2(target, 20) if prompt is None else False
     control("another-tpm-does-not-unlock", prompt is not None and not unlocked, f"prompt at {prompt}, stage 2 without typing: {unlocked}")
-    booted = type_until_stage2(target, serial(), after=prompt or 0)
+    booted = type_until_stage2(target, serial())
     opened = tpm_opened_legs() if booted else None
     status = pool_status() if booted else ""
     control(
