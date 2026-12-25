@@ -6,7 +6,7 @@ order: 0
 
 A NixOS module library for running application containers on a small cluster of bare-metal machines: `systemd-nspawn` containers, started and stopped by HashiCorp Nomad, sharing state through an encrypted JuiceFS volume, each reaching the internet through its own outbound Cloudflare Tunnel. Every node's disks are encrypted and unlock unattended only into the node's own signed boot.
 
-There is no Kubernetes, image registry or load balancer. Each node compiles its own closure locally from a flake, Nomad only turns pre-built dormant containers on and off, and no inbound port is opened for any application but the few one declares on its reserved address ([Inbound ports on a reserved address](architecture.md#inbound-ports-on-a-reserved-address)).
+There is no Kubernetes, image registry or load balancer. Each node compiles its own closure locally from a flake, Nomad only turns pre-built dormant containers on and off, and no inbound port is opened for any application but the few one declares on public addresses of its own ([Inbound ports](architecture.md#inbound-ports)).
 
 This repository holds no site's details. You keep your topology, apps and encrypted secrets in your own private flake, which calls [`lib.mkCluster`](reference/interface.md). Start one from the template:
 

@@ -211,7 +211,8 @@ def make_plan(ctx: Ctx, cloud: dict[str, Any]) -> tuple[Path, dict[str, str], di
             hints.append(
                 "If OVH answered `This call has not been granted`, `cloud-ovh/consumer-key` lacks the API v2 "
                 "routes the buckets are managed with: it needs GET, POST, PUT and DELETE on "
-                "/publicCloud/project/<project>/* as well as /cloud/project/<project>/*."
+                "/publicCloud/project/<project>/* as well as /cloud/project/<project>/*. For an address's "
+                "reverse name (ovh_ip_reverse) it needs them on /ip/* too."
             )
         if "minio" in providers:
             hints.append(

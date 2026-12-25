@@ -41,16 +41,16 @@
   privateServices = "10.21.0.0/24";
 
   # Public IPv4 blocks routed to the vRack, for apps that must reach an API from an
-  # address registered with it (clusterApps.<n>.network.egressIPv4): whichever node runs
+  # address registered with it (clusterApps.<n>.network.publicIPv4): whichever node runs
   # such an app holds its address. As the provider gave the block; OVH's gateway is its
   # penultimate address. `vlan`: null when it arrives untagged on the trunk.
-  # egressBlocks.vrack = {
+  # publicBlocks.vrack = {
   #   cidr = "203.0.113.0/29";
   #   gateway = "203.0.113.6";
   # };
-  # An IPv6 block, for an app's AAAA address (clusterApps.<n>.network.egressIPv6), is
+  # An IPv6 block, for an app's AAAA address (clusterApps.<n>.network.publicIPv6), is
   # the part of it on the vRack segment: of OVH's /56, the first /64, gateway ::1.
-  # egressBlocks.vrack6 = {
+  # publicBlocks.vrack6 = {
   #   cidr = "2001:db8:e::/64";
   #   gateway = "2001:db8:e::1";
   # };

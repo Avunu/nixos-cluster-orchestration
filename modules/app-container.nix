@@ -529,6 +529,25 @@ let
             '';
           };
         };
+        dns = mkOption {
+          type = types.listOf clusterLib.dns.recordType;
+          default = [ ];
+          example = lib.literalExpression ''
+            [
+              {
+                name = "shop.example.com";
+                type = "TXT";
+                content = "google-site-verification=…";
+              }
+            ]
+          '';
+          description = ''
+            DNS records the app needs besides its hostnames', which are made already (a
+            CNAME for each on the tunnel, A and AAAA for `network.publicHostnames`).
+            `avc cloud` makes them in the zones of `topology.cloud.cloudflare.zones`, and
+            leaves a name that is in use alone (lib/dns.nix). A kind adds its own.
+          '';
+        };
         backup = mkOption {
           type = import ../lib/app-backup-type.nix { inherit lib; };
           default = { };

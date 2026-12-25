@@ -561,7 +561,11 @@ let
           allowedTCPPorts = [ ];
           allowedUDPPorts = [ ];
         };
-        interfaces.eth0.allowedTCPPorts = app.network.ingressPorts;
+        interfaces.eth0 = {
+          allowedTCPPorts = app.network.ingressPorts;
+          allowedUDPPorts = app.network.ingressUDPPorts;
+          allowedUDPPortRanges = app.network.ingressUDPPortRanges;
+        };
       };
     };
 
@@ -571,11 +575,11 @@ let
         {
           matchConfig.Name = "eth0"; # container init renames host0 -> eth0
         }
-        # network.egressIPv6: the app's ULA on br-app, and its IPv6 default route through
+        # network.publicIPv6: the app's ULA on br-app, and its IPv6 default route through
         # the host, which sends it from the reserved address while it holds that, and
         # from the node's own otherwise (modules/overlay-network.nix). Ahead of the WAN
         # link's default route (its metric, below).
-        (lib.mkIf (app.network.egressIPv6 != null) {
+        (lib.mkIf (app.network.publicIPv6 != null) {
           address = [ "${net.appUla6 node n}/64" ];
           routes = [ { Gateway = net.appUla6Gw node; } ];
           networkConfig.IPv6AcceptRA = false;
@@ -623,7 +627,7 @@ let
             }
             # Behind eth0's default route (networkd's 1024) for an app with a reserved
             # IPv6 address, whose IPv6 the host routes.
-            // lib.optionalAttrs (app.network.egressIPv6 != null) { Metric = 2048; }
+            // lib.optionalAttrs (app.network.publicIPv6 != null) { Metric = 2048; }
           )
         ];
         # The gateway's MAC, pinned: a permanent neighbour entry, which no neighbour

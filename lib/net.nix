@@ -477,10 +477,28 @@ rec {
   # A block of either family: an IPv6 one has colons.
   isCidr6 = cidr: builtins.isString cidr && lib.hasInfix ":" cidr;
 
-  # ── Reserved egress addresses (clusterApps.<n>.network.egressIPv4) ───────
+  # ── Public addresses of an app's own (clusterApps.<n>.network.publicIPv4) ──
+  # The blocks they come from. `egressBlocks` is the name this had before the addresses
+  # took inbound ports too; still read, with a warning (modules/overlay-network.nix).
+  publicBlocks = topology: (topology.egressBlocks or { }) // (topology.publicBlocks or { });
+  # What an app opens to the internet, by protocol, as nftables set elements: [ ] for a
+  # protocol it opens nothing of.
+  ingressSets =
+    a:
+    lib.filterAttrs (_: xs: xs != [ ]) {
+      tcp = map toString (lib.unique (a.ingressPorts or [ ]));
+      udp =
+        map toString (lib.unique (a.ingressUDPPorts or [ ]))
+        ++ map (r: "${toString r.from}-${toString r.to}") (a.ingressUDPPortRanges or [ ]);
+    };
+  hasIngress = a: ingressSets a != { };
+  #
+  # The names below keep `egress`: they are the names of links, tables and units on the
+  # running nodes, and a node that renamed one would drop the address to do it.
+  #
   # An app with one leaves for the internet over IPv4 from that address, wherever
   # Nomad puts it: an address from a public block the provider routes to the vRack
-  # (topology.egressBlocks), held by whichever node runs the app
+  # (topology.publicBlocks), held by whichever node runs the app
   # (modules/overlay-network.nix).
   #
   # The host's link that holds the address while the app runs here: an ipvlan slave
@@ -504,7 +522,7 @@ rec {
     else
       vlanChild node.vrackInterface block.vlan;
 
-  # ── Reserved IPv6 addresses (clusterApps.<n>.network.egressIPv6) ──────────
+  # ── Reserved IPv6 addresses (clusterApps.<n>.network.publicIPv6) ──────────
   # The same for IPv6: an address from an IPv6 block on the vRack segment, held by
   # whichever node runs the app, on a holder link of its own, since the two
   # addresses are claimed and released apart. Its routes go in the same table number

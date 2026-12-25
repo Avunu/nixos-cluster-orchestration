@@ -32,9 +32,11 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `wordpress` | `package`, `domain`, `extraDomains`, `stagingDomain`, `profile`, `settings`, `media`, `devRestore`, `devRestoreRecipients`, `access.adminPaths`, `applicationPasswords` | A Bedrock site ([WordPress](#wordpress)): wordpress-nix's FrankenPHP on a socket serving the site's Composer-built tree, read-only in the store; local MariaDB; uploads on JuiceFS; its salts and its S3 and mail secret; every hostname routed from the first deploy; the nightly media mirror and the dev-restore dump, encrypted to a post-quantum age recipient, from the host. |
 | `rakazo` | `hostname`, `loginName`, `computers.provider`, `computers.max`, `computers.memoryMB`, `settings`, `package` | A [Rakazo](https://github.com/Avunu/rakazo-nix) server ([Rakazo](#rakazo)): rakazo-nix's api, worker and web, the web on a unix socket, a local PostgreSQL 18, one secret (the env file the server reads), the tunnel to that socket, signups off, no preview, and with `computers.provider = "incus"` each bot's computer as an unprivileged Incus container inside the app's own. |
 | `autocraft` | `hostname`, `homeOwner`, `operators`, `trackedRepos`, `defaultSwitches`, `repoSwitches`, `pipeline`, `mention`, `settings`, `package`, `repoStatus` | An [AutoCraft](https://github.com/Avunu/autocraft-nix) server ([AutoCraft](#autocraft)): triage and review of a GitHub organization's issues and pull requests, with autocraft-nix's dashboard, runner and periodic sync over SQLite in the app's dataset, the tunnel to the dashboard on the container's loopback, a generated session key and the GitHub App's values as asked-for secrets, review only by default, no preview, and optionally a repo status page behind Cloudflare Access. |
-| `stalwart` | `hostname`, `domains`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, the web UI and JMAP on the tunnel, no preview. |
+| `asterisk` | `hostname`, `trunk`, `ringGroups`, `record`, `countryCode`, `international`, `emergencyNumbers`, `maxOutboundCalls`, `ringSeconds`, `rtpPorts`, `dialplan`, `acmeEmail`, `package`, with `oidc.idp` | A [telephone system](#telephones) for the directory's users, on Asterisk, with public addresses of its own: an extension and a voicemail box per user who declares one, a SIP trunk, and a read-only API for voicemail, recordings and the call log. No preview. |
+| `vaultwarden` | `hostname`, `config`, with `oidc.idp` | A [password manager](#passwords) for the directory's users: nixpkgs' Vaultwarden on the tunnel, single sign-on the only way in, SQLite in the app's dataset, no preview. |
+| `stalwart` | `hostname`, `domains`, `delivery`, `direct`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, or both directly on public addresses of its own, no preview. |
 
-The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix), [rakazo-nix](https://github.com/Avunu/rakazo-nix) and [autocraft-nix](https://github.com/Avunu/autocraft-nix). Your project flake supplies the `package`, except for `rakazo` and `autocraft`, which build their own, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
+The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix), [rakazo-nix](https://github.com/Avunu/rakazo-nix) and [autocraft-nix](https://github.com/Avunu/autocraft-nix). Your project flake supplies the `package`, except for `rakazo` and `autocraft`, which build their own, `asterisk` and `vaultwarden`, which run nixpkgs' packages and modules, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
 Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a sambaDc app>"; redirectUris = [ ... ]; }` makes any app a client of that directory's authentik. `e2e` runs the project's [browser tests](#browser-tests) on a timer (the `odoo` kind). `enable = false;` keeps a file without deploying it.
 
@@ -233,7 +235,7 @@ That keeps this app on `node4` (and gives up its failover: its state is still re
 
 ## Mail
 
-The `stalwart` kind is a mail server that, like every app, opens no port: mail comes in and goes out through Cloudflare.
+The `stalwart` kind is a mail server. With `delivery = "relay"`, the default, it opens no port, like any other app: mail comes in and goes out through Cloudflare. With `delivery = "direct"` it is an ordinary mail server on public addresses of its own ([below](#mail-without-a-relay)).
 
 ```nix
 # apps/mail.nix
@@ -262,11 +264,121 @@ The `stalwart` kind is a mail server that, like every app, opens no port: mail c
 
 - **In.** The domains' MX is Cloudflare Email Routing, routed to the [Cloudflare email relay](https://docs.avunu.net/cloudflare-email/). The relay stores each message and pushes it, signed, to `https://<hostname>/inbound/<relay-key>`. In the container, [cloudflare-email-lmtp](https://docs.avunu.net/cloudflare-email/docs/adapters/mail-servers/) checks the signature and hands the message to Stalwart over LMTP on loopback. Give the relay's tenant `"platform": "lmtp"`, the app's domains, that inbound URL, and the app's `relay-secret` as its secret: `avc secrets reveal <app>/relay-key` and `avc secrets reveal <app>/relay-secret` print them.
 - **Out.** Mail for any domain that is not local goes to `smtp.mx.cloudflare.net:465` with the API token the app's `<app>-email` generator asks for (Email Sending: Edit). Cloudflare signs it, so Stalwart signs nothing. Each domain has to be onboarded for Email Sending, and Cloudflare's daily quota and 50 recipients per message apply.
-- **Clients.** The web UI, JMAP, CalDAV and CardDAV are on the tunnel at `hostname`. IMAP and SMTP submission are not, because a tunnel carries HTTP only. `plan` can add listeners for them, but they stay unreachable until the cluster can give an app an inbound port ([#70](https://github.com/Avunu/nixos-cluster-orchestration/issues/70)).
+- **Clients.** The web UI, JMAP, CalDAV and CardDAV are on the tunnel at `hostname`. IMAP and SMTP submission are not, because a tunnel carries HTTP only. `delivery = "direct"` opens them.
 - **Settings.** Stalwart 1.x keeps its settings in its own database. Before each start the guest brings the server up in recovery mode on loopback, runs `stalwart-cli apply` with the plan, and restarts it normally. The plan holds the kind's own operations (the domains, the LMTP and HTTP listeners, the routes, no DKIM signing, no SMTP AUTH on the loopback LMTP listener, the web UI from the bundle nixpkgs pairs with the package rather than GitHub's latest) followed by `plan`. `upsert` matches objects by name, so applying a plan twice changes nothing, and nothing is ever deleted: to remove an object, add a `destroy` to the plan. Anything in `plan` ends up in the Nix store, so give account passwords as crypt hashes. The server reads its secrets from files each time it uses them. `admin` with the app's `admin-password` is the break-glass administrator, and the account the plan is applied with.
 - **State.** The RocksDB (mail, accounts, settings) and the receiver's record of what it delivered live in the app's dataset, and are snapshotted. A node's death loses at most the replication interval. Anything the relay pushed in that interval is still in its bucket, and the relay's ops API can push it again.
 
+### Mail without a relay
+
+```nix
+  stalwart = {
+    hostname = "mail.example.com";
+    domains = [ "example.com" ];
+    delivery = "direct";
+  };
+  network = {
+    publicIPv4 = "203.0.113.1";      # from a block of topology.publicBlocks
+    publicIPv6 = "2001:db8:e::5";    # optional
+    hostOctet = 5;
+  };
+```
+
+- **Ports.** 25, 465 (submission) and 993 (IMAP), and 80 and 443 for the web UI, JMAP and Let's Encrypt, on the app's [public addresses](../architecture.md#an-apps-public-addresses). No tunnel, and no Cloudflare in the path. Nothing is relayed without a sign-in.
+- **Out** goes to each domain's own MX, from the app's address, signed with DKIM. It never leaves from a node's address: while no node holds the app's, it waits in the queue.
+- **Certificate.** Let's Encrypt's, over port 80, for the host name and each domain's MTA-STS name. A renewal restarts Stalwart, for a few seconds.
+- **DNS**, made by `avc cloud apply` where Cloudflare has the zone ([DNS](../operations/providers.md#dns)); elsewhere, copy the values from the app's evaluated `dns` option:
+
+  | Record | For |
+  | --- | --- |
+  | A, AAAA, and the reverse name at OVH | the host name |
+  | MX | each domain |
+  | SPF | each domain (the app's addresses, `direct.spfInclude`, and nobody else), and the host name |
+  | DKIM | each domain, under the selector `cluster`; the key is a generated secret |
+  | DMARC | each domain, `direct.dmarcPolicy` |
+  | MTA-STS and TLS reporting | each domain, `direct.mtaSts` |
+  | SRV | mail clients that look for their settings |
+  | CAA | the host name: Let's Encrypt only |
+
+- **First start.** `avc secrets provision` makes the DKIM keys, and evaluation refuses the app until they are committed. Then deploy, then `avc cloud apply`. If the domain has mail elsewhere, its records stay as they are until `cloud.cloudflare.adopt` names them.
+- **Before you move a domain**, check that the provider lets the address send on port 25, and that the address is on no blocklist. A new address has no reputation: start with little mail.
+
+`checks.stalwart-direct` runs it against another mail server, a DNS server and a certificate authority: the certificate issued, mail in, relaying refused, and the DKIM signature on mail out verified.
+
 `checks.stalwart` checks the wiring. `checks.stalwart-vm` runs the guest on a real Stalwart: the plan is applied and accepted, re-applying it creates nothing, and a relay push through the tunnel's socket lands in a mailbox.
+
+## Telephones
+
+The `asterisk` kind is the organisation's telephone system. Its users are the directory's: one who declares an extension has a telephone.
+
+```nix
+# apps/idm.nix: in the sambaDc app
+server.users.alice = {
+  ipPhone = "101";                    # the extension, and the voicemail box
+  telephoneNumber = "+15555550101";   # optional: a number of the trunk's, and the caller ID
+};
+
+# apps/pbx.nix
+{ ... }:
+{
+  asterisk = {
+    hostname = "pbx.example.com";
+    acmeEmail = "postmaster@example.com";
+    trunk = {
+      host = "example.pstn.twilio.com";
+      username = "example";
+      inboundAddresses = [ "203.0.113.16/30" ];   # as the provider publishes them
+      callerId = "+15555550100";
+    };
+    ringGroups."100" = {
+      members = [ "alice" "bob" ];
+      number = "+15555550100";
+      voicemail = "101";
+    };
+    record = "external";              # or "none" (the default), "all"
+  };
+  oidc.idp = "idm";
+  network = { publicIPv4 = "203.0.113.2"; hostOctet = 6; };
+}
+```
+
+- **Signing in.** SIP signs in with a password, and the directory's users have none. So each gets one that is only for their telephone, made by `avc secrets provision`. The user reads it at `https://<hostname>/`, after signing in with authentik, and types it with the other settings into any softphone that does SIP over TLS with SRTP (SDES). A user who is `disabled` or loses the extension loses the telephone with that deploy. Up to five telephones of one user ring together.
+- **The trunk** is any provider's SIP trunk: Twilio Elastic SIP Trunking, Telnyx and most others, over TLS with SRTP unless `transport` and `srtp` say otherwise. Calls in are taken from `inboundAddresses` only. Register each number's street address with the provider for emergency calls.
+- **Dialling.** Extensions, national numbers, `emergencyNumbers`, and `*97` for one's own voicemail. Numbers abroad only with `international`: they are what a stolen password is used for, and country code 1 includes the Caribbean, so set limits at the provider as well. `dialplan` adds lines of `extensions.conf`, for the modules `asterisk-guest.nix` loads.
+- **The API**, for an ERP: `https://<hostname>/api/`, read-only, with the header `Authorization: Bearer <token>` (`avc secrets reveal <app>/api-token`). A directory is listed as JSON.
+
+  | Path | What |
+  | --- | --- |
+  | `/api/voicemail/<extension>/INBOX/` | `msgNNNN.wav`, and `msgNNNN.txt` with the caller, the time (`origtime`) and the length |
+  | `/api/recordings/<yyyy>/<mm>/<dd>/` | `<call id>.wav` |
+  | `/api/calls/calls.csv` | A line per finished call: call id, start, answer, end, from, to, caller ID, channel, destination channel, outcome, seconds, seconds talked, recording |
+
+- **Recording.** Whether the people on a call must be told is a matter of law, and nothing here tells them. Nothing deletes recordings either.
+- **State.** Voicemail, recordings, the call log and where each telephone is, in the app's dataset. A move, or a deploy that changes the app (a new extension is one), ends the calls in progress.
+
+`checks.asterisk` checks the wiring. `checks.asterisk-vm` makes the calls, with softphones and a stand-in for the provider. No call over a real provider's trunk is part of any check.
+
+## Passwords
+
+The `vaultwarden` kind is a password manager for the directory's users, for the Bitwarden apps and browser extensions.
+
+```nix
+# apps/vault.nix
+{ ... }:
+{
+  vaultwarden.hostname = "vault.example.com";
+  oidc = {
+    idp = "idm";
+    allowGroups = [ "staff" ];   # optional
+  };
+}
+```
+
+- **Accounts.** Signing in through authentik is the only way in, and the first sign-in makes the account, by the user's email address in the directory. So each user needs `mail`. Nobody can register otherwise.
+- **The master password stays.** The vault is encrypted with a key made from it, which the server never has, so each user chooses one at the first sign-in and types it to open the vault. Nobody can reset it. Keep what the organisation must not lose in a collection that more than one person can open.
+- **Leaving.** A user disabled in the directory can't sign in again. What a client has already downloaded is still on it, and the vault stays on the server.
+- **Settings.** `config` is nixpkgs' `services.vaultwarden.config`, such as `SMTP_HOST` for invitations by email. There is no `/admin` page: what it saves would override these.
+
+`checks.vaultwarden` checks the wiring, and starts the server with it: registering and signing in with a password are refused.
 
 ## The directory
 
