@@ -448,11 +448,11 @@
         "rust-overlay": "rust-overlay_4"
       },
       "locked": {
-        "lastModified": 1797016224,
-        "narHash": "sha256-iSfmddTL+yexVzC8dr8nr2PpEj3HsCHmKoNv5apdp9w=",
+        "lastModified": 1797333141,
+        "narHash": "sha256-0UJgt45sTL4YtV1fVtX/91pT3+3LE3G5ZGzx4BvfAK0=",
         "owner": "cachix",
         "repo": "devenv",
-        "rev": "563b0114e4a99c7f317d6611024d9ae6b4544732",
+        "rev": "e3f2634a300e0a638d8968863d83aa17b8b0d97a",
         "type": "github"
       },
       "original": {
@@ -1884,11 +1884,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796335192,
-        "narHash": "sha256-2daoM7xSzEv6Bkl7r2Fbsk6ic6Ygfsy07whEAxZmMic=",
+        "lastModified": 1797287713,
+        "narHash": "sha256-aZrDUihGjGSriT9CkLF6pOE+trZno/7cBBHZQMQmL7c=",
         "owner": "cachix",
         "repo": "nix",
-        "rev": "a518f7091eb5ee49fce6ab64df15be2e7eaf2884",
+        "rev": "fcefd04f43e655f3bb52a18ee15febb940c218ea",
         "type": "github"
       },
       "original": {
@@ -2981,16 +2981,16 @@
     "rakazo": {
       "flake": false,
       "locked": {
-        "lastModified": 1796977917,
-        "narHash": "sha256-ZSVAz7WAuj/yng3H2ktuoMV5Fen61PoIHOE0foC8wB4=",
+        "lastModified": 1798180997,
+        "narHash": "sha256-5p6Wme8gS9j5Nqz4aYEE5HZ+GhntgFm4Q4bV7xTHNcw=",
         "owner": "elie222",
         "repo": "rakazo",
-        "rev": "7330162c68691d1fe9218af25ed8ec426d615e8d",
+        "rev": "9f621f134a19f1ce16f2587d5b3194f780a83823",
         "type": "github"
       },
       "original": {
         "owner": "elie222",
-        "ref": "v0.26.0",
+        "ref": "v0.43.0",
         "repo": "rakazo",
         "type": "github"
       }
@@ -3010,11 +3010,11 @@
         "rakazo": "rakazo"
       },
       "locked": {
-        "lastModified": 1798156392,
-        "narHash": "sha256-JMkIPSooCwu+JgS8Ly4BS014oCgy25fH0I65HqyPE5c=",
+        "lastModified": 1798211623,
+        "narHash": "sha256-RczjY1UgXVwlPFlcuYaPLsKto9yuyd8i81pircRNm5w=",
         "owner": "Avunu",
         "repo": "rakazo-nix",
-        "rev": "db68a18aba2381161fa71a9dd4bc5e78b09ffaa2",
+        "rev": "1b72fb095d2f0d07a6059304524ae79046a1ee56",
         "type": "github"
       },
       "original": {
