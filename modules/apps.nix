@@ -14,7 +14,8 @@
 # its parameters, but not deployed (e.g. while its tunnel does not exist).
 #
 # What an app IS comes from its kind, a typed namespace on the entry --
-# `odoo`, `frappe`, `sambaDc`, `grafana`, `niks3`, `wordpress`, `rakazo`, `stalwart` (modules/kinds/) -- which
+# `odoo`, `frappe`, `sambaDc`, `grafana`, `niks3`, `wordpress`, `rakazo`, `stalwart`,
+# `asterisk`, `vaultwarden` (modules/kinds/) -- which
 # fills in the container, paths, sockets, secrets, backups and ingress. A file
 # only carries what differs between apps; every generic clusterApps option
 # (modules/app-container.nix) stays available beside the kind.
@@ -38,7 +39,7 @@ let
   # of (`preview.of`). What a slot must not share with the app is left out: its
   # tunnel and hostname (a preview's are made per branch), its backups
   # (a copy of production is not worth keeping), its sign-in as
-  # an OIDC client, and its reserved addresses (network.egressIPv4, egressIPv6), with
+  # an OIDC client, and its reserved addresses (network.publicIPv4, publicIPv6), with
   # the inbound ports on them and the fixed address they reach (ingressPorts, hostOctet).
   previewSlots =
     name: e:
@@ -50,6 +51,7 @@ let
             "enable"
             "tunnel"
             "oidc"
+            "dns"
           ]
           // {
             preview = (e.preview or { }) // {
@@ -63,15 +65,20 @@ let
           // lib.optionalAttrs ((e.tunnel or { }) ? edgeIPVersion) {
             tunnel.edgeIPVersion = e.tunnel.edgeIPVersion;
           }
-          # Nor the app's reserved egress address: one address names one app to the API
+          # Nor the app's public addresses: one address names one app to the API
           # that registered it, and a copy of production must not act as production
           # there. A slot egresses from its node's address, which such an API refuses, takes
           # a DHCP lease, and accepts nothing inbound.
           // lib.optionalAttrs (e ? network) {
             network = removeAttrs e.network [
+              "publicIPv4"
+              "publicIPv6"
               "egressIPv4"
               "egressIPv6"
+              "publicHostnames"
               "ingressPorts"
+              "ingressUDPPorts"
+              "ingressUDPPortRanges"
               "hostOctet"
             ];
           }

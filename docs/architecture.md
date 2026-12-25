@@ -122,16 +122,16 @@ network.peerAccess = [ { app = "shared-db"; port = 3306; } ];   # another app, o
 
 Refused traffic is logged, rate-limited, with the prefixes `container-to-host-drop` and `container-forward-drop`.
 
-## A reserved egress address
+## An app's public addresses
 
-Some APIs answer only addresses registered with them in advance (a bank's, for payments). An app leaves for the internet from its node's address, and Nomad moves it between nodes, so no address of the cluster's is stable for it. `network.egressIPv4` gives the app one that is: an address of a public block the provider routes to the vRack rather than to a server, held by whichever node runs the app.
+Some APIs answer only addresses registered with them in advance (a bank's, for payments). An app leaves for the internet from its node's address, and Nomad moves it between nodes, so no address of the cluster's is stable for it. A mail server or a telephone system is also reached at an address, which has to be the one it sends from. `network.publicIPv4` gives the app one that is stable, in both directions: an address of a public block the provider routes to the vRack rather than to a server, held by whichever node runs the app.
 
 ```nix
 # topology.nix: the block, as the provider gave it (OVH: an IP block added to the vRack)
-egressBlocks.vrack = { cidr = "203.0.113.0/29"; gateway = "203.0.113.6"; };
+publicBlocks.vrack = { cidr = "203.0.113.0/29"; gateway = "203.0.113.6"; };
 
 # apps/<name>.nix
-network.egressIPv4 = "203.0.113.1";
+network.publicIPv4 = "203.0.113.1";
 ```
 
 - **The block.** At OVH, the smallest block a vRack takes is a /30, and its first, penultimate and last addresses are the network, gateway and broadcast addresses: a /30 has one address an app can hold, a /29 five. `vlan` is null (the default) when the block's traffic arrives untagged on the trunk, as OVH's guide sets it up; set it to the VLAN id if the block is on a tagged VLAN instead, and the node makes that VLAN on the trunk.
@@ -141,37 +141,46 @@ network.egressIPv4 = "203.0.113.1";
 - **IPv4 only.** The app's IPv6 still leaves from its GUA, which depends on the node, and an API published on both families is reached over IPv6 first wherever the app has it. Make the app reach such an API over IPv4 (in its own HTTP client), rather than turning off its IPv6: its tunnel's connector dials Cloudflare over IPv6 (`tunnel.edgeIPVersion`).
 - Preview slots don't take the address; one address names one app to whoever registered it. The address must be in a block, not the block's network, gateway or broadcast address, and no other app's, and the app's name at most 12 characters unless it is in a `peerAccess` flow (all asserted). `checks.app-egress` covers the claim, the refusal while another node holds the address, the move, and a holder that dies.
 
-### Inbound ports on a reserved address
+### Inbound ports
 
-What a Cloudflare tunnel can't carry, such as a mail server's IMAP (993) and submission (465, 587) for its clients, can be opened on the app's reserved address, the only address that follows it between nodes. This is the one exception to "nothing inbound", and every part of it is asserted.
+What a Cloudflare tunnel can't carry, such as a mail server's ports or a telephone's SIP and sound, can be opened on the app's public address, the only address that follows it between nodes. This is the one exception to "nothing inbound", and every part of it is asserted.
 
 ```nix
 # apps/<name>.nix
-network.egressIPv4 = "203.0.113.1";
-network.ingressPorts = [ 993 465 ];  # TCP only
-network.hostOctet = 5;               # the container's fixed address: 10.20.<node>.5
+network.publicIPv4 = "203.0.113.1";
+network.publicHostnames = [ "mail.example.com" ];  # its A and AAAA records
+network.ingressPorts = [ 25 465 993 ];             # TCP
+network.ingressUDPPorts = [ ];                     # UDP, and ranges of it:
+network.ingressUDPPortRanges = [ { from = 16384; to = 16583; } ];
+network.hostOctet = 5;                             # the container's fixed address: 10.20.<node>.5
 ```
 
 - **The container's fixed address.** `hostOctet` replaces the container's DHCP lease with a fixed address in the app subnet of whichever node runs it, which is where the ports are forwarded to. It must be below every node's DHCP pool (`appDhcpPoolOffset`) and belong to no other app, including the binary cache's `attic.hostOctet`. The bridge lets only the app's own port send from that address or answer ARP for it, so another container that takes the address receives nothing addressed to it.
 - **On the node holding the address**, while it holds it: a DNAT of the listed ports of the address to the fixed address, a forward accept for exactly those ports, and a bridge rule that delivers such a connection only to the app's own port. The container's firewall opens the same ports on its br-app side. The rules are rendered on every node but match on the holder link, so they take effect and lapse with `cluster-egress@<name>`. The replies need nothing more: they carry the app's bridge mark, so they leave by the app's table, and conntrack undoes the DNAT, so they come from the address.
-- **Never port 25, and no fallback.** MX stays with the relay in front of the cluster (Cloudflare Email Routing). Where no node holds the address, connections to it time out: unlike egress, inbound has nothing to fall back to. The ports open on the app's reserved IPv6 address too, if it has one ([below](#a-reserved-ipv6-address)), and never on its WAN GUA. Preview slots get neither the ports nor the fixed address.
+- **No fallback.** Where no node holds the address, connections to it time out: unlike what the app sends, inbound has nothing to fall back to. An app that takes mail on port 25 loses the fallback for what it sends there too: mail from the node's own address would fail SPF, and cost that address its reputation, so it waits in the queue until a node holds the app's (mutant `no-mail-guard`). The ports open on the app's public IPv6 address too, if it has one ([below](#a-public-ipv6-address)), and never on its WAN GUA. Preview slots get neither the ports nor the fixed address.
 
-### A reserved IPv6 address
+### A public IPv6 address
 
-An AAAA record needs an address that stays put when Nomad moves the app, as the IPv4 address above does. `network.egressIPv6` gives the app one from an IPv6 block on the vRack segment. OVH delivers an IPv6 block as a /56, bridges its first /64 to the vRack with the gateway at `::1` of it, and routes the rest only to a fixed next hop, which can't follow an app. So the block in the topology is that first /64:
+An AAAA record needs an address that stays put when Nomad moves the app, as the IPv4 address above does. `network.publicIPv6` gives the app one from an IPv6 block on the vRack segment. OVH delivers an IPv6 block as a /56, bridges its first /64 to the vRack with the gateway at `::1` of it, and routes the rest only to a fixed next hop, which can't follow an app. So the block in the topology is that first /64:
 
 ```nix
 # topology.nix
-egressBlocks.vrack6 = { cidr = "2001:db8:e::/64"; gateway = "2001:db8:e::1"; };
+publicBlocks.vrack6 = { cidr = "2001:db8:e::/64"; gateway = "2001:db8:e::1"; };
 # apps/<name>.nix
-network.egressIPv6 = "2001:db8:e::5";
-network.ingressPorts = [ 993 465 ];  # on both addresses; hostOctet only for the IPv4 one
+network.publicIPv6 = "2001:db8:e::5";
+network.ingressPorts = [ 25 465 993 ];  # on both addresses; hostOctet only for the IPv4 one
 ```
 
 - **The container's IPv6 goes through the host.** A container's IPv6 otherwise leaves from its WAN link, which the host doesn't route. An app with this address gets a ULA on br-app as well (`fd00:a14:<node>::<iid>`, from the node's app bridge address and the app's interface identifier, with the host at `::1`), and its IPv6 default route through the host, ahead of its WAN link's. The bridge lets only the app's own port send from that ULA or answer neighbour solicitations for it, no port at all for the host's, and no container advertise itself as a router.
 - **On the node that runs it**, `cluster-egress6@<name>` holds the address on `e6-<iid>`, an ipvlan link on the block's interface with no link-local address of its own. The kernel's duplicate address detection is the claim: an address another node still holds comes up `dadfailed`, and the unit retries as the IPv4 one does. On success the kernel sends the unsolicited neighbour advert (`ndisc_notify`), so the gateway moves the address at once. Then come the table's default route via the block's gateway, three IPv6 policy rules to the same table number as the IPv4 ones, an SNAT to the address, and the DNAT of `ingressPorts` to the ULA.
 - **Fail-open.** Where no node holds the address, the host masquerades the app's IPv6 behind the node's own address, as it does its IPv4. Inbound has no fallback.
 - The address must be in an IPv6 block, not the block's own address (Subnet-Router anycast) or its gateway, and no other app's, compared as an address and not as text. The block must be a network address from a /64 to a /126. All of it is asserted. Preview slots don't take the address. `checks.app-egress` runs every IPv4 subtest for IPv6 as well (mutant `no-egress6-snat`).
+
+### Names
+
+`network.publicHostnames` are the app's names on its public addresses. Where Cloudflare has the zone, `avc cloud apply` makes their A and AAAA records, not proxied, and the addresses' reverse names at OVH ([DNS](operations/providers.md#dns)).
+
+The options were called `egressIPv4`, `egressIPv6` and `egressBlocks` while they were for outbound only. The old names still work, with a warning, and will be refused in a later release. On the nodes the units and links keep their names (`cluster-egress@<name>`, `eg-<iid>`), so a rename in the configuration changes nothing on a running node.
 
 ## The control plane
 

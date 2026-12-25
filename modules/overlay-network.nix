@@ -91,9 +91,9 @@ let
   peerSources = lib.filter (n: apps.${n}.peerAccess != [ ]) appNames;
   markedApps = lib.unique (hostAccessApps ++ peerSources ++ egressApps ++ egress6Apps);
 
-  # ── Reserved egress addresses (design note in lib/net.nix) ─────────────────
+  # ── Apps' public addresses (design note in lib/net.nix) ─────────────────
   # A public block the provider routes to the vRack, not to a server, so any node
-  # can hold any of its addresses. Each app with network.egressIPv4 gets, on EVERY
+  # can hold any of its addresses. Each app with network.publicIPv4 gets, on EVERY
   # node, because Nomad may put it on any:
   #   - its bridge mark (bridgeGuard), the identity a container can't forge;
   #   - three policy rules (networkd, static): its marked packets look up main
@@ -107,10 +107,10 @@ let
   # to the next rule, and the app's packets take main's default and the masquerade
   # like any app's: fail-open, so a node that can't take the address costs the app
   # the API that wants it, and not the rest of its internet.
-  blocks = topology.egressBlocks or { };
+  blocks = net.publicBlocks topology;
   blockNames = lib.attrNames blocks;
-  egressApps = lib.filter (n: (apps.${n}.egressIPv4 or null) != null) appNames;
-  addrOf = n: apps.${n}.egressIPv4;
+  egressApps = lib.filter (n: (apps.${n}.publicIPv4 or null) != null) appNames;
+  addrOf = n: apps.${n}.publicIPv4;
   addrValid = n: net.ip4Valid (addrOf n);
   # A block is IPv4 or IPv6 by its cidr: an IPv6 one has colons.
   isBlock6 = b: net.isCidr6 (blocks.${b}.cidr or null);
@@ -175,7 +175,7 @@ let
     ) placedEgressApps
   );
 
-  # ── Inbound ports on a reserved address (network.ingressPorts) ─────────────
+  # ── Inbound ports on a reserved address (ingressPorts, ingressUDP*) ─────────────
   # The one hole inward, for what a tunnel can't carry. Rendered on every node and
   # keyed on the holder link, which exists only where the address is held, while the
   # app runs there: so the rules come and go with cluster-egress@<app> without being
@@ -194,27 +194,36 @@ let
   staticApps = lib.filter (n: (apps.${n}.hostOctet or null) != null) appNames;
   staticIp = n: net.appHostIp node apps.${n}.hostOctet;
   ingressApps = lib.filter (
-    n: (apps.${n}.ingressPorts or [ ]) != [ ] && builtins.elem n staticApps
+    n: net.hasIngress apps.${n} && builtins.elem n staticApps
   ) placedEgressApps;
   ingressIn = hex net.ingressInMark;
-  ingressPortSet = n: setOf (map toString (lib.unique apps.${n}.ingressPorts));
+  # One rule for each protocol the app opens ports of: `rule proto ports`.
+  perProto = n: rule: lib.mapAttrsToList (proto: ports: rule proto (setOf ports)) (net.ingressSets apps.${n});
   ingressDnats = lines (
-    map (
+    lib.concatMap (
       n:
-      ''iifname "${net.egressIf n}" ip daddr ${addrOf n} tcp dport { ${ingressPortSet n} } dnat ip to ${staticIp n}''
+      perProto n (proto: ports: ''iifname "${net.egressIf n}" ip daddr ${addrOf n} ${proto} dport { ${ports} } dnat ip to ${staticIp n}'')
     ) ingressApps
   );
   ingressForwardAccepts = lines (
-    map (
+    lib.concatMap (
       n:
-      ''iifname "${net.egressIf n}" oifname "br-app" ip daddr ${staticIp n} tcp dport { ${ingressPortSet n} } ct status dnat meta mark set ${ingressIn} accept''
+      perProto n (proto: ports: ''iifname "${net.egressIf n}" oifname "br-app" ip daddr ${staticIp n} ${proto} dport { ${ports} } ct status dnat meta mark set ${ingressIn} accept'')
     ) ingressApps
   );
   ingressDelivers = lines (
-    map (
+    lib.concatMap (
       n:
-      ''meta mark ${ingressIn} oifname "${portOf n}" ether type ip ip daddr ${staticIp n} tcp dport { ${ingressPortSet n} } accept''
+      perProto n (proto: ports: ''meta mark ${ingressIn} oifname "${portOf n}" ether type ip ip daddr ${staticIp n} ${proto} dport { ${ports} } accept'')
     ) ingressApps
+  );
+  # A mail server's port 25: from its public address, or not at all (ingressPorts, 25). Its
+  # other traffic falls back to the node's own address where no node holds the app's.
+  mailApps = lib.filter (n: builtins.elem 25 (apps.${n}.ingressPorts or [ ])) (
+    lib.unique (placedEgressApps ++ placedEgress6Apps)
+  );
+  mailFromOwnAddress = lines (
+    map (n: ''iifname "br-app" oifname "br-wan" meta mark ${markOf n} tcp dport 25 drop'') mailApps
   );
   staticGuards = lines (
     lib.concatMap (n: [
@@ -223,7 +232,7 @@ let
     ]) staticApps
   );
 
-  # ── Reserved IPv6 addresses (network.egressIPv6) ───────────────────────────
+  # ── Reserved IPv6 addresses (network.publicIPv6) ───────────────────────────
   # The same as the IPv4 address, from an IPv6 block on the vRack, with one
   # difference: the container's IPv6 normally leaves from its own WAN link, which
   # the host doesn't route. So an app with one of these takes a private address on
@@ -242,8 +251,8 @@ let
   # duplicate address detection is the claim: an address another node still holds
   # comes up `dadfailed`. On success it sends the unsolicited neighbour advert
   # (ndisc_notify), so the gateway moves the address here at once.
-  egress6Apps = lib.filter (n: (apps.${n}.egressIPv6 or null) != null) appNames;
-  addr6Of = n: apps.${n}.egressIPv6;
+  egress6Apps = lib.filter (n: (apps.${n}.publicIPv6 or null) != null) appNames;
+  addr6Of = n: apps.${n}.publicIPv6;
   addr6Valid = n: net.ip6Valid (addr6Of n);
   block6Of =
     n:
@@ -313,23 +322,23 @@ let
       placedEgress6Apps != [ ]
     ) ''ip6 saddr ${ulaCidr} oifname "br-wan" masquerade''
   );
-  ingress6Apps = lib.filter (n: (apps.${n}.ingressPorts or [ ]) != [ ]) placedEgress6Apps;
+  ingress6Apps = lib.filter (n: net.hasIngress apps.${n}) placedEgress6Apps;
   ingress6Dnats = lines (
-    map (
+    lib.concatMap (
       n:
-      ''iifname "${net.egress6If n}" ip6 daddr ${addr6Of n} tcp dport { ${ingressPortSet n} } dnat ip6 to ${ula n}''
+      perProto n (proto: ports: ''iifname "${net.egress6If n}" ip6 daddr ${addr6Of n} ${proto} dport { ${ports} } dnat ip6 to ${ula n}'')
     ) ingress6Apps
   );
   ingress6ForwardAccepts = lines (
-    map (
+    lib.concatMap (
       n:
-      ''iifname "${net.egress6If n}" oifname "br-app" ip6 daddr ${ula n} tcp dport { ${ingressPortSet n} } ct status dnat meta mark set ${ingressIn} accept''
+      perProto n (proto: ports: ''iifname "${net.egress6If n}" oifname "br-app" ip6 daddr ${ula n} ${proto} dport { ${ports} } ct status dnat meta mark set ${ingressIn} accept'')
     ) ingress6Apps
   );
   ingress6Delivers = lines (
-    map (
+    lib.concatMap (
       n:
-      ''meta mark ${ingressIn} oifname "${portOf n}" ether type ip6 ip6 daddr ${ula n} tcp dport { ${ingressPortSet n} } accept''
+      perProto n (proto: ports: ''meta mark ${ingressIn} oifname "${portOf n}" ether type ip6 ip6 daddr ${ula n} ${proto} dport { ${ports} } accept'')
     ) ingress6Apps
   );
   # As for a fixed IPv4 address: only the app's port sends from its ULA or answers
@@ -493,7 +502,7 @@ let
       b:
       let
         bl = blocks.${b};
-        where = "topology.egressBlocks.${b}";
+        where = "topology.publicBlocks.${b}";
       in
       [
         {
@@ -573,13 +582,13 @@ let
               lib.filter (j: j > i) goodBlocks6
             )
           ) goodBlocks6;
-        message = "topology.egressBlocks: two blocks overlap.";
+        message = "topology.publicBlocks: two blocks overlap.";
       }
     ]
     ++ lib.concatMap (
       n:
       let
-        where = "clusterApps.${n}: network.egressIPv4";
+        where = "clusterApps.${n}: network.publicIPv4";
         b = blockOf n;
         x = net.ip4ToInt (addrOf n);
         r = net.cidrRange blocks.${b}.cidr;
@@ -592,7 +601,7 @@ let
         {
           assertion = !(addrValid n) || b != null;
           message =
-            "${where} ${toString (addrOf n)} is in none of topology.egressBlocks ("
+            "${where} ${toString (addrOf n)} is in none of topology.publicBlocks ("
             + lib.concatMapStringsSep ", " (b: blocks.${b}.cidr) goodBlocks
             + "). Only a block the provider routes to the vRack can follow the app between nodes.";
         }
@@ -601,13 +610,13 @@ let
             b == null || (x != lib.head r && x != lib.last r && x != net.ip4ToInt blocks.${b}.gateway);
           message =
             "${where} ${toString (addrOf n)} is the network, broadcast or gateway address of"
-            + " topology.egressBlocks.${toString b}, not one an app can hold.";
+            + " topology.publicBlocks.${toString b}, not one an app can hold.";
         }
         {
           # Its identity on the host is its bridge port, as for hostAccess.
           assertion = builtins.elem n peerApps || lib.stringLength n <= 12;
           message =
-            "clusterApps.${n}: network.egressIPv4 needs a name of at most 12 characters"
+            "clusterApps.${n}: network.publicIPv4 needs a name of at most 12 characters"
             + " (this one has ${toString (lib.stringLength n)}). The host marks the app's packets by"
             + " its veth, vb-<name>, and nspawn shortens a longer one unpredictably, so its traffic"
             + " would never be sent from the address. Rename the app.";
@@ -623,7 +632,7 @@ let
         {
           assertion = dupes == [ ];
           message =
-            "clusterApps: network.egressIPv4 "
+            "clusterApps: network.publicIPv4 "
             + lib.concatStringsSep ", " dupes
             + " is given to more than one app ("
             + lib.concatStringsSep ", " (lib.filter (n: builtins.elem (addrOf n) dupes) egressApps)
@@ -634,7 +643,7 @@ let
     ++ lib.concatMap (
       n:
       let
-        where = "clusterApps.${n}: network.egressIPv6";
+        where = "clusterApps.${n}: network.publicIPv6";
         b = block6Of n;
       in
       [
@@ -645,7 +654,7 @@ let
         {
           assertion = !(addr6Valid n) || b != null;
           message =
-            "${where} ${toString (addr6Of n)} is in none of the IPv6 topology.egressBlocks ("
+            "${where} ${toString (addr6Of n)} is in none of the IPv6 topology.publicBlocks ("
             + lib.concatMapStringsSep ", " (b: blocks.${b}.cidr) goodBlocks6
             + "). Only a block on the vRack segment can follow the app between nodes.";
         }
@@ -658,12 +667,12 @@ let
             );
           message =
             "${where} ${toString (addr6Of n)} is the own address (Subnet-Router anycast) or the gateway of"
-            + " topology.egressBlocks.${toString b}, not one an app can hold.";
+            + " topology.publicBlocks.${toString b}, not one an app can hold.";
         }
         {
           assertion = builtins.elem n peerApps || lib.stringLength n <= 12;
           message =
-            "clusterApps.${n}: network.egressIPv6 needs a name of at most 12 characters"
+            "clusterApps.${n}: network.publicIPv6 needs a name of at most 12 characters"
             + " (this one has ${toString (lib.stringLength n)}). The host marks the app's packets by"
             + " its veth, vb-<name>, and nspawn shortens a longer one unpredictably. Rename the app.";
         }
@@ -680,7 +689,7 @@ let
         {
           assertion = dupes == [ ];
           message =
-            "clusterApps: network.egressIPv6 is given to more than one app ("
+            "clusterApps: network.publicIPv6 is given to more than one app ("
             + lib.concatStringsSep ", " (lib.filter (n: builtins.elem (key n) dupes) valid)
             + "). An address names one app.";
         }
@@ -692,22 +701,21 @@ let
       n:
       let
         a = apps.${n};
-        ports = a.ingressPorts or [ ];
         h = a.hostOctet or null;
         where = "clusterApps.${n}:";
       in
-      lib.optionals (ports != [ ]) [
+      lib.optionals (net.hasIngress a) [
         {
-          assertion = (a.egressIPv4 or null) != null || (a.egressIPv6 or null) != null;
-          message = "${where} network.ingressPorts needs network.egressIPv4 or network.egressIPv6: the ports are opened on those addresses, the only ones that follow the app between nodes.";
+          assertion = (a.publicIPv4 or null) != null || (a.publicIPv6 or null) != null;
+          message = "${where} network.ingressPorts (and the UDP ones) needs network.publicIPv4 or network.publicIPv6: the ports are opened on those addresses, the only ones that follow the app between nodes.";
         }
         {
-          assertion = (a.egressIPv4 or null) == null || h != null;
-          message = "${where} network.ingressPorts on network.egressIPv4 needs network.hostOctet, the container's fixed address the ports are forwarded to (a DHCP lease is not known in advance).";
+          assertion = (a.publicIPv4 or null) == null || h != null;
+          message = "${where} network.ingressPorts (and the UDP ones) on network.publicIPv4 needs network.hostOctet, the container's fixed address the ports are forwarded to (a DHCP lease is not known in advance).";
         }
         {
-          assertion = !(builtins.elem 25 ports);
-          message = "${where} network.ingressPorts never includes 25: a cluster takes no mail from other servers on a node's address. MX belongs to the relay in front of it (Cloudflare Email Routing).";
+          assertion = lib.all (r: r.from <= r.to) (a.ingressUDPPortRanges or [ ]);
+          message = "${where} network.ingressUDPPortRanges: a range's `from` must not be above its `to`.";
         }
       ]
       ++ lib.optionals (h != null) [
@@ -859,7 +867,7 @@ let
         meta ibrname "br-app" ip saddr ${node.appBridgeIp} drop
         # Nor sends from, or answers for, an app's fixed address but that app's port.
     ${staticGuards}
-        # Nor an app's ULA, nor the host's (network.egressIPv6).
+        # Nor an app's ULA, nor the host's (network.publicIPv6).
     ${ula6Guards}
         # br-wan has one port, the WAN NIC; the containers' WAN links are ipvlan slaves,
         # not ports. A frame from any other port is dropped here, before the bridge
@@ -1027,6 +1035,8 @@ let
         # Replies, and the ICMP errors of a flow: among them the fragmentation-needed
         # a 9000-byte VLAN sends back to a 1500-byte bridge (D25).
         ct state { established, related } accept
+        # A mail server's mail to other servers never leaves from the node's address.
+    ${mailFromOwnAddress}
         # Containers -> internet over IPv4 (masqueraded below): the internet only,
         # not the fabric's private ranges and not this cluster's public addresses.
         # Their IPv6 never reaches this chain: it leaves from each container's own
@@ -1105,7 +1115,15 @@ in
     # A peerAccess flow between two nodes is routed over the app VLAN as it is: not
     # through wg-ctrl, so nothing encrypts it but what the app does itself. The
     # provider's vRack sees it, and can keep it.
-    warnings = lib.optional (otherSubnets != [ ] && peerFlows != [ ]) (
+    warnings =
+    lib.optional (topology ? egressBlocks) "topology.egressBlocks is called topology.publicBlocks now: its addresses take inbound ports too. The old name will be refused in a later major."
+    ++ lib.concatMap (
+      n:
+      map (v: "clusterApps.${n}: network.egressIP${v} is called network.publicIP${v} now: the address takes inbound ports too. The old name will be refused in a later major.") (
+        lib.filter (v: (apps.${n}."egressIP${v}" or null) != null) [ "v4" "v6" ]
+      )
+    ) appNames
+    ++ lib.optional (otherSubnets != [ ] && peerFlows != [ ]) (
       "clusterApps: network.peerAccess "
       + lib.concatMapStringsSep ", " (f: "${f.s} -> ${f.t}:${toString f.port}") peerFlows
       + ": when Nomad puts the two apps on different nodes, this traffic crosses the app VLAN"
@@ -1308,7 +1326,7 @@ in
         "40-br-app" = {
           matchConfig.Name = "br-app";
           # And the host's ULA, the IPv6 default route of an app with a reserved IPv6
-          # address (network.egressIPv6), when any app has one: on every node.
+          # address (network.publicIPv6), when any app has one: on every node.
           address = [
             (net.appBridgeCidr node)
           ]

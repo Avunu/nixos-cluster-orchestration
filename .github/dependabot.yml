@@ -41,18 +41,23 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+      # Our own releases (its `release` branch): proposed at the next weekly run.
+      exclude: ["samba-nix"]
     labels:
       - dependencies
     commit-message:
       prefix: "fix(deps)"
     groups:
+      # A pull request of its own, so nothing else in the batch holds a release back.
+      samba-nix:
+        patterns: ["samba-nix"]
       nix:
         patterns: ["*"]
         # rakazo-nix and autocraft-nix on their own: upstream's migrations are one-way,
         # and every node builds the server on each bump, so a bump is read and merged by a
         # person, never swept into the weekly batch. (Nothing in this repository merges a
         # Dependabot pull request by itself; keep it that way for these inputs.)
-        exclude-patterns: ["rakazo-nix", "autocraft-nix"]
+        exclude-patterns: ["rakazo-nix", "autocraft-nix", "samba-nix"]
 
   - package-ecosystem: npm
     directory: /workers/cluster-ci

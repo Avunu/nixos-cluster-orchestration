@@ -29,6 +29,8 @@ let
     "niks3"
     "rakazo"
     "stalwart"
+    "asterisk"
+    "vaultwarden"
   ];
 
   secretRefs =

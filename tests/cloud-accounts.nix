@@ -174,7 +174,7 @@ let
       ok =
         !(c.config.terraform.required_providers ? minio)
         && !(c.config.provider ? minio)
-        && !(c.config ? data)
+        && !((c.config.data or { }) ? minio_iam_users)
         && !(without.enabled)
         && !(without.config ? resource)
         && without.writeback.vars == { };
