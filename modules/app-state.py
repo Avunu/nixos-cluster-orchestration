@@ -278,6 +278,17 @@ def receive(app: str, peer: str, since: str | None, to: str) -> None:
         raise RuntimeError(f"zfs receive {d} from {peer}: {p.stderr.strip()[-400:]}")
 
 
+def limit(app: str, quota: str | None) -> None:
+    """The app's stateQuota, while it runs here. A quota below what is there already is
+    refused by ZFS; the app then starts without one rather than not at all."""
+    d = ds(app)
+    if quota is None and prop(d, "quota") == "0":
+        return
+    p = zfs("set", f"quota={quota or 'none'}", d, check=False)
+    if p.returncode != 0:
+        log(f"{app}: stateQuota {quota} is not in force: {p.stderr.strip()[-200:]}")
+
+
 def orphan(app: str, why: str) -> None:
     """Set this node's copy aside, whole. Nothing here deletes one."""
     d = ds(app)
@@ -337,6 +348,8 @@ def pull(app: str, peer: str, theirs: list[list]) -> bool:
     head = theirs[-1]
     since = None
     if exists(d):
+        # A replica holds more snapshots than its sender may: no quota of the holder's.
+        limit(app, None)
         mine = snaps(d)
         if head[1] in {g for _n, g, _c in mine}:
             return False
@@ -531,6 +544,7 @@ def take(app: str, stop: bool = True) -> None:
             "node that ran it wrote after that is not here, and is in an orphan on that node once it returns."
         )
     zfs("set", "readonly=off", f"{HOLDER}={ME}", d)
+    limit(app, APPS[app].get("quota"))
     if prop(d, "mounted") != "yes":
         zfs("mount", d)
 
