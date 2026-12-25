@@ -636,15 +636,14 @@ in
       }
     ];
 
+    # The node's identity and nothing else, opened by its TPM (nixos-common; the `age` that
+    # does it is lib/age.nix's, which the flake gives it).
+    nixosCommon.sealedIdentity = {
+      enable = true;
+      path = cfg.identityPath;
+    };
+
     age = {
-      # The node's identity and nothing else: agenix's default, the SSH host keys, would
-      # be a second key that decrypts nothing.
-      identityPaths = [ cfg.identityPath ];
-      # Activation's PATH is fixed, so systemd-creds comes with the binary, which opens
-      # the sealed identity by its name (lib/age.nix).
-      ageBin = "${
-        (import ../lib/age.nix { inherit pkgs; }).node { systemd = config.systemd.package; }
-      }/bin/age";
       # Each activation decrypts into a new directory on a tmpfs that never swaps and
       # points /run/secrets at it, so a file is either the new value or absent.
       secretsDir = layout.runtimeDir;

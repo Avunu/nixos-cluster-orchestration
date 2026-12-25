@@ -51,7 +51,7 @@ updates:
       # A pull request of its own, so nothing else in the batch holds a release back.
       samba-nix:
         patterns: ["samba-nix"]
-      # Also the nodes' nixpkgs, disko and Lanzaboote, which follow it and are tested there.
+      # Also the nodes' nixpkgs, disko, Lanzaboote and agenix, which follow it and are tested there.
       nixos-common:
         patterns: ["nixos-common"]
       nix:

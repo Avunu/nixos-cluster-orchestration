@@ -36,6 +36,7 @@
   fixtureTopology,
   harness,
   avc,
+  sealedAge,
   mutant ? "",
   # { from; to; }: a rewrite of the fresh ciphertexts' headers, for the mutant.
   rewrite ? null,
@@ -53,6 +54,7 @@ let
           fixtureTopology
           harness
           avc
+          sealedAge
           ;
       }
       // args

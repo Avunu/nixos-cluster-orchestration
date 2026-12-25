@@ -3,6 +3,7 @@
     "agenix": {
       "inputs": {
         "nixpkgs": [
+          "nixos-common",
           "nixpkgs"
         ]
       },
@@ -2163,6 +2164,7 @@
     },
     "nixos-common": {
       "inputs": {
+        "agenix": "agenix",
         "disko": "disko",
         "flake-parts": "flake-parts_4",
         "lanzaboote": "lanzaboote",
@@ -2170,11 +2172,11 @@
         "nixpkgs": "nixpkgs_3"
       },
       "locked": {
-        "lastModified": 1798210591,
-        "narHash": "sha256-U1KC1WuUKeoGg3YRo2RkPFJJU9xsnMfLZcqvZZ3PVlA=",
+        "lastModified": 1798216945,
+        "narHash": "sha256-isFX81BjbCf2tVVwm/yPziBE2AvD2uwMQn79WQWHITQ=",
         "owner": "Avunu",
         "repo": "nixos-common",
-        "rev": "a3d53b70010ad33615ac052fc965626ce53f576b",
+        "rev": "76cd8d2c90936b9b1d41154932ebd01c596c93a8",
         "type": "github"
       },
       "original": {
@@ -3023,7 +3025,10 @@
     },
     "root": {
       "inputs": {
-        "agenix": "agenix",
+        "agenix": [
+          "nixos-common",
+          "agenix"
+        ],
         "agenix-rekey": "agenix-rekey",
         "authentik-nix": "authentik-nix",
         "autocraft-nix": "autocraft-nix",

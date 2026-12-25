@@ -54,6 +54,7 @@
   diskoModule,
   lanzabooteModule,
   secretsModule,
+  sealedAge,
   # The library's nixos-install-helper input, and the nixpkgs flake it builds with.
   installHelper,
   nixpkgs,
@@ -74,7 +75,7 @@ let
   system = pkgs.stdenv.hostPlatform.system;
   fixture = import ./fixtures/agenix;
   # What the hook copies to the installer to make and seal the node's identity (lib/age.nix).
-  nodeAge = (import ../lib/age.nix { inherit pkgs; }).node { };
+  nodeAge = (import ../lib/age.nix { inherit pkgs sealedAge; }).node { };
   canary = "CANARY-install-node";
   site = "/root/site";
   # Where this test's node reads the one secret it is given. See the header.

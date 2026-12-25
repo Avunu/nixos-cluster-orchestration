@@ -13,6 +13,8 @@
   # agenix-rekey's `agenix` (this flake's packages.agenix): `agenix rekey` after every
   # change to a secret. Without it avc runs the site's own, `nix run .#agenix`.
   agenixRekey ? null,
+  # nixos-common's `lib.sealedAge` (lib/age.nix).
+  sealedAge,
 }:
 let
   python = pkgs.python3;
@@ -20,7 +22,7 @@ let
   # so it comes with the binary. Go age, as `agenix rekey` runs it, with
   # age-plugin-yubikey 0.6.0 (lib/age.nix). A node's key is an `age1pq1` one, which
   # needs no plugin.
-  ages = import ./age.nix { inherit pkgs; };
+  ages = import ./age.nix { inherit pkgs sealedAge; };
   age = ages.operator;
   cloudTofu = pkgs.opentofu.withPlugins (ps: [
     ps.ovh_ovh

@@ -34,9 +34,7 @@
 #     `cluster-age-identity seal`, the plaintext is on no disk, and the next activation
 #     (a switch's) decrypts with it. Then the reboot, where the secrets arrive at
 #     activation during the boot, as on a node.
-#   - The seal is bound to no PCR: PCR 7 extended (a firmware or Secure Boot change, or
-#     the node's own keys enrolled after the install) and it still opens.
-#     Mutant `sealed-identity-pcr-bound` seals to PCR 7 and that control must fail.
+#   - That the seal is bound to no PCR is nixos-common's sealed-identity test.
 #   - `other` is given `good`'s credential, the file itself: on that TPM it opens nothing,
 #     and the boot fails closed as it does with no identity.
 #
@@ -53,8 +51,8 @@
   # Another recipient for node1 than the fixture's, for tests/age-compat.nix: what
   # `rekeyed` then makes is for that key, and nothing here can boot from it.
   hostPubkey ? null,
-  # The PCRs the test seals the identity to (the mutant's; a node's is none, lib/age.nix).
-  sealPcrs ? "",
+  # nixos-common's `lib.sealedAge` (lib/age.nix).
+  sealedAge,
 }:
 let
   fixture = import ./fixtures/agenix;
@@ -189,9 +187,8 @@ let
 
   # What `avc boot install` and `avc boot identity` run on the machine (lib/age.nix).
   sealTool = "${
-    (import ../lib/age.nix { inherit pkgs; }).node {
+    (import ../lib/age.nix { inherit pkgs sealedAge; }).node {
       systemd = cfg.systemd.package;
-      tpm2Pcrs = sealPcrs;
     }
   }/bin/cluster-age-identity";
 in
@@ -229,7 +226,6 @@ pkgs.testers.runNixOSTest {
     PQ_IDENTITY = "${fixture.pqIdentity}"
     RECIPIENT = "${cfg.age.rekey.hostPubkey}"
     CANARY_REKEYED = "${cfg.age.secrets."shared/canary/value".file}"
-    PCREXTEND = "${pkgs.tpm2-tools}/bin/tpm2_pcrextend"
 
     def metric(m, name):
         for line in m.succeed(f"cat {METRIC}").splitlines():
@@ -364,15 +360,6 @@ pkgs.testers.runNixOSTest {
                       f" after an activation: {back!r}, cluster_secrets_missing 0")
             control("watch-sees-a-secret-go-missing", watch == "failed" and gate == "active" and back == "${fixture.canaryValue}", detail)
 
-        with subtest("sealed: bound to no PCR, so a firmware or Secure Boot change does not strand it"):
-            before = good.succeed(f"{AGE} -d -i {IDENTITY} {CANARY_REKEYED}")
-            good.succeed(f"TPM2TOOLS_TCTI=device:/dev/tpmrm0 {PCREXTEND} 7:sha256={'ab' * 32}")
-            rc, after = good.execute(f"{AGE} -d -i {IDENTITY} {CANARY_REKEYED} 2>&1")
-            control(
-                "sealed-identity-bound-to-no-pcr",
-                before == "${fixture.canaryValue}" and rc == 0 and after == "${fixture.canaryValue}",
-                f"before PCR 7 moved: {before!r}; after: rc {rc}, {after!r}",
-            )
         # For `other`: the credential is sealed, and safe to carry anywhere.
         good.succeed(f"install -m 0644 {IDENTITY} /tmp/identity.cred")
         good.copy_from_machine("/tmp/identity.cred")
