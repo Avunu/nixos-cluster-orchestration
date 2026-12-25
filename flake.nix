@@ -3,7 +3,7 @@
 
   inputs = {
     # Boot security's mechanism, with the VM tests that attack it (modules/boot-security-core.nix),
-    # and what those tests ran on: the next three inputs are its own, so they hold for the
+    # and what those tests ran on: the inputs that follow it are its own, so they hold for the
     # nodes and are not run again here. A bump of any of them is a release of nixos-common
     # (checks.shared-pins, docs/maintaining/testing.md).
     nixos-common.url = "github:Avunu/nixos-common/release";
@@ -15,13 +15,11 @@
 
     # Secrets: agenix decrypts on the node, agenix-rekey re-encrypts each secret from the
     # operators' master identities to the one host that reads it (modules/secrets.nix).
-    # Pinned BY REV: the nodes apply this flake from git on a
-    # timer, and what decrypts their secrets at activation must change in one
-    # reviewable commit.
-    agenix = {
-      url = "github:ryantm/agenix/5e5b88a0c8e56f291a108c2fe9934054d9745b2e";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    # agenix is nixos-common's too, with the TPM-sealed identity the nodes decrypt with
+    # (lib/age.nix) and its tests. Both are pinned BY REV, agenix there and agenix-rekey here:
+    # the nodes apply this flake from git on a timer, and what decrypts their secrets at
+    # activation must change in one reviewable commit.
+    agenix.follows = "nixos-common/agenix";
     agenix-rekey = {
       url = "github:oddlama/agenix-rekey/87e5d5f2ca5de294eb5386c2773b94d58ec9773b";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -114,13 +112,28 @@
       inherit (nixpkgs) lib;
       clusterLib = import ./lib { inherit lib; };
 
+      # The age that opens a TPM-sealed identity (lib/age.nix).
+      inherit (inputs.nixos-common.lib) sealedAge;
+
       # modules/secrets.nix lowers every secret to agenix, so it comes with agenix and
       # agenix-rekey: a test that imports a few modules directly imports this.
       secretsModule = {
         imports = [
           inputs.agenix.nixosModules.default
           inputs.agenix-rekey.nixosModules.default
+          inputs.nixos-common.nixosModules.sealedIdentityCore
           ./modules/secrets.nix
+          (
+            { config, pkgs, ... }:
+            {
+              # Without `tool`, which would put cluster-age-identity on every node's PATH: `avc`
+              # brings it when it makes an identity.
+              nixosCommon.sealedIdentity.package = removeAttrs (
+                (import ./lib/age.nix { inherit pkgs sealedAge; }).node
+                  { systemd = config.systemd.package; }
+              ) [ "tool" ];
+            }
+          )
         ];
       };
 
@@ -298,6 +311,7 @@
                   lib
                   mkCluster
                   fixtureTopology
+                  sealedAge
                   ;
                 harness = fixtureHarness;
                 avc = self'.packages.avc;
@@ -316,6 +330,7 @@
                   lib
                   mkCluster
                   fixtureTopology
+                  sealedAge
                   ;
                 harness = fixtureHarness;
                 avc = self'.packages.avc;
@@ -521,7 +536,10 @@
 
           # The operations tool: status, sites, apps, secrets, deploys.
           # `.override { siteProvisioner = …; }` enables `avc site …` (lib/avc.nix).
-          packages.avc = pkgs.callPackage ./lib/avc.nix { agenixRekey = self'.packages.agenix; };
+          packages.avc = pkgs.callPackage ./lib/avc.nix {
+            agenixRekey = self'.packages.agenix;
+            inherit sealedAge;
+          };
 
           # `nix run .#agenix -- rekey | edit | view`: agenix-rekey's command, which reads
           # the flake it is run in (its `agenix-rekey` output, from mkCluster).
@@ -1221,13 +1239,13 @@
           checks.install-node = detach (
             _:
             bootTest ./tests/install-node.nix {
-              inherit secretsModule nixpkgs;
+              inherit nixpkgs sealedAge secretsModule;
               installHelper = inputs.nixos-install-helper;
               avc = self'.packages.avc;
             }
           );
 
-          # nixpkgs, disko and Lanzaboote are the ones nixos-common's boot tests ran on.
+          # nixpkgs, disko, Lanzaboote and agenix are the ones nixos-common's tests ran on.
           checks.shared-pins = detach (
             _:
             import ./tests/shared-pins.nix {
@@ -1258,16 +1276,6 @@
           # (tests/lib/control.py). Not in `checks`, so they add nothing to `nix flake
           # check`. tests/run-mutants.sh runs them all; a workstream runs its own.
           legacyPackages.mutants = {
-            # A node's identity sealed to PCR 7 (systemd-creds' own default is none, and
-            # lib/age.nix says none): it would stop opening when the installer that sealed
-            # it hands over to the signed system, or at a firmware or Secure Boot change.
-            sealed-identity-pcr-bound = detach (
-              _:
-              secretsTpm {
-                sealPcrs = "7";
-                mutant = "sealed-identity-bound-to-no-pcr";
-              }
-            );
             # The fresh files' stanza renamed to one the node's age does not know, as a
             # new stanza type from an operator's newer age would be.
             age-unreadable-stanza = detach (

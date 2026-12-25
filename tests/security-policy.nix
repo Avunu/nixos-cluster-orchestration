@@ -520,7 +520,7 @@ let
                   }
                   {
                     # The identity it decrypts with at boot.
-                    module.cluster.secrets.identityPath = lib.mkForce "/var/lib/boot-stack-probe/identity.txt";
+                    module.cluster.secrets.identityPath = lib.mkForce "/var/lib/boot-stack-probe/identity.cred";
                     keys = [
                       "ageIdentityPaths"
                       # The gate's message names it too.

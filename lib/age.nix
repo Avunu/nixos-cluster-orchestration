@@ -1,6 +1,6 @@
 # lib/age.nix — which age, and which plugins, encrypt and decrypt the site's secrets.
 #
-#   ages = import ./age.nix { inherit pkgs; };
+#   ages = import ./age.nix { inherit pkgs sealedAge; };
 #   ages.rekey                 # Go age with age-plugin-yubikey: agenix-rekey's
 #   ages.operator              # the same, for avc
 #   ages.age-plugin-yubikey    # 0.6.0, ahead of the nixpkgs pin
@@ -20,7 +20,11 @@
 # No TPM plugin anywhere: a node's identity is an `age1pq1` one sealed by its TPM with
 # systemd-creds (`node` below), which age reads as a plain key once the wrapper has
 # opened it. age-plugin-tpm's classical `age1tag1` keys are not supported.
-{ pkgs }:
+{
+  pkgs,
+  # nixos-common's `lib.sealedAge`, for `node` alone.
+  sealedAge ? throw "lib/age.nix: a node's age needs nixos-common's lib.sealedAge",
+}:
 let
   inherit (pkgs) lib;
   pinned = pkgs.age-plugin-yubikey;
@@ -58,132 +62,20 @@ rec {
   operator = rekey;
 
   # A node's (modules/secrets.nix, `ageBin`), and what an install and `avc boot identity`
-  # copy to the machine to make its identity (lib/avc.nix):
+  # copy to the machine to make its identity (lib/avc.nix): `bin/age`, which opens a
+  # `*.cred` identity through this machine's TPM, and `bin/cluster-age-identity`, which
+  # makes one. nixos-common's lib/age.nix, which says how it is sealed and tests that.
   #
-  #   bin/age                    age, with no plugin. An identity file whose name ends
-  #                              in `.cred` is a post-quantum identity sealed by this
-  #                              machine's TPM: the wrapper opens it with `systemd-creds
-  #                              decrypt` and hands it to age through a pipe, so its
-  #                              plaintext is never a file. Any other identity is given to
-  #                              age as it is (a plain key).
-  #   bin/cluster-age-identity   `new <path.cred>`: a new `age-keygen -pq` identity
-  #                              (ML-KEM-768 + X25519), sealed to this machine's TPM at
-  #                              <path.cred>; prints its `age1pq1` recipient.
-  #                              `seal <path.cred>`: the same for the identity on stdin.
-  #                              `recipient <path.cred>`: the recipient of a sealed one.
-  #
-  # The seal is `systemd-creds encrypt --with-key=tpm2`: AES-256-GCM under a key the TPM
-  # derives and releases only to a caller on this TPM, so the file is useless on any
-  # other machine and holds nothing a quantum computer could open. Not `host+tpm2`:
-  # the install seals it in the installer, whose /var/lib/systemd/credential.secret is
-  # gone with the installer. Bound to no PCR: PCR 7 moves when the node enrolls its own
-  # Secure Boot keys after the install, and at firmware and Secure Boot changes, and a
-  # PCR-bound identity would stop decrypting at each. Root on the running node can open
-  # it.
-  #
-  # `tpm2Pcrs` is for the mutant that proves the test sees a PCR binding
-  # (tests/secrets-tpm.nix); nothing else sets it.
+  # The names are the cluster's from before that was shared, and stay: the credential's is
+  # inside every identity already sealed, which would not open under another.
   node =
     {
       systemd ? pkgs.systemd,
-      tpm2Pcrs ? "",
     }:
-    let
-      inherit (pkgs) age;
-      # Embedded in the credential and checked when it is opened: a credential sealed
-      # for something else is not taken for an identity.
-      name = "cluster-secrets-identity";
-      creds = "${systemd}/bin/systemd-creds";
-      wrapper = pkgs.writeShellScriptBin "age" ''
-        # age, for a node: an identity named *.cred is opened by the TPM (lib/age.nix)
-        # and reaches age on its stdin, through a pipe. The ciphertext is then a file,
-        # as agenix gives it; one sealed identity at a time.
-        args=()
-        cred=
-        while [ $# -gt 0 ]; do
-          case "$1" in
-            -i | --identity | --identity=*)
-              if [ "$1" = "''${1#--identity=}" ]; then
-                [ $# -ge 2 ] || break
-                f=$2
-                n=2
-              else
-                f=''${1#--identity=}
-                n=1
-              fi
-              if [[ $f == *.cred ]]; then
-                if [ -n "$cred" ]; then
-                  echo "age: error: one sealed identity (*.cred) at a time" >&2
-                  exit 1
-                fi
-                cred=$f
-                args+=(-i -)
-                shift "$n"
-                continue
-              fi
-              ;;
-            --)
-              args+=("$@")
-              break
-              ;;
-          esac
-          args+=("$1")
-          shift
-        done
-        if [ -z "$cred" ]; then
-          exec ${age}/bin/age "''${args[@]}"
-        fi
-        ${creds} decrypt --name=${name} "$cred" - | ${age}/bin/age "''${args[@]}"
-      '';
-      identity = pkgs.writeShellScriptBin "cluster-age-identity" ''
-        set -euo pipefail
-        usage() {
-          echo "usage: cluster-age-identity new <path.cred> | seal <path.cred> | recipient <path.cred>" >&2
-          exit 2
-        }
-        [ $# -eq 2 ] || usage
-        cred=$2
-        [[ $cred == *.cred ]] || { echo "cluster-age-identity: $cred: a sealed identity's name ends in .cred (the node's age opens it by that)" >&2; exit 2; }
-        recipient() {
-          ${creds} decrypt --name=${name} "$1" - | ${pkgs.age}/bin/age-keygen -y
-        }
-        seal() {
-          # The identity is read from stdin and goes nowhere but the TPM-sealed file.
-          umask 077
-          mkdir -p "$(dirname "$cred")"
-          tmp=$(mktemp "$cred.XXXXXX")
-          trap 'rm -f "$tmp"' EXIT
-          ${creds} encrypt --name=${name} --with-key=tpm2 \
-            --tpm2-pcrs=${tpm2Pcrs} --tpm2-public-key-pcrs= - "$tmp"
-          chmod 0400 "$tmp"
-          # It opens, here, before it takes the name.
-          r=$(recipient "$tmp")
-          case "$r" in age1*) ;; *) echo "cluster-age-identity: what was sealed is not an age identity" >&2; exit 1 ;; esac
-          mv -f "$tmp" "$cred"
-          trap - EXIT
-          echo "$r"
-        }
-        case "$1" in
-          new)
-            if [ -e "$cred" ]; then
-              echo "cluster-age-identity: $cred exists: a node's identity is never overwritten" >&2
-              exit 1
-            fi
-            ${pkgs.age}/bin/age-keygen -pq 2>/dev/null | seal
-            ;;
-          seal) seal ;;
-          recipient) recipient "$cred" ;;
-          *) usage ;;
-        esac
-      '';
-    in
-    pkgs.symlinkJoin {
+    sealedAge {
+      inherit pkgs systemd;
+      credential = "cluster-secrets-identity";
+      tool = "cluster-age-identity";
       name = "cluster-node-age";
-      paths = [
-        wrapper
-        identity
-      ];
-      passthru = { inherit name; };
-      meta.mainProgram = "age";
     };
 }

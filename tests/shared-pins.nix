@@ -1,5 +1,6 @@
-# The boot attacks, dead disks and prompts are tested in nixos-common, on its own nixpkgs, disko
-# and Lanzaboote. That says something about a node only while these three are the same ones.
+# The boot attacks, dead disks and prompts, and the TPM-sealed identity, are tested in
+# nixos-common, on its own nixpkgs, disko, Lanzaboote and agenix. That says something about a
+# node only while these are the same ones.
 {
   pkgs,
   lib,
@@ -10,6 +11,7 @@ let
     "nixpkgs"
     "disko"
     "lanzaboote"
+    "agenix"
   ];
   inherit (lock.nodes.${lock.root}) inputs;
   own = lib.filter (
@@ -28,7 +30,7 @@ pkgs.runCommand "shared-pins" { } (
     "touch $out"
   else
     ''
-      echo "not nixos-common's: ${toString (own ++ replaced)}. Its boot tests ran on other revisions than the nodes would: set inputs.<name>.follows = \"nixos-common/<name>\", and override none of nixos-common's inputs." >&2
+      echo "not nixos-common's: ${toString (own ++ replaced)}. Its tests ran on other revisions than the nodes would: set inputs.<name>.follows = \"nixos-common/<name>\", and override none of nixos-common's inputs." >&2
       exit 1
     ''
 )
