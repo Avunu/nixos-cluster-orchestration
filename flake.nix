@@ -1228,10 +1228,13 @@
           );
 
           # nixpkgs, disko and Lanzaboote are the ones nixos-common's boot tests ran on.
-          checks.shared-pins = import ./tests/shared-pins.nix {
-            inherit pkgs lib;
-            lock = lib.importJSON ./flake.lock;
-          };
+          checks.shared-pins = detach (
+            _:
+            import ./tests/shared-pins.nix {
+              inherit pkgs lib;
+              lock = lib.importJSON ./flake.lock;
+            }
+          );
 
           # What can be proven about a closure without booting it: the ESP budget, and when
           # the boot contract moves.
