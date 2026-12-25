@@ -1,5 +1,18 @@
 # Changelog
 
+## [6.4.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.3.0...v6.4.0) (2026-12-25)
+
+
+### Features
+
+* public addresses for apps, DNS, direct mail, telephones and passwords ([#123](https://github.com/Avunu/nixos-cluster-orchestration/issues/123)) ([290327c](https://github.com/Avunu/nixos-cluster-orchestration/commit/290327cd059f00fa59cfc0e5a96941391735d77f))
+* **rakazo:** a user namespace of the app's own, and Incus on ZFS in it ([#124](https://github.com/Avunu/nixos-cluster-orchestration/issues/124)) ([ee62981](https://github.com/Avunu/nixos-cluster-orchestration/commit/ee629814f779f1becbda763ed602384cf6e07f6c))
+
+
+### Bug Fixes
+
+* **deps:** move rakazo-nix to v3.0.0 (Rakazo v0.43.0) ([#130](https://github.com/Avunu/nixos-cluster-orchestration/issues/130)) ([3793b81](https://github.com/Avunu/nixos-cluster-orchestration/commit/3793b814d405160a383dbe095305527e082b77d6))
+
 ## [6.3.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.2.0...v6.3.0) (2026-12-24)
 
 
