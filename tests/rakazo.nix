@@ -43,6 +43,9 @@ let
     }
   ];
 
+  # Over the server rakazo-nix builds, not the stand-in: evaluated only, never built.
+  realServer = extended [ { clusterApps.demo-rakazo.rakazo.package = lib.mkForce null; } ];
+
   # In a user namespace of its own, where Incus drives a ZFS dataset itself.
   isolated = extended [ { clusterApps.demo-rakazo.userNamespace.enable = true; } ];
   isoContainer = isolated.containers.demo-rakazo;
@@ -70,6 +73,12 @@ let
   others = lib.filterAttrs (n: _: n != "demo-rakazo") c.containers;
 
   checks = [
+    {
+      # rakazo-nix throws here when the nixpkgs it is given has a Node older than upstream
+      # asks for, which the stand-in server would hide.
+      name = "the real server evaluates on the locked inputs";
+      ok = lib.hasSuffix ".drv" realServer.containers.demo-rakazo.config.services.rakazo.server.package.drvPath;
+    }
     {
       name = "rakazo-nix's server module, enabled, with the env file the app's secret is";
       ok =

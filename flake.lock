@@ -470,7 +470,7 @@
         "git-hooks": "git-hooks_4",
         "nix": "nix_4",
         "nixd": "nixd_4",
-        "nixpkgs": "nixpkgs_6",
+        "nixpkgs": "nixpkgs_7",
         "rust-overlay": "rust-overlay_6"
       },
       "locked": {
@@ -496,7 +496,7 @@
         "git-hooks": "git-hooks_5",
         "nix": "nix_5",
         "nixd": "nixd_5",
-        "nixpkgs": "nixpkgs_7",
+        "nixpkgs": "nixpkgs_8",
         "rust-overlay": "rust-overlay_7"
       },
       "locked": {
@@ -2521,6 +2521,22 @@
       }
     },
     "nixpkgs_6": {
+      "locked": {
+        "lastModified": 1798086939,
+        "narHash": "sha256-Mc6ANAQnCVw3upnHWRe4lQ5E3GE7q3Y3ANIU4fvZTJ0=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "6303457f2fb12eb269851596f8f82b0a5997de1d",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_7": {
       "inputs": {
         "nixpkgs-src": "nixpkgs-src_4"
       },
@@ -2539,7 +2555,7 @@
         "type": "github"
       }
     },
-    "nixpkgs_7": {
+    "nixpkgs_8": {
       "inputs": {
         "nixpkgs-src": "nixpkgs-src_5"
       },
@@ -3003,9 +3019,7 @@
         ],
         "nix-devops": "nix-devops_5",
         "nixos-common": "nixos-common_3",
-        "nixpkgs": [
-          "nixpkgs"
-        ],
+        "nixpkgs": "nixpkgs_6",
         "pnpm2nix": "pnpm2nix_4",
         "rakazo": "rakazo"
       },

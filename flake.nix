@@ -63,9 +63,12 @@
     # Not in Dependabot's `nix` group (.github/dependabot.yml): upstream's migrations are
     # one-way and every node builds the server on each bump, so a bump is a pull request
     # of its own, read and merged by a person.
+    #
+    # Its nixpkgs is its own, on purpose: upstream raises its minimum Node ahead of the
+    # nodes' nixpkgs, rakazo-nix refuses to build on an older one, and it runs the server on
+    # the Node it built it with.
     rakazo-nix = {
       url = "github:Avunu/rakazo-nix";
-      inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
     };
     # autocraft-nix provides services.autocraft (nixosModules.default) and builds the
