@@ -278,6 +278,8 @@ in
               recoveryKeyFile = passwordFile;
               inherit identitySecretFile hostKeyFile hybridHostKeyFile;
             };
+          };
+          nixosCommon.bootSecurity = {
             sealPackage = lib.mkIf (sealEdit != null) (
               lib.mkForce (
                 config.system.build.sealPackageFor (
