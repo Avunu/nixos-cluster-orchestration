@@ -33,16 +33,16 @@ updates:
         patterns: ["*"]
 
   # flake.nix and flake.lock at the root. `fix(deps)`, unlike the rest, so a bump cuts a
-  # release (docs/maintaining/releases.md): a site's nixpkgs follows this lock's, so the bump
-  # reaches every node, and a site takes it only from the release branch.
+  # release (docs/maintaining/releases.md): a site's nixpkgs follows this lock's (which is
+  # nixos-common's), so the bump reaches every node, and a site takes it only from the release branch.
   - package-ecosystem: nix
     directory: /
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
-      # Our own releases (its `release` branch): proposed at the next weekly run.
-      exclude: ["samba-nix"]
+      # Our own releases (their `release` branches): proposed at the next weekly run.
+      exclude: ["samba-nix", "nixos-common"]
     labels:
       - dependencies
     commit-message:
@@ -51,13 +51,16 @@ updates:
       # A pull request of its own, so nothing else in the batch holds a release back.
       samba-nix:
         patterns: ["samba-nix"]
+      # Also the nodes' nixpkgs, disko and Lanzaboote, which follow it and are tested there.
+      nixos-common:
+        patterns: ["nixos-common"]
       nix:
         patterns: ["*"]
         # rakazo-nix and autocraft-nix on their own: upstream's migrations are one-way,
         # and every node builds the server on each bump, so a bump is read and merged by a
         # person, never swept into the weekly batch. (Nothing in this repository merges a
         # Dependabot pull request by itself; keep it that way for these inputs.)
-        exclude-patterns: ["rakazo-nix", "autocraft-nix", "samba-nix"]
+        exclude-patterns: ["rakazo-nix", "autocraft-nix", "samba-nix", "nixos-common"]
 
   - package-ecosystem: npm
     directory: /workers/cluster-ci

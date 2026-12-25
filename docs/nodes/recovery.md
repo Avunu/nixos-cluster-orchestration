@@ -90,7 +90,7 @@ The node halts at every boot until the secret is back; each attempt needs a powe
 4. From your workstation: `avc -y secrets reveal <node>:volume-identity/secret | ssh root@<rescue-address> install -m 0400 /dev/stdin /mnt/var/lib/volume-identity/secret`. Into a pipe, `avc secrets reveal` writes the bytes with no trailing newline, which is what the check hashes.
 5. **`umount /mnt` and `zpool export rpool`** before rebooting, then `cryptsetup close crypt-a` and `crypt-b`. A rescue interrupted before the export leaves a pool the node refuses to import at its next boot: boot rescue again and finish it.
 
-`checks.boot-degraded`'s `identity-repair-rehearsal` rehearses this sequence in a VM, including the interrupted rescue.
+`identity-repair-rehearsal` in nixos-common's `boot-degraded` check rehearses this sequence in a VM, including the interrupted rescue.
 
 ## The node's age key is gone
 
@@ -175,7 +175,7 @@ Before a machine goes back to the provider or is retired, while it is still your
 5. From the provider's rescue, discard both whole disks (`blkdiscard /dev/nvme0n1`, then `nvme1n1`). The ESPs are plaintext and hold the initrd's SSH host key and the emergency password's hash.
 6. Take the node out of `nodes`, `git rm -r` its `secrets/per-machine/<node>`, `secrets/rekeyed/<node>`, and `secrets/recipients/<node>.pub`, ship it, and push `AUDIT_TOKENS` again without it.
 
-`checks.boot-attack` shows that a cleared TPM withholds the disk key. The header wipe is `cryptsetup`'s own and is not in the VM tests.
+nixos-common's `boot-attack` check shows that a cleared TPM withholds the disk key. The header wipe is `cryptsetup`'s own and is not in the VM tests.
 
 ## Total loss
 

@@ -42,16 +42,6 @@ def esps_identical():
     return esp_differences(target, "/boot", "/boot-fallback")
 
 
-def audit_metric(name):
-    target.succeed("systemctl start cluster-boot-audit.service")
-    found = re.search(
-        rf"^{re.escape(name)} (\S+)$",
-        target.succeed("cat /var/lib/prometheus-node-exporter-text/boot_audit.prom"),
-        re.M,
-    )
-    return found.group(1) if found else None
-
-
 def unattended(disks, firmware, unplugged=False):
     """A boot nobody types into: both legs opened from their TPM slots. Returns whether it
     was that, and what happened."""
@@ -88,197 +78,6 @@ def audit_value(text, name):
 def audit_all():
     target.succeed("systemctl start cluster-boot-audit.service")
     return target.succeed("cat /var/lib/prometheus-node-exporter-text/boot_audit.prom")
-
-
-def what_the_next_boot_needs():
-    """`avc boot reboot` reads the bindings and the identity secret as they are now, through the
-    seal tool, and the audit exports both: a leg left unbound after a disk swap holds the next
-    boot at the prompt, and a deleted secret halts it. Both must show before the reboot."""
-    legs = sorted(LUKS_DEVICES.items())
-
-    def tokens_in(text):
-        return {n: audit_value(text, f'cluster_boot_tpm_tokens{{device="{d}"}}') for n, d in legs}
-
-    rc, out = seal_tool("check")
-    text = audit_all()
-    tokens = tokens_in(text)
-    control(
-        "seal-check-clean-after-unattended",
-        rc == 0
-        and out.count("OK: ") == len(legs)
-        and audit_value(text, "cluster_volume_identity_ok") == "1"
-        and set(tokens.values()) == {"1"},
-        f"rc={rc} tokens={tokens}\n{out}\n{text}",
-    )
-
-    # A leg with no binding, as after a disk replaced and never bound.
-    name, device = legs[-1]
-    target.succeed(f"systemd-cryptenroll --wipe-slot=tpm2 {device}")
-    rc, out = seal_tool("check")
-    text = audit_all()
-    control(
-        "seal-check-sees-unbound-leg",
-        rc == 1 and f"{device} has no TPM binding" in out and tokens_in(text)[name] == "0",
-        f"rc={rc}\n{out}\n{text}",
-    )
-    # Nothing on that leg can authorise a new slot now but the recovery key: a bind that is
-    # sent none (`avc boot bind` without --recovery-key) binds nothing, and neither does a
-    # wrong one.
-    rc_none, out_none = bind("--device", device, passphrase="")
-    rc_wrong, out_wrong = bind("--device", device, passphrase=WRONG)
-    control(
-        "bind-refused-without-passphrase",
-        rc_none == 2
-        and "no recovery key on stdin" in out_none
-        and rc_wrong != 0
-        and tpm_tokens()[name] == 0,
-        f"none: rc={rc_none} {out_none.strip()}; wrong: rc={rc_wrong} {out_wrong.strip()[-300:]}; tokens={tpm_tokens()}",
-    )
-    rc, out = bind("--device", device)
-    control(
-        "seal-check-rebound-leg",
-        rc == 0 and set(tpm_tokens().values()) == {1} and set(sealed_tokens().values()) == {1},
-        f"rc={rc}\n{out}",
-    )
-
-    # A slot that is there and does not open: sealed to a PCR 7 that is not this firmware's,
-    # as a binding made before a firmware update is after it. The header shows one TPM slot,
-    # like the good leg's, so only asking the TPM tells. Made with systemd-cryptenroll
-    # itself, since cluster-boot-seal seals to nothing but the PCR 7 it is run under.
-    stale = "11" * 32
-    target.succeed(
-        f"systemd-cryptenroll --wipe-slot=tpm2 {device}",
-        f"printf %s {shlex.quote(PASSPHRASE)} | systemd-cryptenroll --unlock-key-file=/dev/stdin "
-        f"--tpm2-device=auto --tpm2-pcrs=7:sha256={stale} {device}",
-        timeout=300,
-    )
-    rc, out = seal_tool("check")
-    text = audit_all()
-    control(
-        "seal-check-sees-slot-that-does-not-open",
-        rc == 1 and f"{device}: its TPM slot does not open" in out and tokens_in(text)[name] == "1",
-        f"rc={rc}\n{out}\n{text}",
-    )
-    # The audit tells it from the header alone: that leg's seal is to another PCR 7, the
-    # other leg's to this one. It is what Pcr7Changed fires on.
-    matches, burned, text = seal_audit()
-    control(
-        "audit-sees-seal-to-another-pcr7",
-        matches[name] == "0"
-        and all(v == "1" for n, v in matches.items() if n != name)
-        and burned == "0",
-        f"{matches}\n{text}",
-    )
-    # Bound already, so a plain bind refuses and leaves it. --replace is what puts it right,
-    # and leaves one slot on each leg. The stale slot does not open, so it authorises
-    # nothing: --replace with no key is refused, and the key is what renews it.
-    rc_plain, out_plain = bind("--device", device)
-    rc_nokey, out_nokey = bind("--replace", passphrase="")
-    rc, out = bind("--replace")
-    # The audit's last run, just above, found the stale seal. The bind reruns it, so the
-    # metric is right before anything else runs the audit, and Pcr7Changed clears with the
-    # rebind rather than at the next tick of the timer.
-    left, _, left_text = seal_audit(run=False)
-    control(
-        "bind-reruns-the-audit",
-        rc == 0 and set(left.values()) == {"1"},
-        f"rc={rc} matches left by the bind={left}\n{left_text}",
-    )
-    rc_check, out_check = seal_tool("check")
-    matches, _, _ = seal_audit()
-    control(
-        "bind-replace-renews-a-stale-slot",
-        rc_plain != 0
-        and "already bound" in out_plain
-        and rc_nokey == 2
-        and "no recovery key on stdin" in out_nokey
-        and set(sealed_tokens().values()) == {1}
-        and recovery_key_opens()
-        and rc == 0
-        and rc_check == 0
-        and set(tpm_tokens().values()) == {1}
-        and set(matches.values()) == {"1"},
-        f"plain: rc={rc_plain} {out_plain.strip()}; replace: rc={rc} tokens={tpm_tokens()} matches={matches}\n{out}\n"
-        f"check: rc={rc_check}\n{out_check}",
-    )
-
-    # A leg whose header the audit cannot read: it shows neither a binding nor a seal to
-    # this PCR 7, so it must report both as missing, not leave them out and read as fine.
-    # The audit's own cryptsetup is swapped for one that fails, for that one run.
-    script = target.succeed(
-        "systemctl show -p ExecStart --value cluster-boot-audit.service | grep -o '/nix/store/[^ ;]*cluster-boot-audit'"
-    ).strip()
-    tool = target.succeed(
-        f"grep -o '/nix/store/[^:]*-cryptsetup-[^:/]*/bin' {script} | head -1"
-    ).strip() + "/cryptsetup"
-    target.succeed(
-        "printf '#!/bin/sh\\nexit 1\\n' > /root/no-cryptsetup && chmod +x /root/no-cryptsetup",
-        f"mount --bind /root/no-cryptsetup {tool}",
-    )
-    try:
-        unread, _, unread_text = seal_audit()
-    finally:
-        target.succeed(f"umount {tool}")
-    control(
-        "audit-fails-closed-on-unreadable-header",
-        set(unread.values()) == {"0"} and set(tokens_in(unread_text).values()) == {"0"},
-        f"{tool}: matches={unread} tokens={tokens_in(unread_text)}\n{unread_text}",
-    )
-
-    # The identity secret gone: every generation would halt at its check.
-    target.succeed(f"mv {IDENTITY_PATH} {IDENTITY_PATH}.away")
-    rc_gone, out_gone = seal_tool("identity")
-    gone = audit_value(audit_all(), "cluster_volume_identity_ok")
-    target.succeed(f"mv {IDENTITY_PATH}.away {IDENTITY_PATH}")
-    rc_back, out_back = seal_tool("identity")
-    back = audit_value(audit_all(), "cluster_volume_identity_ok")
-    control(
-        "identity-check-sees-missing-secret",
-        rc_gone == 1 and "no identity file" in out_gone and gone == "0" and rc_back == 0 and back == "1",
-        f"gone: rc={rc_gone} metric={gone} {out_gone.strip()}; back: rc={rc_back} metric={back} {out_back.strip()}",
-    )
-
-
-def booted_entry_kept(disks, firmware):
-    """Lanzaboote keeps the entry the node booted on the ESP past configurationLimit, by finding
-    /run/booted-system among the generation links. So it holds while that link exists, which is
-    why the weekly GC keeps it (lib/generation-gc.nix, tests/deploy-safety.nix)."""
-    # other-kernel-same-pcr7 left loader.conf on generation 1's kernelupdate entry. An install
-    # writes the newest generation back as the default, and the next boot takes that.
-    first, _ = boot_unattended(disks, firmware)
-    rc, out = install_bootloader() if first else (None, "")
-    power_off()
-    ok, detail = unattended(disks, firmware)
-    control("booted-entry-boot", first and rc == 0 and ok, f"first={first} install rc={rc}\n{out}\n{detail}")
-    booted = booted_closure()
-    gen = int(target.succeed(
-        "for l in /nix/var/nix/profiles/system-*-link; do "
-        f"if [ \"$(readlink -f $l)\" = {booted} ]; then basename $l; fi; done | sed 's/system-\\([0-9]*\\)-link/\\1/' | sort -n | tail -n 1"
-    ).strip())
-    other = target.succeed(f"readlink -f {TOPLEVEL}/specialisation/kernelupdate").strip()
-    results = []
-    for i in range(6):
-        set_generation(other if i % 2 == 0 else TOPLEVEL)
-        results.append(install_bootloader()[0])
-    newest = int(target.succeed("readlink /nix/var/nix/profiles/system | sed 's/system-\\([0-9]*\\)-link/\\1/'").strip())
-    kept = {esp: on_esp(esp, gen) for esp in ("/boot", "/boot-fallback")}
-    dropped = {esp: on_esp(esp, gen + 1) for esp in ("/boot", "/boot-fallback")}
-    control(
-        "booted-entry-kept-past-the-limit",
-        results == [0] * 6 and all(kept.values()) and not any(dropped.values()) and newest - gen >= 6,
-        f"booted generation {gen}, newest {newest}, installs {results}; kept {kept}; next one {dropped}",
-    )
-    # Without its link the entry goes at the next install: what nix.gc's 14 days would do.
-    target.succeed(f"nix-env -p /nix/var/nix/profiles/system --delete-generations {gen}")
-    set_generation(other)
-    rc, out = install_bootloader()
-    gone = {esp: on_esp(esp, gen) for esp in ("/boot", "/boot-fallback")}
-    control(
-        "booted-entry-needs-its-link",
-        rc == 0 and not any(gone.values()),
-        f"rc={rc} {gone}\n{out}",
-    )
-    power_off()
 
 
 def report_tpm():
@@ -378,24 +177,6 @@ def main():
         ok, out = sbctl_verified(esp)
         control(f"sbctl-verify{esp.replace('/', '-')}", ok, out)
 
-    # The Setup Mode PCR 7 is the same constant on every machine, so a binding made now
-    # would open for anyone who clears the keys. The right key, and with none (the TPM slot
-    # that is there would authorise it), and still refused: nothing is sealed, and the
-    # install's slot is left as it was.
-    rc, out = bind()
-    rc_none, out_none = bind(passphrase="")
-    tokens, sealed = tpm_tokens(), sealed_tokens()
-    control(
-        "bind-refused-in-setup-mode",
-        rc != 0
-        and "refusing: SecureBoot=0 SetupMode=1" in out
-        and rc_none != 0
-        and "refusing: SecureBoot=0 SetupMode=1" in out_none
-        and set(sealed.values()) == {0}
-        and set(tokens.values()) == {1},
-        f"rc={rc} rc(no key)={rc_none} tokens={tokens} sealed={sealed}\n{out}\n{out_none}",
-    )
-
     # ── S4: enroll ─────────────────────────────────────────────────────────
     # The node's own tool, as `avc boot enroll` runs it: option ROMs by hash, no Microsoft
     # keys. The other boot tests enroll Microsoft's as well (enroll_keys), the opt-in.
@@ -436,17 +217,6 @@ def main():
     target.log(f"PCR 7 authority events by data length (48 is a hash, more a certificate):\n{pcr7_authorities()}")
 
     # ── S6: bind ───────────────────────────────────────────────────────────
-    # A key that is not the node's authorises nothing: no slot is sealed, and the install's
-    # is still there and still opens. (A leg with no slot that opens, and no key: refused,
-    # in what_the_next_boot_needs, where there is such a leg.)
-    rc, out = bind(passphrase=WRONG)
-    tokens, sealed = tpm_tokens(), sealed_tokens()
-    rc_tpm, _ = tpm_answer()
-    control(
-        "bind-wrong-passphrase-binds-nothing",
-        rc != 0 and set(sealed.values()) == {0} and set(tokens.values()) == {1} and rc_tpm == 0,
-        f"rc={rc} tokens={tokens} sealed={sealed} TPM rc={rc_tpm}\n{out}",
-    )
     # As `avc boot bind` runs it: nothing on stdin, so the recovery key never leaves the
     # repository. Each leg's own slot authorises the new one. One TPM slot on each leg
     # afterwards, sealed to PCR 7: the install's is gone. The TPM opens both here, under the
@@ -476,25 +246,6 @@ def main():
     # install's changes of PCR 7: unsealed before, matching from the bind on.
     matches, _, text = seal_audit()
     control("audit-seal-matches-after-bind", set(matches.values()) == {"1"}, f"{matches}\n{text}")
-    # Bound twice is refused, with a key or without, and the slots stay as they were.
-    rc, out = bind()
-    rc_none, out_none = bind(passphrase="")
-    tokens = tpm_tokens()
-    control(
-        "bind-twice-refused",
-        rc != 0 and "already bound" in out and rc_none != 0 and "already bound" in out_none and set(tokens.values()) == {1},
-        f"rc={rc} rc(no key)={rc_none} tokens={tokens}\n{out}\n{out_none}",
-    )
-    # The whole log, which names this node's cert, is the proof wherever there is one.
-    rc, out = bind("--replace", passphrase="")
-    tokens, sealed = tpm_tokens(), sealed_tokens()
-    proof = audit_value(audit_all(), 'cluster_boot_seal_proof{proof="event-log"}')
-    control(
-        "bind-on-the-event-log",
-        rc == 0 and "Bound (proof: event-log)" in out and set(sealed.values()) == {1}
-        and set(tokens.values()) == {1} and proof == "1",
-        f"rc={rc} tokens={tokens} sealed={sealed} metric={proof}\n{out}",
-    )
     # ── a new generation, as a deploy installs one ─────────────────────────
     newgen = target.succeed(f"readlink -f {TOPLEVEL}/specialisation/newgen").strip()
     set_generation(newgen)
@@ -533,38 +284,14 @@ def main():
 
     failed = target.succeed("systemctl list-units --state=failed,auto-restart --no-legend --plain")
     control("unattended-no-failed-units", failed.strip() == "", failed)
-    what_the_next_boot_needs()
-    power_off()
-
-    # Nothing about an unattended boot wears out.
-    results = []
-    for _ in range(2):
-        ok, detail = unattended(disks, firmware)
-        results.append((ok and pcr7() == enforcing_pcr7, detail))
-        power_off()
-    control("repeat-boots", all(ok for ok, _ in results), "\n".join(d for _, d in results))
-
-    # The TPM is all an unattended boot asks: the same boot with the cable out from power-on.
-    ok, detail = unattended(disks, firmware, unplugged=True)
-    carrier = target.succeed(f"cat /sys/class/net/{WAN_INTERFACE}/carrier 2>&1 || true").strip() if ok else ""
+    # What modules/boot-security-core.nix adds to the audit.
     control(
-        "unattended-with-no-network",
-        ok and carrier == "0" and pcr7() == enforcing_pcr7,
-        f"carrier on {WAN_INTERFACE}: {carrier!r}\n{detail}",
+        "audit-node-metrics",
+        re.search(r"^cluster_iommu_groups \d+$", text, re.M) is not None
+        and re.search(r"^cluster_watchdog_device [01]$", text, re.M) is not None
+        and re.search(r"^cluster_core_pattern_ok [01]$", text, re.M) is not None
+        and audit_value(text, "cluster_zpool_plain_vdevs") == "0"
+        and audit_value(text, "cluster_volume_identity_ok") == "1",
+        text,
     )
     power_off()
-
-    # A kernel update is a new signed entry with the same signer: PCR 7 doesn't move, so the
-    # binding holds. The entry is selected through the unsigned loader.conf, as anyone can.
-    select_entry(disks, "kernelupdate", generation=1)
-    ok, detail = unattended(disks, firmware)
-    running = target.succeed("uname -r").strip() if ok else ""
-    control(
-        "other-kernel-same-pcr7",
-        ok and running != base_kernel and pcr7() == enforcing_pcr7 and enforcing(),
-        f"kernel {running} (base {base_kernel}), PCR 7 against {enforcing_pcr7}\n{detail}",
-    )
-    power_off()
-
-    # Last: it takes generation 1, and its kernelupdate entry, off the ESPs.
-    booted_entry_kept(disks, firmware)

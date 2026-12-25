@@ -110,7 +110,7 @@ let
           boot-install = "the library's boot-install";
           boot-fallback = "the library's boot-fallback";
           wordpress-site-smoke = "the library's wordpress-site-smoke";
-          boot-attack = "not re-exported";
+          boot-closure = "not re-exported";
         };
         inputs.nixpkgs.outPath = libraryNixpkgs;
         lib = {
@@ -163,10 +163,11 @@ let
           "app25"
           "app389"
         ])
-        && failing [
-          "app25"
-          "app26"
-        ] == [ ];
+        &&
+          failing [
+            "app25"
+            "app26"
+          ] == [ ];
     }
     {
       name = "every node runs the whole of it: no service is one tagged node's";

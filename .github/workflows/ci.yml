@@ -59,7 +59,7 @@ jobs:
     needs: list
     name: check (${{ matrix.check }})
     runs-on: [self-hosted, linux, x64, kvm]
-    # The slowest, boot-attack, took about 31 minutes on a 125 GB build host. A VM test
+    # The slowest takes about 20 minutes on a 125 GB build host. A VM test
     # also waits for one of its host's slots (tools/ci/build.sh, CI_VM_SLOTS), behind
     # other runs' tests, and that wait counts here.
     timeout-minutes: 300

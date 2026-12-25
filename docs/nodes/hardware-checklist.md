@@ -28,7 +28,7 @@ A VM can't prove these. Run each on the first real node, with canary data only, 
 
 **YubiKeys**
 - `age-plugin-yubikey` with each of the two keys: `avc secrets provision`, `avc secrets reveal`, and an install with the other operator's key plugged in (`avc` names the one it found once, and asks for no other); with both plugged in, asked once which. Count the touches an install asks for, and whether the PIN policy asks once or every time.
-- SSH with the operators' `ed25519-sk` keys: to the rescue system (nixos-anywhere copies a temporary key of its own after the first connection), to a node, and to the initrd (`avc boot unlock`). The initrd's sshd accepts such a key in a VM (`checks.boot-fallback`, with OpenSSH's software authenticator); a real key adds the touch.
+- SSH with the operators' `ed25519-sk` keys: to the rescue system (nixos-anywhere copies a temporary key of its own after the first connection), to a node, and to the initrd (`avc boot unlock`). The initrd's sshd accepts such a key in a VM (nixos-common's `boot-fallback` check, with OpenSSH's software authenticator); a real key adds the touch.
 
 **Network**
 - The WAN NIC's real name and driver in the initrd (`lspci -k`), so `initrdNicModules` is right and `avc boot unlock` reaches the prompt.

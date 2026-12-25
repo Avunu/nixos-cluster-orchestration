@@ -169,8 +169,6 @@ in
       mutant ? "",
       extraModule ? { },
       targetModule ? { },
-      # The mutant that leaves the keys unenrolled, so that nothing is enforcing.
-      skipEnroll ? false,
       globalTimeout ? 3600,
       # What the target's seal tool is built from, for the mutant that takes a refusal out.
       sealEdit ? null,
@@ -348,7 +346,6 @@ in
         { nodes, ... }:
         ''
           MUTANT = "${mutant}"
-          SKIP_ENROLL = ${if skipEnroll then "True" else "False"}
           QEMU_IMG = "${pkgs.qemu_kvm}/bin/qemu-img"
           TOPLEVEL = "${nodes.target.system.build.toplevel}"
           DISKO = "${nodes.target.system.build.diskoScript}"
