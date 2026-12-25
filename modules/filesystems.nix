@@ -17,7 +17,7 @@
 #               the pool is imported from (boot.zfs.devNodes), and the boot audit's dmsetup.
 #
 # Not here: `loop` stays in boot.kernelModules (nixpkgs' default; a block device, not a
-# filesystem, and tests/boot-degraded.py uses one).
+# filesystem, and nixos-common's boot tests use one).
 {
   config,
   lib,

@@ -31,11 +31,6 @@ EMERGENCY = re.compile(r"Reached target .*Emergency Mode")
 # connecting to it can't be undone. Nothing on the console names stage 2 itself: there is no
 # "Welcome to" line there.
 SWITCHED = re.compile(r"systemd\[1\]: Switching root\.")
-# A halt says so on the way down. The kernel's own last line can be a long time coming, or lost,
-# with ZFS still writing to devices that have stopped, and those errors can land in the middle
-# of systemctl's line, which is why this matches only the end of the word. Seen: `Halting.[...]
-# I/O error` on one line, and `H[...] I/O error` then `alting.` on two.
-HALTED = re.compile(r"System halted|alting\.")
 
 WRONG = "this-is-not-the-passphrase"
 
@@ -300,31 +295,6 @@ def provision(inspect=None, firmware=None, keep_install_slots=False):
         (BASE / f"{letter}.qcow2").chmod(stat.S_IRUSR)
 
 
-def edit_esp(disks, *commands):
-    """From the installer, what anyone with the disk can do to the unsigned ESP."""
-    installer_up(disks)
-    for part in ("disk-nvme0-ESP", "disk-nvme1-ESP"):
-        installer.succeed(
-            "mkdir -p /e",
-            f"mount /dev/disk/by-partlabel/{part} /e",
-            *commands,
-            "umount /e",
-        )
-    installer.shutdown()
-
-
-def select_entry(disks, specialisation, generation=1):
-    # loader.conf is unsigned, and every signed entry on the ESP is fair game. Fails if no
-    # such entry exists, because a selection that silently didn't apply boots the default.
-    pattern = f"nixos-generation-{generation}-specialisation-{specialisation}-*"
-    edit_esp(
-        disks,
-        f"ls /e/EFI/Linux/{pattern}.efi",
-        f"sed -i 's/^default .*/default {pattern}/' /e/loader/loader.conf",
-        f"grep -qF 'default {pattern}' /e/loader/loader.conf",
-    )
-
-
 # ── booting ───────────────────────────────────────────────────────────────
 
 
@@ -522,11 +492,6 @@ def serial(machine=None):
     return lambda text: machine.send_console(text + "\n")
 
 
-def tty0(machine=None):
-    machine = machine or target
-    return lambda text: machine.send_chars(text + "\n", delay=0.05)
-
-
 def wait_stage2(machine, timeout):
     """Whether the stage-2 backdoor answered in time. connect() can't be cancelled, so
     it gets its own thread, and a test that sees False fails or crashes the VM."""
@@ -534,22 +499,6 @@ def wait_stage2(machine, timeout):
     thread.start()
     thread.join(timeout)
     return not thread.is_alive()
-
-
-def type_until_console(machine, send, answer, regex, timeout=240):
-    """Answers each prompt until the console says something matching. Returns whether it did."""
-    after = 0
-    reader = ConsoleReader(machine)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if reader.search(regex) is not None:
-            return True
-        found = next_prompt(machine, after, 0.5, ANY_PROMPT)
-        if found is not None:
-            after = found
-            time.sleep(0.5)
-            send(answer)
-    return False
 
 
 def connecting(machine):
@@ -657,15 +606,13 @@ def sealed_checkpoint():
     boot(disks, firmware=firmware)
     control("sealed-first-boot", type_until_stage2(target, serial()), "no first boot")
     target.wait_for_unit("multi-user.target")
-    if not SKIP_ENROLL:
-        rc, out = enroll_keys()
-        control("sealed-enroll", rc == 0, out)
+    rc, out = enroll_keys()
+    control("sealed-enroll", rc == 0, out)
     power_off()
-    if not SKIP_ENROLL:
-        boot(disks, firmware=firmware)
-        control("sealed-second-boot", type_until_stage2(target, serial()), "no boot once enrolled")
-        control("sealed-enforcing", enforcing(), secure_boot_status())
-        power_off()
+    boot(disks, firmware=firmware)
+    control("sealed-second-boot", type_until_stage2(target, serial()), "no boot once enrolled")
+    control("sealed-enforcing", enforcing(), secure_boot_status())
+    power_off()
     # swtpm exits a moment after QEMU, and the copies of this are taken next.
     time.sleep(2)
     return freeze(disks), firmware
@@ -713,32 +660,6 @@ def answer_over_ssh(password):
 # ── changing the shape of the machine ─────────────────────────────────────
 
 
-def without_drive(letter):
-    """A start script with that drive physically gone: no blank replacement, no device at
-    all. Returns a function that puts the original back."""
-    original = target.start_command
-    text = Path(original._cmd).read_text()
-    edited, count = re.subn(
-        rf"-drive [^\n]*?/{letter}\.qcow2[^\n]*?-device virtio-blk-pci,[^\s\\]*",
-        "",
-        text,
-    )
-    if count != 1:
-        raise Exception(f"expected one drive {letter} in the start script, found {count}")
-    path = WORK / f"run-without-{letter}"
-    path.write_text(edited)
-    path.chmod(0o755)
-    target.start_command = type(original)(str(path))
-
-    def restore():
-        target.start_command = original
-
-    return restore
-
-
-# What OVH's ASRock Rack boards hand Linux (their Final Events table does not parse): a log
-# that names no authority and replays to nothing the TPM holds. Here, the log's header alone,
-# over the real one; restore_event_log() takes it away.
 EVENT_LOG = "/sys/kernel/security/tpm0/binary_bios_measurements"
 
 
