@@ -1,7 +1,7 @@
 # modules/kinds/autocraft.nix — clusterApps.<name>.autocraft: an AutoCraft server.
 #
 #   autocraft = { hostname; homeOwner; operators; trackedRepos; defaultSwitches;
-#                 repoSwitches; pipeline; mention; settings; package;
+#                 repoSwitches; pipeline; mention; settings; package; jev;
 #                 repoStatus = { hostname; repos; firstPartyOwners; categories;
 #                                intervalMinutes; settings; }; };
 #
@@ -28,6 +28,9 @@
 #     issues when the operator registers the App (id, slug, private key, client id and
 #     secret) and the webhook secret the operator gives it, all prompted, so the App can
 #     be re-registered without touching the session key.
+#   - Optionally (`jev`) TypeSafe's Jev model for the first pass of triage, with a
+#     TypeSafe API key (`<name>-jev`, asked for). Off by default, because the text of the
+#     issues and pull requests then goes to TypeSafe.
 #   - No database dump: the state is SQLite. The backup is a snapshot of the app's
 #     dataset, after autocraft-backup has written a consistent copy into it.
 #   - No preview. A preview's database is a clone of the app's, and its processes would
@@ -41,7 +44,8 @@
 #
 # What this asks of autocraft-nix: nixosModules.default, with services.autocraft's
 # baseUrl, listen, trustProxy, secretFiles, identity, homeOwner, operators, pipeline,
-# mention, trackedRepos, defaultSwitches, repoSwitches, environment and package; and
+# mention, trackedRepos, defaultSwitches, repoSwitches, environment, jev.apiKeyFile and
+# package; and
 # nixosModules.repo-status, with services.craft-repo-status's repos, firstPartyOwners,
 # categories, tokenFile, intervalMinutes, settings and listen.
 {
@@ -195,6 +199,16 @@ let
         default = null;
         description = "Replaces the server autocraft-nix builds (its packages.autocraft). null = autocraft-nix's own.";
       };
+      jev = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether TypeSafe's Jev model does the first pass of classify, priority and
+          duplicates, with the TypeSafe API key `<name>-jev` asks for. The text of the
+          tracked issues and pull requests, private repos' included, is then sent to
+          TypeSafe. false = Claude Haiku does that work through the Task Runners.
+        '';
+      };
       repoStatus = mkOption {
         type = types.nullOr repoStatusType;
         default = null;
@@ -268,6 +282,7 @@ in
                   mention
                   ;
                 environment = o.settings;
+                jev.apiKeyFile = lib.mkIf o.jev "/run/secrets/typesafe-api-key";
               }
               // lib.optionalAttrs (o.defaultSwitches != null) { inherit (o) defaultSwitches; }
               // lib.optionalAttrs (o.package != null) { inherit (o) package; };
@@ -280,6 +295,9 @@ in
             secrets =
               secretMounts pv.base sessionField
               // secretMounts "${pv.base}-github-app" appFields
+              // lib.optionalAttrs o.jev (
+                secretMounts "${pv.base}-jev" { typesafe-api-key = "typesafe-api-key"; }
+              )
               // lib.optionalAttrs (rs != null) (
                 secretMounts "${pv.base}-repo-status" { github-token = "github-token"; }
               );
@@ -382,6 +400,18 @@ in
           };
         }
       ) apps
+      # TypeSafe's key, for its Jev model.
+      // lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair "${name}-jev" {
+          share = true;
+          prompts.typesafe-api-key = {
+            description = "${name}: a TypeSafe API key, for the Jev model";
+            type = "hidden";
+            persist = true;
+          };
+        }
+      ) (lib.filterAttrs (_: a: a.autocraft.jev) apps)
       # The repo status page's GitHub token: read-only, its own rate limit.
       // lib.mapAttrs' (
         name: _:
