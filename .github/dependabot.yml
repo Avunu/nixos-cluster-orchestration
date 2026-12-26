@@ -1,6 +1,6 @@
 # Dependabot keeps this repository's dependencies current: one entry per package ecosystem
-# and directory, one pull request per entry each week, and a seven-day cooldown before a
-# new release is proposed. Nothing here merges automatically.
+# and directory, one pull request per entry each week (the root's nix entry:
+# each weekday), and a seven-day cooldown before a new release is proposed. Nothing here merges automatically.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -35,13 +35,16 @@ updates:
   # flake.nix and flake.lock at the root. `fix(deps)`, unlike the rest, so a bump cuts a
   # release (docs/maintaining/releases.md): a site's nixpkgs follows this lock's (which is
   # nixos-common's), so the bump reaches every node, and a site takes it only from the release branch.
+  # Each weekday, for nixos-common, which brings nixpkgs' security fixes: it moves nixpkgs from
+  # 04:00 UTC and releases it by itself, so this looks at 08:00.
   - package-ecosystem: nix
     directory: /
     schedule:
-      interval: weekly
+      interval: daily
+      time: "08:00"
     cooldown:
       default-days: 7
-      # Our own releases (their `release` branches): proposed at the next weekly run.
+      # Our own releases (their `release` branches): proposed at the next run.
       exclude: ["samba-nix", "nixos-common"]
     labels:
       - dependencies
