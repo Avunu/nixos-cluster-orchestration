@@ -5,7 +5,8 @@
 # webhook signatures and the backup). What can regress here unnoticed is the wiring:
 # that every field of the secrets file is a mounted secret the generators make, that the
 # tunnel reaches the dashboard, that the state and its backup are the app's dataset, and
-# that the repo status page is behind Access with its own token, or absent.
+# that the repo status page is behind Access with its own token, or absent, and
+# that Jev has its key, or is off.
 #
 # Run: nix build .#checks.<system>.autocraft
 {
@@ -24,6 +25,7 @@ let
   withSlots = extended [ { clusterApps.demo-autocraft.preview.slots = 1; } ];
   noTunnel = extended [ { clusterApps.demo-autocraft.tunnel.id = lib.mkForce ""; } ];
   noStatus = extended [ { clusterApps.demo-autocraft.autocraft.repoStatus = lib.mkForce null; } ];
+  withJev = extended [ { clusterApps.demo-autocraft.autocraft.jev = true; } ];
   noStatusApp = noStatus.clusterApps.demo-autocraft;
   rs = guest.services.craft-repo-status;
 
@@ -173,6 +175,27 @@ let
         && !(noStatusApp.secrets ? github-token)
         && !(noStatus.cluster.secrets.generators ? demo-autocraft-repo-status)
         && !(noStatusApp.tunnel.ingress ? "status.example.com");
+    }
+    {
+      name = "Jev is off by default; on, it has its own asked-for TypeSafe key, mounted and in no setting";
+      ok =
+        let
+          jevGen = withJev.cluster.secrets.generators.demo-autocraft-jev;
+          jevAc = withJev.containers.demo-autocraft.config.services.autocraft;
+        in
+        ac.jev.apiKeyFile == null
+        && !(app.secrets ? typesafe-api-key)
+        && !(gens ? demo-autocraft-jev)
+        && jevAc.jev.apiKeyFile == "/run/secrets/typesafe-api-key"
+        && jevAc.environment == ac.environment
+        &&
+          withJev.clusterApps.demo-autocraft.secrets.typesafe-api-key == {
+            generator = "demo-autocraft-jev";
+            file = "typesafe-api-key";
+          }
+        && jevGen.share
+        && jevGen.prompts.typesafe-api-key.type == "hidden"
+        && jevGen.prompts.typesafe-api-key.persist;
     }
     {
       name = "a preview slot is refused";

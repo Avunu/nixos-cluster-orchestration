@@ -185,11 +185,11 @@
         "pnpm2nix": "pnpm2nix"
       },
       "locked": {
-        "lastModified": 1798118414,
-        "narHash": "sha256-OMCKLa0M6dSetyF8mceOcwRze6kQhYUdwH+nmPF4Aro=",
+        "lastModified": 1798303425,
+        "narHash": "sha256-+Q7fygC6sUZ8NPS6PT7El2yHlKnB0E4zJDhVT1TYvz4=",
         "owner": "Avunu",
         "repo": "autocraft-nix",
-        "rev": "9fdea1f270f8b83eb2bf2d5fa3c7648309efe72e",
+        "rev": "a1a6a87a7676197d8fe4fb64816c77fee3f170f3",
         "type": "github"
       },
       "original": {
