@@ -24,7 +24,7 @@ The version comes from the commits merged since the last release, by their conve
 
 - `fix:` makes a patch release, and `feat:` a minor one.
 - A breaking change makes a major one: `!` after the type, and a `BREAKING CHANGE:` footer that says what a site does about it.
-- `docs:`, `ci:`, `chore:`, `refactor:`, `test:` and `style:` release nothing by themselves. Dependabot's nix entry is `fix(deps)`, because a site's nixpkgs follows the library's and so a bump of the lock reaches every node; its other entries are `chore(deps)`. samba-nix and nixos-common are locked at their `release` branches, so each of their releases comes as a pull request of its own at the next weekly run, without the seven-day cooldown. nixos-common's is also how nixpkgs, disko, Lanzaboote and agenix move here ([Testing](testing.md#the-pins-shared-with-nixos-common)).
+- `docs:`, `ci:`, `chore:`, `refactor:`, `test:` and `style:` release nothing by themselves. Dependabot's nix entry is `fix(deps)`, because a site's nixpkgs follows the library's and so a bump of the lock reaches every node; its other entries are `chore(deps)`. samba-nix and nixos-common are locked at their `release` branches, so each of their releases comes as a pull request of its own at the next weekday's run, without the seven-day cooldown. nixos-common's is also how nixpkgs, disko, Lanzaboote and agenix move here ([Testing](testing.md#the-pins-shared-with-nixos-common)).
 - A `Release-As: X.Y.Z` footer sets the version outright.
 
 The first release is `v1.0.0`, set by the `Release-As: 1.0.0` footer of the commit that added releases. The library already runs in production and has had breaking changes (`feat!:`), so a `0.x` line, where a breaking change rides in a minor, would say less than the version should.

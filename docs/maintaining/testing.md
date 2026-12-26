@@ -97,7 +97,7 @@ The VM tests take the real machine modules and change only what a VM cannot have
 
 Boot security's mechanism is [nixos-common](https://github.com/Avunu/nixos-common)'s, and so are the tests that attack it: dead and forged disks, tampered boot files, a cleared TPM, refused binds, and a person at the prompt. So is the TPM-sealed identity a node decrypts its secrets with, bound to no PCR. They run there once for each change of what they depend on, and hold for a node here only on the same nixpkgs, disko, Lanzaboote and agenix. So `flake.nix` takes those four from nixos-common with `follows`, and `shared-pins` fails if one is pinned here.
 
-They move when nixos-common makes a release, as one Dependabot pull request. For a nixpkgs fix that cannot wait for the weekly run: merge the bump and its release in nixos-common, then `nix flake update nixos-common` here.
+They move when nixos-common makes a release, as one Dependabot pull request. nixos-common takes nixpkgs from `nixos-unstable` each weekday and releases it once its tests pass, and Dependabot looks here a few hours later. For a nixpkgs fix that cannot wait for that: merge the bump and its release in nixos-common, then `nix flake update nixos-common` here.
 
 ## Continuous integration
 
