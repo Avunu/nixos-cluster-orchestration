@@ -103,8 +103,8 @@ let
   # `share = true` for the same reason.
   credsGuestName = "cloudflared";
 
-  # Written when a guest switch fails, removed when one succeeds, and
-  # mirrored as cluster_app_deploy_degraded{app} for Prometheus. See the
+  # Written when a guest switch fails, removed when one succeeds or the container
+  # stops, and mirrored as cluster_app_deploy_degraded{app} for Prometheus. See the
   # container@ overrides below.
   degradedMarker = "/run/cluster-app-deploy-failed/${n}";
 
@@ -822,7 +822,8 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
   # because the host is fine.
   #
   # A (re)start runs the current closure, so it clears both; that is also
-  # what a reboot does, through Nomad.
+  # what a reboot does, through Nomad. So does a stop (cluster-app-secrets@ below):
+  # an app that Nomad moved is no longer this node's to report.
   #
   # Still synchronous: the reload waits for the guest switch, so a deploy
   # converges the node's apps in order and never overlaps itself.
@@ -907,6 +908,10 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
   # state is acquired, which can take hours; part of it, so every stop or restart of the
   # container stops or writes it again. Never restarted by a switch: written then, it
   # would describe the new secrets and not what is mounted.
+  #
+  # Its stop takes the degraded mark along (lib/container-gone.nix), here for the same
+  # reason: container@'s unit file cannot change without costing a reload, and a unit that
+  # is already up on every node has its new ExecStop from the next switch on.
   systemd.services."cluster-app-secrets@${n}" = {
     description = "Record the secrets container@${n} mounts";
     wantedBy = [ "container@${n}.service" ];
@@ -918,6 +923,13 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       Type = "oneshot";
       RemainAfterExit = true;
       ExecStart = secretsRecord;
+      ExecStop = import ./container-gone.nix {
+        inherit pkgs;
+        name = n;
+        systemd = config.systemd.package;
+        marker = degradedMarker;
+        metric = deployMetric;
+      };
     };
   };
 
