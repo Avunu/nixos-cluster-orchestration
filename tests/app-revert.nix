@@ -81,6 +81,32 @@ pkgs.testers.runNixOSTest {
           }
         );
       };
+      # The unit that carries its ExecStop there, too.
+      systemd.services."cluster-app-secrets@probe" = {
+        wantedBy = [ "container@probe.service" ];
+        before = [ "container@probe.service" ];
+        partOf = [ "container@probe.service" ];
+        restartIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${pkgs.coreutils}/bin/true";
+          ExecStop = import ../lib/container-gone.nix {
+            inherit pkgs metric marker;
+            name = "probe";
+            systemd = config.systemd.package;
+          };
+        };
+      };
+      system.activationScripts.prune-app-metrics = import ../lib/prune-app-metrics.nix {
+        inherit lib;
+        systemd = config.systemd.package;
+        textDir = "/var/lib/metrics";
+        known = [
+          "probe"
+          "moved"
+        ];
+      };
       specialisation =
         lib.mapAttrs (_: v: { configuration.containers.probe.config = lib.mkForce (app v); })
           {
@@ -143,6 +169,29 @@ pkgs.testers.runNixOSTest {
         assert runs() == "", "an old version was started on a new database"
         assert guest("cat /var/lib/probe/schema") == "4"
         machine.fail("test -L /nix/var/nix/gcroots/cluster-app-reverted-probe")
+
+    with subtest("a degraded app stays marked while it runs, and no longer once it stops"):
+        machine.succeed("systemctl restart cluster-app-secrets@probe.service")
+        assert machine.succeed("cat /run/degraded").strip() == "1"
+        machine.succeed("test -e ${marker}")
+        # The clearing unit stops after the container, which is all this waits for.
+        machine.succeed("systemctl stop container@probe.service")
+        machine.wait_until_succeeds("test \"$(systemctl show -p ActiveState --value cluster-app-secrets@probe.service)\" = inactive")
+        assert machine.succeed("cat /run/degraded").strip() == "0"
+        machine.fail("test -e ${marker}")
+        machine.succeed("systemctl start container@probe.service")
+        machine.wait_until_succeeds("nixos-container run probe -- true")
+
+    with subtest("a switch drops the deploy metric of an app that does not run here"):
+        machine.succeed(
+            "mkdir -p /var/lib/metrics ${builtins.dirOf marker}",
+            "cd /var/lib/metrics && touch cluster_app_deploy_{probe,moved,gone}.prom cluster_backup_moved_db.prom cluster_backup_gone_db.prom",
+            "touch ${builtins.dirOf marker}/moved",
+        )
+        deploy("good")
+        left = machine.succeed("ls /var/lib/metrics").split()
+        assert left == ["cluster_app_deploy_probe.prom", "cluster_backup_moved_db.prom"], left
+        machine.fail("test -e ${builtins.dirOf marker}/moved")
 
     with subtest("a container that starts runs what was deployed"):
         deploy("good")

@@ -45,27 +45,12 @@ in
   };
   systemd.tmpfiles.rules = [ "d ${textDir} 0755 root root -" ];
 
-  # Per-app textfile metrics outlive the app: once an app leaves apps/, nothing
-  # rewrites its cluster_backup_* or cluster_app_deploy_* file, so its
-  # BackupStale and AppDeployDegraded alerts would fire forever (demo-erp
-  # did, for a week after its removal). Drop the files of apps no longer
-  # declared on every switch. Only metrics are removed; the app's state under
-  # /var/lib/nixos-containers is left for a human.
+  # On every switch and at boot: the metrics of apps and containers that are gone.
   system.activationScripts.prune-app-metrics = ''
-    known=" ${lib.concatStringsSep " " known} "
-    for f in ${textDir}/cluster_app_deploy_*.prom ${textDir}/cluster_backup_*.prom ${textDir}/cluster_e2e_*.prom; do
-      [ -e "$f" ] || continue
-      b=''${f##*/}
-      case "$b" in
-        cluster_app_deploy_*) app=''${b#cluster_app_deploy_}; app=''${app%.prom} ;;
-        cluster_e2e_*) app=''${b#cluster_e2e_}; app=''${app%.prom} ;;
-        *) app=''${b#cluster_backup_}; app=''${app%_*.prom} ;;
-      esac
-      case "$known" in
-        *" $app "*) ;;
-        *) echo "prune-app-metrics: removing $b ($app is no longer declared)"; rm -f "$f" ;;
-      esac
-    done
+    ${import ../lib/prune-app-metrics.nix {
+      inherit lib textDir known;
+      systemd = config.systemd.package;
+    }}
     # The database archive is gone (it wrote these); so are its metrics.
     rm -f ${textDir}/cluster_db_archive_*.prom
   '';
