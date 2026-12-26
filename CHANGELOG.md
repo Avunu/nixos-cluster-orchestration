@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.4.1](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.4.0...v6.4.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **monitoring:** clear an app's degraded mark when it leaves the node ([#132](https://github.com/Avunu/nixos-cluster-orchestration/issues/132)) ([9312807](https://github.com/Avunu/nixos-cluster-orchestration/commit/93128071e6977fef6807e871e23ce4ec7f4146b2))
+
 ## [6.4.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.3.0...v6.4.0) (2026-12-25)
 
 
