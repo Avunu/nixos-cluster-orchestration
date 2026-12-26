@@ -1,0 +1,7 @@
+{
+  "source": {
+    "url": "github:acme/two",
+    "input": "shop"
+  },
+  "odoo": {}
+}

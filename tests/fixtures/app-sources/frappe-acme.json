@@ -1,0 +1,9 @@
+{
+  "source": {
+    "url": "git+https://github.com/acme/bench.git?ref=main&submodules=1",
+    "input": "bench-acme"
+  },
+  "frappe": {
+    "site": "erp.example.com"
+  }
+}

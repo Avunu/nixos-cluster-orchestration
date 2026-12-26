@@ -10,7 +10,10 @@
 # definitions of one app and merge, so a tool-written site can still be
 # extended by hand; use lib.mkForce to override what the JSON sets.
 #
-# `enable = false;` in a file leaves the app out entirely -- declared, with
+# A .json may also name the app's source repository, in `source`: the flake input its
+# package comes from (lib/app-sources.nix).
+#
+# `enable = false;` in either file leaves the app out entirely -- declared, with
 # its parameters, but not deployed (e.g. while its tunnel does not exist).
 #
 # What an app IS comes from its kind, a typed namespace on the entry --
@@ -24,6 +27,7 @@
   lib,
   pkgs,
   config,
+  clusterLib,
   clusterSite,
   ...
 }:
@@ -32,8 +36,8 @@ let
   entries = if appsDir != null && builtins.pathExists appsDir then builtins.readDir appsDir else { };
   files = ext: lib.filterAttrs (f: kind: kind == "regular" && lib.hasSuffix ext f) entries;
 
-  # `preview.slots = N` makes N more entries from the same file, `<name>-pv1` to
-  # `<name>-pvN`: the containers a pull request's preview runs in
+  # `preview.slots = N` makes N more entries from the app's file or files, `<name>-pv1`
+  # to `<name>-pvN`: the containers a pull request's preview runs in
   # (modules/ci-agent.nix). The same kind with the same parameters, so the same
   # mounts, limits and firewall, each named for the app whose data it gets a copy
   # of (`preview.of`). What a slot must not share with the app is left out: its
@@ -42,7 +46,7 @@ let
   # an OIDC client, and its reserved addresses (network.publicIPv4, publicIPv6), with
   # the inbound ports on them and the fixed address they reach (ingressPorts, hostOctet).
   previewSlots =
-    name: e:
+    slots: name: e:
     lib.listToAttrs (
       lib.genList (
         i:
@@ -83,36 +87,49 @@ let
             ];
           }
         )
-      ) (e.preview.slots or 0)
+      ) slots
     );
 
-  # An app switched off with `enable = false` is not defined at all.
-  entry =
-    name: e:
-    lib.optionalAttrs (e.enable or true) (
-      { ${name} = removeAttrs e [ "enable" ]; } // previewSlots name e
-    );
-
-  fromNix = lib.mapAttrsToList (
+  fromNix = lib.mapAttrs' (
     f: _:
     let
       name = lib.removeSuffix ".nix" f;
     in
-    entry name (
-      import (appsDir + "/${f}") {
+    lib.nameValuePair name [
+      (import (appsDir + "/${f}") {
         inherit
           inputs
           lib
           pkgs
           name
           ;
-      }
-    )
+      })
+    ]
   ) (files ".nix");
 
-  fromJson = lib.mapAttrsToList (
-    f: _: entry (lib.removeSuffix ".json" f) (builtins.fromJSON (builtins.readFile (appsDir + "/${f}")))
+  fromJson = lib.mapAttrs' (
+    f: _:
+    let
+      name = lib.removeSuffix ".json" f;
+    in
+    lib.nameValuePair name [
+      (clusterLib.appSources.apply { inherit inputs appsDir; } name (
+        builtins.fromJSON (builtins.readFile (appsDir + "/${f}"))
+      ))
+    ]
   ) (files ".json");
+
+  # Each app's definitions, one per file. What is about the app and not the file is read
+  # from both: an app either file switches off is not defined at all, and a preview slot
+  # is made from all of its app, whichever file asks for it.
+  definitions =
+    name: defs:
+    let
+      slots = lib.foldl' lib.max 0 (map (e: e.preview.slots or 0) defs);
+    in
+    lib.optionals (lib.all (e: e.enable or true) defs) (
+      map (e: { ${name} = removeAttrs e [ "enable" ]; } // previewSlots slots name e) defs
+    );
 
   # The tunnel credentials every app gets unless it names its own:
   # <name>-cf/cloudflared (modules/app-container.nix). Issued by Cloudflare,
@@ -132,7 +149,16 @@ let
 in
 {
   config = {
-    clusterApps = lib.mkMerge (fromNix ++ fromJson);
+    clusterApps = lib.mkMerge (
+      lib.concatLists (
+        lib.mapAttrsToList definitions (
+          lib.zipAttrsWith (_: lib.concatLists) [
+            fromNix
+            fromJson
+          ]
+        )
+      )
+    );
 
     cluster.secrets.generators = lib.mapAttrs' (
       n: _:

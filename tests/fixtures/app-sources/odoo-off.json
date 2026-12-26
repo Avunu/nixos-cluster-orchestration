@@ -1,0 +1,9 @@
+{
+  "enable": false,
+  "source": {
+    "url": "github:acme/not-there-yet"
+  },
+  "odoo": {
+    "hostname": "off.example.com"
+  }
+}

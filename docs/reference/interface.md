@@ -13,7 +13,8 @@ The library's flake exports `lib.mkCluster`, which returns the site's machines a
   inputs = {
     cluster.url = "github:Avunu/nixos-cluster-orchestration/release"; # see Releases
     nixpkgs.follows = "cluster/nixpkgs";
-    # Your own project flakes, which app files see as inputs.<name>.
+    # Your own project flakes, which app files see as inputs.<name>. An app's JSON can
+    # declare its own instead (Apps, "An app's source"): `avc app inputs` writes them here.
     my-odoo-project.url = "git+https://github.com/OWNER/my-odoo-project.git?ref=main&submodules=1";
   };
 
@@ -35,6 +36,7 @@ The library's flake exports `lib.mkCluster`, which returns the site's machines a
       inherit (site) nixosConfigurations agenix-rekey apps;
       clusterSecrets = site.secrets;
       opsIndex = cluster.lib.mkOpsIndex { inherit site topology; };
+      inherit (site) appInputs;
       inherit (cluster) packages devShells;
     };
 }
@@ -75,6 +77,8 @@ Other exports:
 | `secrets` | Every machine's secret generators as data (script, prompts, dependencies, and where each file is kept), for the tool that runs them. `nix eval --json .#clusterSecrets.<node>`. |
 | `machineModules` | Each machine as a NixOS module, which the VM tests boot. |
 | `apps` | `apps.x86_64-linux.install-<node>` for each node: its installer, which `avc boot install` runs. Export it as your flake's `apps`. |
+| `appInputs` | The flake inputs `apps/*.json` declare, as the text `avc app inputs` writes into your `flake.nix`. Export it under that name. |
+| `checks` | `checks.x86_64-linux.app-inputs` and `github-repos`, which hold `flake.nix` and `github-repos.json` to the configuration. Export both, and build them in your merge gate. |
 | `installers` | The same per node as the whole [nixos-install-helper](https://github.com/Avunu/nixos-install-helper) project (`mkProject`'s result), for a site that wants more of it than the `deploy` app. |
 
 Three things are easy to get wrong:

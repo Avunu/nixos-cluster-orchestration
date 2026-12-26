@@ -19,15 +19,22 @@ rec {
 
   name = "[A-Za-z0-9_.-]+";
 
-  # "OWNER/name" for a github.com URL, over https, ssh or git's own scp form; null for
-  # anything else.
+  # "OWNER/name" for a github.com URL, over https, ssh or git's own scp form, or a flake's
+  # `github:` one; null for anything else.
   repoOf =
     url:
     let
       m = builtins.match "(git\\+)?(https|ssh|git)://([^@/]+@)?github\\.com/(${name})/(${name})([/?#].*)?" url;
       scp = builtins.match "([^@/]+@)?github\\.com:(${name})/(${name})" url;
+      flake =
+        if lib.hasInfix "host=" url then
+          null
+        else
+          builtins.match "github:(${name})/(${name})([/?#].*)?" url;
       pair =
-        if m != null then
+        if flake != null then
+          lib.take 2 flake
+        else if m != null then
           [
             (builtins.elemAt m 3)
             (builtins.elemAt m 4)

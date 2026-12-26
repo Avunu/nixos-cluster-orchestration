@@ -13,8 +13,15 @@
     # Build on the nixpkgs the library was tested against.
     nixpkgs.follows = "cluster/nixpkgs";
 
-    # Your project flakes go here, and app files see them as `inputs.<name>`.
-    # Follow the library's payload flake so both halves agree on one version:
+    # The source repositories of the apps in apps/*.json (each one's `source`). Nix takes
+    # only literals here, so `avc app inputs` writes them; the merge gate holds them to
+    # the JSON (checks.app-inputs). Edit the JSON, not these lines.
+    # BEGIN app inputs
+    # END app inputs
+
+    # What a .nix app is built from goes here by hand, and app files see it as
+    # `inputs.<name>`. Follow the library's payload flake so both halves agree on one
+    # version:
     #
     # my-odoo-project = {
     #   url = "git+https://github.com/OWNER/my-odoo-project.git?ref=main&submodules=1";
@@ -79,6 +86,8 @@
 
       # What `avc` reads.
       opsIndex = cluster.lib.mkOpsIndex { inherit site topology; };
+      # What `avc app inputs` writes above, from apps/*.json.
+      inherit (site) appInputs;
       # What `avc cloud` hands to OpenTofu: the buckets, tunnels and DNS records the
       # topology and the apps call for (topology.nix, `cloud`).
       cloud = cluster.lib.mkCloud { inherit site topology; };
@@ -111,7 +120,8 @@
         # (a preview's repository, a private submodule). The cluster-ci Worker
         # gives the nodes read access to what that file names, so it is held to the
         # configuration here: `avc ci repos` writes it.
-        inherit (site.checks.x86_64-linux) github-repos;
+        # app-inputs: the inputs above are the ones apps/*.json declare.
+        inherit (site.checks.x86_64-linux) app-inputs github-repos;
 
         # The boot tests ran on the library's nixpkgs; the nodes build on this flake's
         # (mkCluster takes the site's). They prove the nodes' boot only if those are one source,

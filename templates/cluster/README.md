@@ -8,7 +8,7 @@ A private flake on top of [nixos-cluster-orchestration](https://github.com/Avunu
 | --- | --- |
 | `flake.nix` | The library at its `release` branch, your project flakes, and the `mkCluster` call with the operators' keys |
 | `topology.nix` | Nodes, roles, VLANs, object storage, backup target, alert addresses |
-| `apps/<name>.nix` or `.json` | One file per app |
+| `apps/<name>.nix` or `.json` | One file per app. A `.json` can also name the app's source repository |
 | `hosts/<node>.nix` | Optional per-node hardware quirks |
 | `secrets/shared/`, `secrets/per-machine/<node>/` | One file per secret, age-encrypted to the operators' master identities, and public values in the clear. Committed |
 | `secrets/rekeyed/<node>/` | What `nix run .#agenix -- rekey` made of them for each node: the files a node decrypts with its TPM. Committed with the secret they came from |
@@ -67,7 +67,7 @@ The first deploy of a library version with boot security waits on every such nod
 
 ## Adding an app
 
-Write `apps/<name>.nix`, `git add` it, and run `avc secrets provision`: it generates the app's secrets, rekeys them for the nodes and ships the lot. An app with files on JuiceFS also needs its bucket's S3 pair: with `topology.cloud`, `avc cloud apply` makes the bucket and writes the pair to the same branch. The merge gate refuses the app until every secret it reads is here, and names each one and the command that makes it. To give it ingress, create its Cloudflare tunnel and set `tunnel.id`. The library's docs have the full steps and the list of kinds.
+Write `apps/<name>.json`, with the project's repository as its `source`, and run `avc app inputs`, which writes the flake input into `flake.nix` and locks it. Or write `apps/<name>.nix` and add its input to `flake.nix` by hand. Then `git add` it and run `avc secrets provision`: it generates the app's secrets, rekeys them for the nodes and ships the lot. An app with files on JuiceFS also needs its bucket's S3 pair: with `topology.cloud`, `avc cloud apply` makes the bucket and writes the pair to the same branch. The merge gate refuses the app until every secret it reads is here, and names each one and the command that makes it. To give it ingress, create its Cloudflare tunnel and set `tunnel.id`. The library's docs have the full steps and the list of kinds.
 
 ## GitHub access, deploying on merge, and previews
 

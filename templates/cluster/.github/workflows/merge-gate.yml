@@ -167,6 +167,11 @@ jobs:
         run: |
           drv=$(nix --option eval-cores 1 eval --raw .#checks.x86_64-linux.project-inputs-follow.drvPath)
           nix build --no-link --print-build-logs "$drv^*"
+      # flake.nix declares the inputs that apps/*.json name: `avc app inputs` writes them.
+      - name: Build checks.x86_64-linux.app-inputs
+        run: |
+          drv=$(nix --option eval-cores 1 eval --raw .#checks.x86_64-linux.app-inputs.drvPath)
+          nix build --no-link --print-build-logs "$drv^*"
 
   # The boot tests prove the library's nixpkgs; the nodes build on this flake's. They are
   # the same store path only if one follows the other.

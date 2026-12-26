@@ -1,0 +1,11 @@
+{
+  "source": {
+    "url": "git+https://github.com/acme/shop.git?ref=main&submodules=1"
+  },
+  "odoo": {
+    "hostname": "shop.example.com"
+  },
+  "preview": {
+    "slots": 2
+  }
+}

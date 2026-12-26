@@ -1,0 +1,5 @@
+{
+  "odoo": {
+    "hostname": "half.example.com"
+  }
+}
