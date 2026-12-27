@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.6.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.5.0...v6.6.0) (2026-12-27)
+
+
+### Features
+
+* **autocraft:** run reviews, fixes and builds in the app's container ([#139](https://github.com/Avunu/nixos-cluster-orchestration/issues/139)) ([ac1d3c5](https://github.com/Avunu/nixos-cluster-orchestration/commit/ac1d3c5247f355213f1eba9a3011697e4822f243))
+
+
+### Bug Fixes
+
+* **deps:** wordpress-nix with writable plugin directories ([#138](https://github.com/Avunu/nixos-cluster-orchestration/issues/138)) ([a64f812](https://github.com/Avunu/nixos-cluster-orchestration/commit/a64f812c52dbfc319c3718108ef6028b766ffec4))
+
 ## [6.5.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.4.0...v6.5.0) (2026-12-26)
 
 
