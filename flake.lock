@@ -500,11 +500,11 @@
         "rust-overlay": "rust-overlay_7"
       },
       "locked": {
-        "lastModified": 1797789313,
-        "narHash": "sha256-fF2sBDn9twosvV3O+x+3DPx2D8o2iIx3dL3NMfWnMMA=",
+        "lastModified": 1797789540,
+        "narHash": "sha256-46DN3yYGmD2Sx/QRsjlv4n2MultF+VX9iyLMO2sYwbc=",
         "owner": "cachix",
         "repo": "devenv",
-        "rev": "16e9fae1ebbb34c5a8d5a80722a89ad012d45ce5",
+        "rev": "bed5c4229ed8f4ebd6b25647ad63615b0de33f23",
         "type": "github"
       },
       "original": {
@@ -1684,11 +1684,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797866554,
-        "narHash": "sha256-xcyIVSU84AVtaDZVdwW7EP3nHjduM7edQvtFaRroz6k=",
+        "lastModified": 1797889453,
+        "narHash": "sha256-Fimlfgh9j37C2sXrUrslNfmk3U1sgg/FSSHxOmfDcfI=",
         "owner": "Avunu",
         "repo": "nix-devops",
-        "rev": "dd62474cbbc6c38f528fbd97975226d65bf7ea52",
+        "rev": "56f966371f9b4cb8ec4bc3707d5c82791573c8c0",
         "type": "github"
       },
       "original": {
@@ -3558,11 +3558,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798120472,
-        "narHash": "sha256-ZYb4dbTb9XbkhIOIyYZp2oWUSMLKOcbxLJR4S2D4RVk=",
+        "lastModified": 1798357898,
+        "narHash": "sha256-g6VPJPJ8papLTNGahBcPqNKRIVaquEXMJhLx2JhCEKU=",
         "owner": "Avunu",
         "repo": "wordpress-nix",
-        "rev": "1b3273013f4b8788fcc1feb419610e3d0e203edd",
+        "rev": "125ef96ce1656bfc45bc3e3eac2803a23a584d4d",
         "type": "github"
       },
       "original": {
