@@ -3558,11 +3558,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798315517,
-        "narHash": "sha256-A2UnTYfVlgY53pyfQVKcm9nN07d+TXbLkdbsCH7/zaU=",
+        "lastModified": 1798357898,
+        "narHash": "sha256-g6VPJPJ8papLTNGahBcPqNKRIVaquEXMJhLx2JhCEKU=",
         "owner": "Avunu",
         "repo": "wordpress-nix",
-        "rev": "93db3430d25672a9dd4c22ef072c291dabbe925f",
+        "rev": "125ef96ce1656bfc45bc3e3eac2803a23a584d4d",
         "type": "github"
       },
       "original": {
