@@ -2,6 +2,7 @@
 #
 #   autocraft = { hostname; homeOwner; operators; trackedRepos; defaultSwitches;
 #                 repoSwitches; pipeline; mention; settings; package; jev;
+#                 pods = { enable; cpus; memoryMB; workspaceSlots; };
 #                 repoStatus = { hostname; repos; firstPartyOwners; categories;
 #                                intervalMinutes; settings; }; };
 #
@@ -31,6 +32,11 @@
 #   - Optionally (`jev`) TypeSafe's Jev model for the first pass of triage, with a
 #     TypeSafe API key (`<name>-jev`, asked for). Off by default, because the text of the
 #     issues and pull requests then goes to TypeSafe.
+#   - Optionally (`pods`) the workspaces that reviews, fixes and builds run in, as crun
+#     containers inside this one (autocraft-nix's services.autocraft.pods, which stands in
+#     for the Kubernetes cluster upstream wants). Off, AutoCraft only triages. On, the
+#     container has /dev/net/tun and the pods' memory on top of the server's. Their volumes
+#     are not state: AutoCraft makes a workspace again when its volume is gone.
 #   - No database dump: the state is SQLite. The backup is a snapshot of the app's
 #     dataset, after autocraft-backup has written a consistent copy into it.
 #   - No preview. A preview's database is a clone of the app's, and its processes would
@@ -44,8 +50,8 @@
 #
 # What this asks of autocraft-nix: nixosModules.default, with services.autocraft's
 # baseUrl, listen, trustProxy, secretFiles, identity, homeOwner, operators, pipeline,
-# mention, trackedRepos, defaultSwitches, repoSwitches, environment, jev.apiKeyFile and
-# package; and
+# mention, trackedRepos, defaultSwitches, repoSwitches, environment, jev.apiKeyFile,
+# package and pods (enable, cpus, memoryMB, workspaceSlots); and
 # nixosModules.repo-status, with services.craft-repo-status's repos, firstPartyOwners,
 # categories, tokenFile, intervalMinutes, settings and listen.
 {
@@ -209,6 +215,34 @@ let
           TypeSafe. false = Claude Haiku does that work through the Task Runners.
         '';
       };
+      pods = {
+        enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Run the workspaces that AutoCraft reviews, fixes and builds in, as containers
+            inside the app's own. Without them it only triages. Turning this on also
+            switches on upstream's item core, which migrates the live items in the database
+            and cannot be undone from here: take a backup first. Not with
+            `userNamespace.enable`.
+          '';
+        };
+        cpus = mkOption {
+          type = types.ints.positive;
+          default = 4;
+          description = "CPUs all workspaces and builds may ask for together, and the most one may use.";
+        };
+        memoryMB = mkOption {
+          type = types.ints.positive;
+          default = 8192;
+          description = "Memory for all workspaces and builds together, added to the app's `resources.memoryMB`.";
+        };
+        workspaceSlots = mkOption {
+          type = types.ints.positive;
+          default = 2;
+          description = "Workspaces at once: one for each review, fix or question at work.";
+        };
+      };
       repoStatus = mkOption {
         type = types.nullOr repoStatusType;
         default = null;
@@ -283,6 +317,14 @@ in
                   ;
                 environment = o.settings;
                 jev.apiKeyFile = lib.mkIf o.jev "/run/secrets/typesafe-api-key";
+                pods = lib.mkIf o.pods.enable {
+                  inherit (o.pods)
+                    enable
+                    cpus
+                    memoryMB
+                    workspaceSlots
+                    ;
+                };
               }
               // lib.optionalAttrs (o.defaultSwitches != null) { inherit (o) defaultSwitches; }
               // lib.optionalAttrs (o.package != null) { inherit (o) package; };
@@ -318,10 +360,14 @@ in
               '';
             };
 
-            # Three Node processes, the local embedding model, and checkouts for reviews.
+            # The build pods' network (pasta).
+            tun.enable = lib.mkIf o.pods.enable (lib.mkDefault true);
+
+            # Three Node processes, the local embedding model, and checkouts for reviews;
+            # and the workspaces, whose memory is the container's.
             resources = {
               cpu = lib.mkDefault 2000;
-              memoryMB = lib.mkDefault 4096;
+              memoryMB = lib.mkDefault (4096 + (if o.pods.enable then o.pods.memoryMB else 0));
             };
 
             # The runner and the periodic process each get 30 s to end their work.
@@ -425,9 +471,21 @@ in
         }
       ) (lib.filterAttrs (_: a: a.autocraft.repoStatus != null) apps);
 
-    assertions = lib.mapAttrsToList (n: a: {
-      assertion = a.preview.slots == 0;
-      message = "clusterApps.${n}: the autocraft kind has no previews (preview.slots must be 0). A preview's database is a clone of the app's, and it would act on GitHub as the same App.";
-    }) apps;
+    assertions = lib.concatLists (
+      lib.mapAttrsToList (n: a: [
+        {
+          assertion = a.autocraft.pods.enable -> !a.userNamespace.enable;
+          message = "clusterApps.${n}: autocraft.pods.enable does not go with userNamespace.enable: its containers need a cgroup tree and a /proc of their own, which nobody has made work in one.";
+        }
+        {
+          assertion = a.autocraft.pods.enable -> a.tun.enable;
+          message = "clusterApps.${n}: autocraft.pods.enable needs tun.enable: without /dev/net/tun no build starts.";
+        }
+        {
+          assertion = a.preview.slots == 0;
+          message = "clusterApps.${n}: the autocraft kind has no previews (preview.slots must be 0). A preview's database is a clone of the app's, and it would act on GitHub as the same App.";
+        }
+      ]) apps
+    );
   };
 }

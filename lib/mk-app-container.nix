@@ -337,12 +337,21 @@ let
     };
   };
 
+  # tun.enable: the device, bound in and allowed as /dev/fuse is above.
+  tunMounts = optionalAttrs app.tun.enable {
+    "/dev/net/tun" = {
+      hostPath = "/dev/net/tun";
+      isReadOnly = false;
+    };
+  };
+
   bindMounts = idmapped (
     secretMounts
     // jfsMounts
     // localMounts
     // previewMounts
     // incusMounts
+    // tunMounts
     // zfsMounts
     // app.extraBindMounts
   );
@@ -719,6 +728,10 @@ assert lib.assertMsg (hasTunnel -> app.tunnel.credentials != null)
       optional app.incus.enable {
         node = "/dev/fuse";
         modifier = "rwm";
+      }
+      ++ optional app.tun.enable {
+        node = "/dev/net/tun";
+        modifier = "rw";
       }
       ++ optional scratch {
         node = "/dev/zfs";
