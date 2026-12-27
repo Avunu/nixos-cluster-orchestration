@@ -38,7 +38,33 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 
 The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix), [rakazo-nix](https://github.com/Avunu/rakazo-nix) and [autocraft-nix](https://github.com/Avunu/autocraft-nix). Your project flake supplies the `package`, except for `rakazo` and `autocraft`, which build their own, `asterisk` and `vaultwarden`, which run nixpkgs' packages and modules, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
 
-Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a sambaDc app>"; redirectUris = [ ... ]; }` makes any app a client of that directory's authentik. `e2e` runs the project's [browser tests](#browser-tests) on a timer (the `odoo` kind). `enable = false;` keeps a file without deploying it.
+Beside the kind, every generic `clusterApps` option stays available (`modules/app-container.nix`): `tunnel.id`, `resources`, `startTimeout`, `network` ([Container networking](../architecture.md#container-networking)), `module` for extra guest config, and so on. `oidc = { idp = "<a sambaDc app>"; redirectUris = [ ... ]; }` makes any app a client of that directory's authentik. `e2e` runs the project's [browser tests](#browser-tests) on a timer (the `odoo` kind). `enable = false;` keeps an app without deploying it.
+
+## An app's source
+
+An app that is only data can be one JSON file, its source repository included:
+
+```json
+{
+  "source": { "url": "git+https://github.com/OWNER/odoo-shop.git?ref=main&submodules=1" },
+  "odoo": { "hostname": "shop.example.com", "workers": 4 },
+  "tunnel": { "id": "00000000-0000-4000-8000-000000000000" },
+  "resources": { "cpu": 2000, "memoryMB": 4096 }
+}
+```
+
+That is `apps/odoo-shop.json`. Run `avc app inputs`, and commit `flake.nix` and `flake.lock` with it.
+
+| `source` key | Meaning |
+| --- | --- |
+| `url` | The project's flake reference. Leave it out when another app, or an input you wrote by hand, declares the same input. |
+| `input` | The flake input's name; the app's own by default. Two apps that name one input share it. |
+| `follows` | A map from the project's inputs to what they follow, in place of the kind's default: `nixpkgs` and `cluster/<kind>-nix` for `odoo` and `frappe`, `cluster/wordpress-nix` alone for `wordpress`. |
+
+- **Why a command.** Nix reads a flake's `inputs` before it evaluates anything, and takes only literals there, so `flake.nix` cannot import them from JSON. `avc app inputs` writes them between the lines `# BEGIN app inputs` and `# END app inputs`, and the merge gate fails when they are not what the JSON says (`checks.app-inputs`). They are ordinary inputs from there on: locked, updated and previewed like any other.
+- **What follows from it.** The kind's `package` is the input's `packages.x86_64-linux.default`, and `preview.input`, `preview.repo` and `preview.inputUrl` come from the URL. Set any of them yourself and yours wins.
+- **An app that is off declares no input**, so its repository need not exist yet. That reads `enable` from the JSON: `enable = false` in a `.nix` beside it switches the app off, but the input is still written.
+- **What JSON cannot say** (a `module` that is a function, say) goes in a `.nix` of the same name. The two merge into one app, preview slots included.
 
 ## An app's files
 

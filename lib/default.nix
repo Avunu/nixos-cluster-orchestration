@@ -2,6 +2,7 @@
 { lib }:
 let
   net = import ./net.nix { inherit lib; };
+  githubRepos = import ./github-repos.nix { inherit lib; };
 in
 net
 // {
@@ -13,7 +14,8 @@ net
   nomad = import ./nomad.nix;
   ssh = import ./ssh.nix;
   nomadPki = import ./nomad-pki.nix { inherit lib; };
-  githubRepos = import ./github-repos.nix { inherit lib; };
+  inherit githubRepos;
+  appSources = import ./app-sources.nix { inherit lib githubRepos; };
   wordpress = import ./wordpress.nix { inherit lib; };
   projectInputs = import ./project-inputs.nix { inherit lib; };
 }

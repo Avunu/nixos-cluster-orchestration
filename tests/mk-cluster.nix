@@ -88,6 +88,27 @@ let
   };
   w = withWorker.nixosConfigurations.node1.config;
 
+  # Apps whose source repositories are in their JSON (lib/app-sources.nix).
+  shopPackage = pkgs.runCommand "shop" { } "touch $out";
+  benchPackage = pkgs.runCommand "bench" { } "touch $out";
+  sourced = mkCluster {
+    self = {
+      inputs = { };
+      outPath = ./fixtures;
+    };
+    inputs = {
+      odoo-shop.packages.x86_64-linux.default = shopPackage;
+      bench-acme.packages.x86_64-linux.default = benchPackage;
+    };
+    directory = toString ./fixtures/mk-cluster; # see tests/fixtures/default.nix
+    inherit topology;
+    meta.name = "sourced";
+    masterIdentities = import ./fixtures/master-identities.nix;
+    admins = [ "ssh-ed25519 AAAA-consumer-test-key" ];
+    appsDir = ./fixtures/app-sources;
+  };
+  sourcedApps = sourced.nixosConfigurations.node1.config.clusterApps;
+
   # The template's own flake outputs, over a stand-in for the library input.
   mkTemplate = mkTemplateWith { };
   mkTemplateWith =
@@ -370,6 +391,7 @@ let
             .checks.x86_64-linux.nixpkgs-follows-library;
         in
         lib.attrNames checks == [
+          "app-inputs"
           "boot-fallback"
           "boot-install"
           "github-repos"
@@ -516,6 +538,124 @@ let
           ]
         );
     }
+    # An app's source repository, in its JSON (lib/app-sources.nix).
+    {
+      name = "apps/*.json declare flake inputs: once for a shared one, none for an app that is off, following what the kind's payload takes";
+      ok =
+        sourced.appInputs == lib.concatStringsSep "\n" [
+          "    bench-acme = {"
+          "      url = \"git+https://github.com/acme/bench.git?ref=main&submodules=1\";"
+          "      inputs.frappe-nix.follows = \"cluster/frappe-nix\";"
+          "      inputs.nixpkgs.follows = \"nixpkgs\";"
+          "    };"
+          ""
+          "    odoo-shop = {"
+          "      url = \"git+https://github.com/acme/shop.git?ref=main&submodules=1\";"
+          "      inputs.nixpkgs.follows = \"nixpkgs\";"
+          "      inputs.odoo-nix.follows = \"cluster/odoo-nix\";"
+          "    };"
+          ""
+        ]
+        && site.appInputs == ""
+        && bare.appInputs == "";
+    }
+    {
+      name = "an app's package and preview settings follow from its source, and a .nix beside the JSON adds to the app and overrides them";
+      ok =
+        let
+          a = sourcedApps;
+        in
+        a.odoo-shop.odoo.package == shopPackage
+        && a.odoo-shop.preview.input == "odoo-shop"
+        && a.odoo-shop.preview.repo == "acme/shop"
+        &&
+          a.odoo-shop.preview.inputUrl
+          == "git+https://github.com/acme/shop.git?ref={ref}&rev={rev}&submodules=1"
+        && a.odoo-shop.preview.healthPath == "/from-nix"
+        # The one that names the shared input without its url.
+        && a.frappe-acme.frappe.package == benchPackage
+        && a.frappe-acme-old.frappe.package == benchPackage
+        && a.frappe-acme-old.preview.repo == "acme/bench";
+    }
+    {
+      name = "an app in two files is one app: a preview slot has both files' settings, and either file's enable = false switches it off";
+      ok =
+        sourcedApps ? odoo-shop-pv2
+        && !(sourcedApps ? odoo-shop-pv3)
+        && sourcedApps.odoo-shop-pv1.odoo.hostname == "shop.example.com"
+        && sourcedApps.odoo-shop-pv1.preview.healthPath == "/from-nix"
+        && sourcedApps.odoo-shop-pv1.preview.of == "odoo-shop"
+        && !(sourcedApps ? odoo-off)
+        && !(sourcedApps ? odoo-half);
+    }
+    {
+      name = "flake.nix is held to the inputs apps/*.json declare, between its markers";
+      ok =
+        let
+          as = (import ../lib { inherit lib; }).appSources;
+          check =
+            text: dir:
+            (as.check {
+              inherit pkgs;
+              directory = pkgs.writeTextDir "flake.nix" text;
+              appsDir = dir;
+            }).buildCommand;
+          flake =
+            block: "{\n  inputs = {\n    # BEGIN app inputs (x)\n${block}    # END app inputs\n  };\n}\n";
+          good = flake sourced.appInputs;
+          dir = ./fixtures/app-sources;
+          none = ./fixtures/mk-cluster/apps;
+        in
+        check good dir == "touch $out"
+        && lib.hasInfix "avc app inputs" (check (flake "") dir)
+        && lib.hasInfix "exit 1" (check (lib.replaceStrings [ "ref=main" ] [ "ref=dev" ] good) dir)
+        && lib.hasInfix "exit 1" (check "{ }" dir)
+        # Nothing declared: no markers needed, and nothing may be left between them.
+        && check "{ }" none == "touch $out"
+        && check (flake "") none == "touch $out"
+        && lib.hasInfix "exit 1" (check good none)
+        && template.checks.x86_64-linux.app-inputs.buildCommand == "touch $out"
+        && template.appInputs == "";
+    }
+    {
+      name = "a source that cannot be an input is refused: an unknown key, a bad name, no kind to follow, two apps that disagree";
+      ok =
+        let
+          as = (import ../lib { inherit lib; }).appSources;
+          refused = app: !(builtins.tryEval (builtins.deepSeq (as.sourceOf "x" app) true)).success;
+          src = source: {
+            inherit source;
+            odoo = { };
+          };
+          url = "github:acme/shop";
+          disagree = as.render ./fixtures/app-sources-conflict;
+        in
+        !(refused (src {
+          inherit url;
+        }))
+        && refused (src {
+          inherit url;
+          ref = "main";
+        })
+        && refused (src {
+          inherit url;
+          input = "no spaces";
+        })
+        && refused (src {
+          inherit url;
+          input = "cluster";
+        })
+        && refused { source = { inherit url; }; }
+        && !(refused {
+          source = {
+            inherit url;
+            follows = { };
+          };
+        })
+        && as.previewUrl "github:acme/shop/main" == null
+        && as.previewUrl "github:acme/shop?dir=nix" == "github:acme/shop/{rev}?dir=nix"
+        && !(builtins.tryEval disagree).success;
+    }
     {
       name = "with ci.url a node asks the Worker for its GitHub tokens: on a timer and before each pull, never as part of boot";
       ok =
@@ -589,6 +729,9 @@ let
         && repoOf "git+https://github.com/acme/shop.git?ref=main&submodules=1" == "acme/shop"
         && repoOf "ssh://git@github.com/acme/shop.git" == "acme/shop"
         && repoOf "git@github.com:acme/shop.git" == "acme/shop"
+        && repoOf "github:acme/shop" == "acme/shop"
+        && repoOf "github:acme/shop/release?dir=nix" == "acme/shop"
+        && repoOf "github:acme/shop?host=git.example.net" == null
         && repoOf "https://git.example.net/demo/site.git" == null
         && repoOf "https://github.com.example.net/acme/shop.git" == null
         && repoOf "https://example.net/github.com/acme/shop" == null

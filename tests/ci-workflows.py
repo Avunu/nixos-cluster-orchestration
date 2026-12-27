@@ -287,6 +287,11 @@ check(
     runs(gjobs.get("github-repos", {})),
 )
 check(
+    "merge-gate.yml holds flake.nix to the inputs apps/*.json declare",
+    ".#checks.x86_64-linux.app-inputs.drvPath" in runs(gjobs["project-inputs-follow"]),
+    runs(gjobs.get("project-inputs-follow", {})),
+)
+check(
     "merge-gate.yml builds every node's system",
     "nixosConfigurations.$NODE.config.system.build.toplevel.drvPath" in runs(gjobs["toplevel"]),
 )

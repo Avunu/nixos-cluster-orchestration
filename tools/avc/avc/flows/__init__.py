@@ -14,4 +14,4 @@ group("ci", "Pipeline", 70)
 group("cloud", "Providers (OpenTofu)", 80)
 group("cache", "Binary caches", 90)
 
-from avc.flows import apps, audit, boot, cache, ci, cloud, deploy, idp, sites, status, secrets  # noqa: E402, F401
+from avc.flows import apps, audit, boot, cache, ci, cloud, deploy, idp, inputs, sites, status, secrets  # noqa: E402, F401

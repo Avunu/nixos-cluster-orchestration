@@ -1,0 +1,8 @@
+{
+  "source": {
+    "input": "bench-acme"
+  },
+  "frappe": {
+    "site": "old.example.com"
+  }
+}

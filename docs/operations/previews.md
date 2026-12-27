@@ -34,6 +34,8 @@ preview = {
 };
 ```
 
+An app whose JSON has a [`source`](../reference/kinds.md#an-apps-source) needs only `slots`: the rest comes from the source.
+
 A slot is dormant like every container, and everything the host decides about one (mounts, memory limit, addresses, firewall) is fixed at evaluation and merged like the rest of the site. What a pull request supplies is what runs inside. When one opens on a branch of `repo`, and at each push to it:
 
 1. The Worker makes the branch a tunnel and a hostname of its own, `<branch>-<app>.<PREVIEW_DOMAIN>`, and gives the preview to the node with the fewest previews. Every node can take one, since each holds a copy of the app's data.
@@ -108,7 +110,7 @@ On the node, `cluster-github-token.service` (`modules/github-access.nix`) writes
 A customer's project stays in the customer's organization. What the cluster needs is to read it, and to comment on its pull requests if it gets previews:
 
 1. **The customer installs the App** on that repository: its public page, `https://github.com/apps/<app>/installations/new`, "Only select repositories". Nothing happens yet: the site does not name the repository, so the Worker gives it nothing.
-2. **Add it to the site:** the project as a flake input, the app in `apps/` (with `preview.repo` if it gets previews), then `avc ci repos`, which rewrites `github-repos.json` when the app fetches something the lock does not name. `avc ci installations` should show the repository as covered.
+2. **Add it to the site:** the app in `apps/`, with the project as its `source` (`avc app inputs` makes it a flake input) (with `preview.repo` if it gets previews), then `avc ci repos`, which rewrites `github-repos.json` when the app fetches something the lock does not name. `avc ci installations` should show the repository as covered.
 3. **Ship it** (`avc deploy ship`). Your own workstation and the merge gate's runner need their own read access to the customer's repository to lock and build it; the nodes do not use yours.
 4. **After the merge** the Worker reads the new lock and file from the deploy branch, and its next answer to each node includes a token for the customer's organization that names that repository and no other. From then on a push to the branch the input follows starts the lock update, and a pull request gets its preview.
 

@@ -10,7 +10,7 @@
 #     hostsDir = ./hosts;
 #   };
 #   # site.{nixosConfigurations,agenix-rekey,secrets,machineModules,installers,apps,
-#   #       githubRepos,checks}
+#   #       githubRepos,appInputs,checks}
 #
 # See docs/reference/interface.md.
 #
@@ -242,9 +242,22 @@ in
   # them (lib/github-repos.nix). `checks.<system>.github-repos` fails when it does not:
   # a site's flake exports it among its checks, and its merge gate builds it.
   githubRepos = clusterLib.githubRepos.collect nixosConfigurations;
-  checks.${system}.github-repos = clusterLib.githubRepos.check {
-    pkgs = nixpkgs.legacyPackages.${system};
-    inherit directory;
-    repos = clusterLib.githubRepos.collect nixosConfigurations;
+
+  # The flake inputs that apps/*.json declare (lib/app-sources.nix), as the text `avc app
+  # inputs` writes into the site's flake.nix, which cannot read them itself. It evaluates
+  # no node, so it can be read while an input is still missing.
+  # `checks.<system>.app-inputs` fails when flake.nix says anything else.
+  appInputs = clusterLib.appSources.render appsDir;
+
+  checks.${system} = {
+    github-repos = clusterLib.githubRepos.check {
+      pkgs = nixpkgs.legacyPackages.${system};
+      inherit directory;
+      repos = clusterLib.githubRepos.collect nixosConfigurations;
+    };
+    app-inputs = clusterLib.appSources.check {
+      pkgs = nixpkgs.legacyPackages.${system};
+      inherit directory appsDir;
+    };
   };
 }
