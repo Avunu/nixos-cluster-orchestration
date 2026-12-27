@@ -377,6 +377,16 @@ let
             '';
           };
         };
+        tun.enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            Give the app's container `/dev/net/tun`, for networks it makes itself (the
+            autocraft kind's build pods). Every node loads the module, since Nomad places
+            the app on any. The container's own network, and the node's firewall on it, stay
+            as they are.
+          '';
+        };
         userNamespace = {
           enable = mkOption {
             type = types.bool;
@@ -834,6 +844,7 @@ in
   config =
     let
       anyIncus = lib.any (a: a.incus.enable) (lib.attrValues config.clusterApps);
+      anyTun = lib.any (a: a.tun.enable) (lib.attrValues config.clusterApps);
       frags = mapAttrsToList (
         _n: app:
         clusterLib.mkAppContainer {
@@ -951,28 +962,30 @@ in
       # any. The list is the one in the rakazo-nix docs (production/computers.md), over
       # NixOS's own Incus module's: it loads br_netfilter, which is kept out here, since
       # with it the container's firewall drops an instance's DHCP request as invalid.
-      boot = lib.mkIf anyIncus {
-        kernelModules = [
-          "fuse"
-          "veth"
-          "bridge"
-          "nf_conntrack"
-          "nf_nat"
-          "nft_chain_nat"
-          "nft_ct"
-          "nft_masq"
-          "nft_nat"
-          "nft_reject"
-          "nft_reject_inet"
-          "nft_reject_bridge"
-          "nft_meta_bridge"
-          "nf_conntrack_bridge"
-          "xt_comment"
-          "xt_CHECKSUM"
-          "xt_MASQUERADE"
-        ];
-        blacklistedKernelModules = [ "br_netfilter" ];
-        kernel.sysctl = {
+      boot = lib.mkIf (anyIncus || anyTun) {
+        kernelModules =
+          lib.optional anyTun "tun"
+          ++ lib.optionals anyIncus [
+            "fuse"
+            "veth"
+            "bridge"
+            "nf_conntrack"
+            "nf_nat"
+            "nft_chain_nat"
+            "nft_ct"
+            "nft_masq"
+            "nft_nat"
+            "nft_reject"
+            "nft_reject_inet"
+            "nft_reject_bridge"
+            "nft_meta_bridge"
+            "nf_conntrack_bridge"
+            "xt_comment"
+            "xt_CHECKSUM"
+            "xt_MASQUERADE"
+          ];
+        blacklistedKernelModules = lib.mkIf anyIncus [ "br_netfilter" ];
+        kernel.sysctl = lib.mkIf anyIncus {
           # NixOS's Incus module's values (nixos/modules/virtualisation/incus.nix).
           "fs.aio-max-nr" = lib.mkDefault 524288;
           "fs.inotify.max_queued_events" = lib.mkDefault 1048576;

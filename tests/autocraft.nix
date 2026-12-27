@@ -26,6 +26,26 @@ let
   noTunnel = extended [ { clusterApps.demo-autocraft.tunnel.id = lib.mkForce ""; } ];
   noStatus = extended [ { clusterApps.demo-autocraft.autocraft.repoStatus = lib.mkForce null; } ];
   withJev = extended [ { clusterApps.demo-autocraft.autocraft.jev = true; } ];
+  withPods = extended [
+    {
+      clusterApps.demo-autocraft.autocraft.pods = {
+        enable = true;
+        memoryMB = 6144;
+      };
+    }
+  ];
+  podsIsolated = extended [
+    {
+      clusterApps.demo-autocraft.autocraft.pods.enable = true;
+      clusterApps.demo-autocraft.userNamespace.enable = true;
+    }
+  ];
+  podsNoTun = extended [
+    {
+      clusterApps.demo-autocraft.autocraft.pods.enable = true;
+      clusterApps.demo-autocraft.tun.enable = false;
+    }
+  ];
   noStatusApp = noStatus.clusterApps.demo-autocraft;
   rs = guest.services.craft-repo-status;
 
@@ -196,6 +216,48 @@ let
         && jevGen.share
         && jevGen.prompts.typesafe-api-key.type == "hidden"
         && jevGen.prompts.typesafe-api-key.persist;
+    }
+    {
+      name = "pods are off by default: no service, no /dev/net/tun, the server's memory alone";
+      ok =
+        !ac.pods.enable
+        && !(guest.systemd.services ? autocraft-pods)
+        && !app.tun.enable
+        && !(c.containers.demo-autocraft.bindMounts ? "/dev/net/tun")
+        && c.containers.demo-autocraft.allowedDevices == [ ]
+        && app.resources.memoryMB == 4096;
+    }
+    {
+      name = "pods on: the service in the container, /dev/net/tun allowed and bound, the module on the node, their memory added, no volume in the state";
+      ok =
+        let
+          ct = withPods.containers.demo-autocraft;
+          podsApp = withPods.clusterApps.demo-autocraft;
+        in
+        ct.config.services.autocraft.pods.enable
+        && ct.config.services.autocraft.pods.memoryMB == 6144
+        && ct.config.systemd.services ? autocraft-pods
+        && ct.bindMounts."/dev/net/tun".hostPath == "/dev/net/tun"
+        && !ct.bindMounts."/dev/net/tun".isReadOnly
+        &&
+          ct.allowedDevices == [
+            {
+              node = "/dev/net/tun";
+              modifier = "rw";
+            }
+          ]
+        && ct.additionalCapabilities == c.containers.demo-autocraft.additionalCapabilities
+        && lib.elem "tun" withPods.boot.kernelModules
+        && podsApp.resources.memoryMB == 4096 + 6144
+        && withPods.systemd.services."container@demo-autocraft".serviceConfig.MemoryMax == "10240M"
+        && podsApp.localState == app.localState
+        && messages withPods == messages c;
+    }
+    {
+      name = "pods are refused in a user namespace, and without /dev/net/tun";
+      ok =
+        refuses podsIsolated "does not go with userNamespace.enable"
+        && refuses podsNoTun "needs tun.enable";
     }
     {
       name = "a preview slot is refused";
