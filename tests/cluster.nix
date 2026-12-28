@@ -45,7 +45,8 @@
 #     there, once the switch's lock is released, in place behind its runner, and no
 #     other container on any node; a container still starting is looked at once it has
 #     started; a secret the node lacks restarts nothing; one on an older closure
-#     than its node has is restarted, unless it is marked degraded (`secrets-follow`,
+#     than its node has is restarted if it started during the switch, and otherwise
+#     only named in the log, or not even that if it is marked degraded (`secrets-follow`,
 #     modules/app-container.nix)
 #   - what the platform runs beside an app: one JuiceFS process per mount, no Nomad
 #     logmon per task, printed with each one's proportional set size
@@ -918,34 +919,72 @@ pkgs.testers.runNixOSTest {
             assert missing_kept and restored_kept, f"node3's probe restarted: {inv(node3, 'probe')} (was {before['node3']})"
             node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: a secret it mounts is not on this node'")
 
-            # A container that booted just before its node switched runs the old closure, and
-            # the switch did not reload it. Played by the guest's own link: what it says it
-            # runs is not what the node's file names.
-            node3.succeed("nixos-container run probe -- ln -sfn /nix/store/ci-older-closure /run/current-system")
+            # A container that comes up while its node switches runs the old closure, and the
+            # switch does not reload it. Played by the guest's own link (what it says it runs
+            # is not what the node's file names) and by a stand-in that holds the switch's
+            # lock while the node's own activation script notes when it began.
+            def play_stale():
+                node3.succeed("nixos-container run probe -- ln -sfn /nix/store/ci-older-closure /run/current-system")
+
+            def begin_switch():
+                node3.succeed("mkdir -p /run/nixos && systemd-run --unit=ci-switch ${pkgs.util-linux}/bin/flock /run/nixos/switch-to-configuration.lock ${pkgs.coreutils}/bin/sleep 600")
+                node3.wait_until_succeeds("! ${pkgs.util-linux}/bin/flock -n /run/nixos/switch-to-configuration.lock true", timeout=30)
+                node3.succeed("$(grep -oE '/nix/store/[^ ]+-cluster-app-switch-began' /run/current-system/activate | head -n1)")
+                return int(node3.succeed("cat /run/cluster-app-switch-began"))
+
+            def end_switch():
+                node3.succeed("systemctl stop ci-switch.service; systemctl reset-failed ci-switch.service 2>/dev/null || true")
+                node3.succeed(f"systemctl start --wait {FOLLOW}")
+
+            def came_up():
+                return int(node3.succeed("systemctl show -p ActiveEnterTimestampMonotonic --value container@probe.service"))
+
+            # It ran before the switch, which passed it over: named, not restarted.
+            play_stale()
+            older = begin_switch() > came_up()
+            end_switch()
+            passed_over_kept = inv(node3, "probe") == before["node3"]
+            node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its container still runs an older version than this node has'")
+            node3.succeed("test ! -e /run/cluster-app-switch-began")
+
+            # It comes up during the switch.
+            newer_than = begin_switch()
+            node3.succeed("systemctl restart container@probe.service")
+            newer = came_up() > newer_than
+            play_stale()
+            started = inv(node3, "probe")
             MARK = "/run/cluster-app-deploy-failed/probe"
             # A failed reload leaves the same difference, and is reported, not restarted.
             node3.succeed(f"mkdir -p {MARK.rsplit('/', 1)[0]} && touch {MARK}")
-            node3.succeed(f"systemctl start --wait {FOLLOW}")
-            degraded_kept = inv(node3, "probe") == before["node3"]
+            end_switch()
+            degraded_kept = inv(node3, "probe") == started
             node3.succeed(f"rm {MARK}")
-            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            # Again in a switch of its own: the follower has forgotten the last one.
+            begin_switch()
+            node3.succeed("systemctl restart container@probe.service")
+            play_stale()
+            started = inv(node3, "probe")
+            end_switch()
             node3.wait_until_succeeds(
                 "systemctl is-active --quiet container@probe.service"
-                f" && test \"$(systemctl show -p InvocationID --value container@probe.service)\" != {before['node3']}",
+                f" && test \"$(systemctl show -p InvocationID --value container@probe.service)\" != {started}",
                 timeout=300,
             )
             current = node3.succeed(
                 "test \"$(nixos-container run probe -- readlink /run/current-system | tr -d '\\r')\""
                 " = \"$(sed -n 's/^SYSTEM_PATH=//p' /etc/nixos-containers/probe.conf)\" && echo yes || echo no").strip()
-            node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its container runs an older version than this node has; restarting it'")
+            node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its container started during the switch, on the version before it; restarting it'")
             again = inv(node3, "probe")
             node3.succeed(f"systemctl start --wait {FOLLOW}")
             once = inv(node3, "probe") == again
             allocs_stale = probe_allocs()
-            print(f"secrets-follow: node3's degraded probe was left alone ({degraded_kept}), its stale one restarted onto the node's closure ({current}), once ({once})")
-            control("secrets-follow-restarts-a-stale-container",
-                    degraded_kept and current == "yes" and once and allocs_stale == allocs_before,
-                    f"degraded kept {degraded_kept}; current {current}; once {once}; allocations {allocs_stale} (were {allocs_before})")
+            print(f"secrets-follow: node3's stale probe was left alone when it ran before the switch ({passed_over_kept}) or was degraded ({degraded_kept}),"
+                  f" and restarted onto the node's closure ({current}), once ({once}), when it came up during it")
+            control("secrets-follow-restarts-a-container-the-switch-missed",
+                    older and newer and passed_over_kept and degraded_kept and current == "yes" and once
+                    and allocs_stale == allocs_before,
+                    f"began after the older start {older}, before the newer {newer}; passed over kept {passed_over_kept};"
+                    f" degraded kept {degraded_kept}; current {current}; once {once}; allocations {allocs_stale} (were {allocs_before})")
 
         with subtest("stop-during-start: Nomad stops an app whose container is still starting, and the start ends"):
             # The runner queues the start and waits in a builtin, so its trap runs at once
