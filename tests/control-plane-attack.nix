@@ -1054,6 +1054,9 @@ pkgs.testers.runNixOSTest {
                 pass
             now = node1.succeed(served).strip()
             same_pid = node1.succeed("systemctl show -p MainPID --value nomad.service").strip() == pid
+            # The new certificate is served a moment before the listener reopens, so the gap
+            # may still be ahead.
+            node1.wait_until_succeeds(f"curl -fsS {TLSCURL} {nomad_url(CTRL, '/v1/status/leader')}", timeout=60)
             ok, why = healthy()
             control(
                 "sighup-rotates-cert",

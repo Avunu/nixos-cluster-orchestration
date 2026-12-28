@@ -682,6 +682,31 @@ let
     text = builtins.readFile ./app-runner.sh;
   };
 
+  # When the running switch began, for secretsFollow: the start of the process that holds
+  # switch-to-configuration's lock, in microseconds since boot, as systemd's monotonic
+  # timestamps. An activation script, because it runs inside every switch; the follower may
+  # start when the lock is already released. switch-to-configuration lists the units to
+  # reload after it starts and before it activates. A time still there is of a switch that
+  # nothing has followed yet, and stays. None at boot, where nothing holds the lock.
+  switchBegan = pkgs.writeShellScript "cluster-app-switch-began" ''
+    export PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.gawk
+        pkgs.gnused
+      ]
+    }
+    began=/run/cluster-app-switch-began
+    [ ! -s "$began" ] || exit 0
+    ino=$(stat -c %i /run/nixos/switch-to-configuration.lock 2>/dev/null) || exit 0
+    pid=$(awk -v ino="$ino" '$2 == "FLOCK" && $4 == "WRITE" && $6 ~ ":" ino "$" { print $5; exit }' /proc/locks)
+    [ -n "$pid" ] || exit 0
+    # Field 22, in ticks of 1/100 s; the name before it, in parentheses, may have spaces.
+    ticks=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d ' ' -f 20)
+    [ -n "$ticks" ] || exit 0
+    echo "$((ticks * 10000))" > "$began.new" && mv -f "$began.new" "$began"
+  '';
+
   # A deploy that changes a secret an app mounts restarts that app, on whichever node runs
   # it, and no other. The container's mount still has the value it started with
   # (lib/mk-app-container.nix, secretsDigest): each start records what it mounted, and
@@ -725,27 +750,67 @@ let
   # mounts its app's secrets, and is restarted the same way. An app that is stopped
   # restarts nothing: its next start mounts what the node has then.
   #
+  # The same race leaves a container on an old closure. A changed job (more memory, say)
+  # can move an app to a node that is still switching: the container boots what
+  # /etc/nixos-containers/<app>.conf names then, the switch replaces that file seconds
+  # later, and it reloads only the containers that ran when it began. Every later deploy
+  # finds that nothing changed. (autocraft-avunu, 2026-12-28: 13 seconds too early, and ten
+  # hours on the old version with nothing said.) So a container whose guest runs another
+  # closure than the file names, and that came up after the switch began (switchBegan), is
+  # restarted too, and not reloaded: its bind mounts and devices are the old ones as well.
+  #
+  # One that ran before the switch began is only reported. The switch passed it over on
+  # purpose: a change to container@<app>'s own unit file makes it skip the reload
+  # (lib/mk-app-container.nix), and a nixpkgs bump is such a change for every app, which
+  # must not take them all down at once. Nothing is said of one that is marked degraded:
+  # there the reload was tried and failed, or put the old version back, and
+  # AppDeployDegraded says so. Nor of a preview slot, whose file names a profile that the
+  # pipeline's agent moves.
+  #
   # A container with no record started before its node had this: it is taken to mount
   # what the node has now, and recorded so. `avc app restart <app>` if that is not so.
   secretsFollow = digests: {
-    description = "Restart the app containers whose secrets the last switch changed";
+    description = "Restart the app containers that the last switch left on old secrets or an old closure";
     wantedBy = [ "multi-user.target" ];
     path = [
       config.systemd.package
       pkgs.coreutils
       pkgs.gnugrep
+      pkgs.gnused
     ];
     serviceConfig.Type = "exec";
     script = ''
       set -u
       lock=/run/nixos/switch-to-configuration.lock
       records=/run/cluster-app-secrets
+      began=/run/cluster-app-switch-began
 
       # switch-to-configuration holds an exclusive flock on its lock file while it runs.
       switching() {
         local ino
         ino=$(stat -c %i "$lock" 2>/dev/null) || return 1
         grep -qE "FLOCK +ADVISORY +WRITE +[0-9]+ +[0-9a-f]+:[0-9a-f]+:$ino " /proc/locks
+      }
+
+      # Whether APP's guest runs another closure than its next start would.
+      stale() {
+        local want leader runs
+        [ ! -e "/run/cluster-app-deploy-failed/$1" ] || return 1
+        want=$(sed -n 's/^SYSTEM_PATH=//p' "/etc/nixos-containers/$1.conf" 2>/dev/null)
+        [[ $want == /nix/store/* ]] || return 1
+        leader=$(machinectl show -p Leader --value "$1" 2>/dev/null) || return 1
+        runs=$(readlink "/proc/$leader/root/run/current-system" 2>/dev/null) || return 1
+        [ "$runs" != "$want" ]
+      }
+
+      # Whether APP's container came up after the switch began, which then did not list it
+      # among those to reload. No, if no switch is known: the follower was started by hand.
+      # A reload does not move ActiveEnterTimestamp.
+      missed() {
+        local since up
+        since=$(cat "$began" 2>/dev/null) || return 1
+        up=$(systemctl show -p ActiveEnterTimestampMonotonic --value "container@$1.service")
+        [ "''${up:-0}" -gt "''${since:-0}" ] && [ "''${since:-0}" -gt 0 ]
       }
 
       # follow [APP...]: every app, or only those named. Sets `unsettled` to the apps
@@ -769,6 +834,14 @@ let
           if ! cur=$("$digest"); then
             echo "$app: a secret it mounts is not on this node; leaving its container as it is"
             continue
+          fi
+          if stale "$app"; then
+            if missed "$app"; then
+              echo "$app: its container started during the switch, on the version before it; restarting it"
+              systemctl restart --no-block "$unit" || echo "$app: systemd refused the restart"
+              continue
+            fi
+            echo "$app: its container still runs an older version than this node has, which its next start applies (avc app restart $app)"
           fi
           if [ ! -s "$records/$app" ]; then
             echo "$app: no record of what its container mounted (it started before this node kept one); taking it to be the node's secrets as they are"
@@ -800,7 +873,10 @@ let
         fi
         seen=$generation
         if [ "$(readlink /run/current-system)" = "$generation" ] && ! switching; then
-          [ ''${#unsettled[@]} -eq 0 ] && break
+          if [ ''${#unsettled[@]} -eq 0 ]; then
+            rm -f "$began"
+            break
+          fi
           # Once for each change in what it waits for, not every five seconds of an
           # acquire that can take hours.
           waiting="''${unsettled[*]}"
@@ -1022,6 +1098,10 @@ in
           }
         ]
       );
+      # Never the switch's failure: without the time, a stale container is only reported.
+      system.activationScripts.clusterAppSwitchBegan = lib.mkIf (config.clusterApps != { }) ''
+        ${switchBegan} || true
+      '';
       # `system.build` is a lazyAttrsOf raw, so `nomadJobs` is an opaque leaf:
       # mkMerge of per-app { <name> = drv; } attrsets would push down as multiple
       # conflicting definitions rather than deep-merge (unlike containers /
