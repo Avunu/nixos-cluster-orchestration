@@ -61,6 +61,9 @@ rec {
   # avc's (lib/avc.nix): the same age as `agenix rekey`'s, so the two never disagree.
   operator = rekey;
 
+  # The name inside every sealed identity, which systemd-creds checks as it opens one.
+  credential = "cluster-secrets-identity";
+
   # A node's (modules/secrets.nix, `ageBin`), and what an install and `avc boot identity`
   # copy to the machine to make its identity (lib/avc.nix): `bin/age`, which opens a
   # `*.cred` identity through this machine's TPM, and `bin/cluster-age-identity`, which
@@ -73,8 +76,7 @@ rec {
       systemd ? pkgs.systemd,
     }:
     sealedAge {
-      inherit pkgs systemd;
-      credential = "cluster-secrets-identity";
+      inherit pkgs systemd credential;
       tool = "cluster-age-identity";
       name = "cluster-node-age";
     };

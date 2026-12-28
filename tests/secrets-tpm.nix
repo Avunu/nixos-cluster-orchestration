@@ -296,6 +296,17 @@ pkgs.testers.runNixOSTest {
             good.succeed("/run/current-system/activate")
             value = good.execute(f"cat {CANARY}")[1]
             control("sealed-identity-decrypts-at-activation", value == "${fixture.canaryValue}", f"after an activation: {value!r}")
+
+        with subtest("an activation opens the identity once, however many secrets there are, and keeps it nowhere"):
+            trace = good.succeed("bash -x /run/current-system/activate 2>&1").splitlines()
+            opened = [t for t in trace if "systemd-creds decrypt" in t and not t.lstrip("+ ").startswith("_")]
+            # What the shell ran as `age.ageBin`, and what that ran: age, with the identity on stdin.
+            asked = [t for t in trace if f"{AGE} --decrypt" in t]
+            piped = [t for t in trace if "/bin/age --decrypt -i - " in t]
+            assert len(opened) == 1 and len(asked) == len(piped) == 2, (opened, asked, piped)
+            assert good.succeed(f"cat {CANARY}") == "${fixture.canaryValue}"
+            left = good.succeed("grep -rlsF AGE-SECRET-KEY-PQ- /run /tmp /var /etc /root || true").split()
+            assert left == [], left
             good.shutdown()
 
         with subtest("the right TPM: both secrets arrive, at their paths, as their generators say"):
