@@ -684,40 +684,44 @@ in
     # `age.ageBin` itself is as it was, and is what runs when the TPM does not open the
     # identity here: every secret then fails with age's own message, as before. It is also
     # why this is not a new boot stack (lib/boot-stack.nix): a switch runs all of it.
-    system.activationScripts = lib.mkIf config.nixosCommon.sealedIdentity.enable {
-      clusterOpenIdentity = {
-        deps = [
-          "agenixNewGeneration"
-          "specialfs"
-        ];
-        text = ''
-          _cluster_identity=
-          if [ -s ${lib.escapeShellArg cfg.identityPath} ]; then
-            _cluster_identity=$(${config.systemd.package}/bin/systemd-creds decrypt --name=${ages.credential} ${lib.escapeShellArg cfg.identityPath} -) || _cluster_identity=
-          fi
-          if [ -n "$_cluster_identity" ]; then
-            function ${config.age.ageBin} {
-              local args=() a
-              for a in "$@"; do
-                [ "$a" != ${lib.escapeShellArg cfg.identityPath} ] || a=-
-                args+=("$a")
-              done
-              printf '%s\n' "$_cluster_identity" | ${pkgs.age}/bin/age "''${args[@]}"
-            }
-          fi
-        '';
-      };
-      agenixInstall.deps = [ "clusterOpenIdentity" ];
-      clusterCloseIdentity = {
-        deps = [ "agenixInstall" ];
-        text = ''
-          unset -f ${config.age.ageBin}
-          unset -v _cluster_identity
-        '';
-      };
-      # Before anything else that runs after agenix's part.
-      users.deps = [ "clusterCloseIdentity" ];
-    };
+    #
+    # agenix has an agenixInstall only where there is a secret.
+    system.activationScripts =
+      lib.mkIf (config.nixosCommon.sealedIdentity.enable && config.age.secrets != { })
+        {
+          clusterOpenIdentity = {
+            deps = [
+              "agenixNewGeneration"
+              "specialfs"
+            ];
+            text = ''
+              _cluster_identity=
+              if [ -s ${lib.escapeShellArg cfg.identityPath} ]; then
+                _cluster_identity=$(${config.systemd.package}/bin/systemd-creds decrypt --name=${ages.credential} ${lib.escapeShellArg cfg.identityPath} -) || _cluster_identity=
+              fi
+              if [ -n "$_cluster_identity" ]; then
+                function ${config.age.ageBin} {
+                  local args=() a
+                  for a in "$@"; do
+                    [ "$a" != ${lib.escapeShellArg cfg.identityPath} ] || a=-
+                    args+=("$a")
+                  done
+                  printf '%s\n' "$_cluster_identity" | ${pkgs.age}/bin/age "''${args[@]}"
+                }
+              fi
+            '';
+          };
+          agenixInstall.deps = [ "clusterOpenIdentity" ];
+          clusterCloseIdentity = {
+            deps = [ "agenixInstall" ];
+            text = ''
+              unset -f ${config.age.ageBin}
+              unset -v _cluster_identity
+            '';
+          };
+          # Before anything else that runs after agenix's part.
+          users.deps = [ "clusterCloseIdentity" ];
+        };
 
     environment.etc."cluster-secrets/expected".source = expected;
     system.checks = lib.mkIf (cfg.requireProvisioned && unprovisioned != [ ]) [ unprovisionedGate ];
