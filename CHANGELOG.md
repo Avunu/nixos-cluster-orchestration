@@ -1,5 +1,27 @@
 # Changelog
 
+## [6.7.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.6.0...v6.7.0) (2026-12-28)
+
+
+### Features
+
+* **apps:** an app's JSON can name its source repository ([#137](https://github.com/Avunu/nixos-cluster-orchestration/issues/137)) ([fc59487](https://github.com/Avunu/nixos-cluster-orchestration/commit/fc59487e8142f0793ce8adf31e129ea7b7456aab))
+* **avc:** a stopped `avc secrets fix` is taken up where it was ([#145](https://github.com/Avunu/nixos-cluster-orchestration/issues/145)) ([996594c](https://github.com/Avunu/nixos-cluster-orchestration/commit/996594cb8f5105073765739cf4d3e11bc65e09bf))
+* **deps:** odoo-nix 4 and nixos-common 1.4.1 ([#149](https://github.com/Avunu/nixos-cluster-orchestration/issues/149)) ([2175d66](https://github.com/Avunu/nixos-cluster-orchestration/commit/2175d66e584ab1b2273d80135e5e9c880444977f))
+* **kinds:** GitHub runners on the cluster, for the site's own merge gate ([#142](https://github.com/Avunu/nixos-cluster-orchestration/issues/142)) ([65e32ec](https://github.com/Avunu/nixos-cluster-orchestration/commit/65e32ece69c7e59b0252b4e579b2202cf16ffdd4))
+
+
+### Bug Fixes
+
+* **apps:** restart a container that a switch left on an old closure ([#143](https://github.com/Avunu/nixos-cluster-orchestration/issues/143)) ([5dcc963](https://github.com/Avunu/nixos-cluster-orchestration/commit/5dcc9637b733ef60bc537d2a9372d43951374a91))
+* **tests:** two VM tests that fail by timing ([#146](https://github.com/Avunu/nixos-cluster-orchestration/issues/146)) ([5b0da3e](https://github.com/Avunu/nixos-cluster-orchestration/commit/5b0da3ead8066bff383266272d7db227ffd38eef))
+
+
+### Performance Improvements
+
+* **secrets:** the TPM opens a node's identity once for each activation ([#147](https://github.com/Avunu/nixos-cluster-orchestration/issues/147)) ([cb99b06](https://github.com/Avunu/nixos-cluster-orchestration/commit/cb99b0615e88b63bcaf80efe031e75a6356105a1))
+* **tests:** do not fsync the test VMs' disks ([#144](https://github.com/Avunu/nixos-cluster-orchestration/issues/144)) ([679319e](https://github.com/Avunu/nixos-cluster-orchestration/commit/679319ef7f153a30dc734edcb22cd3f381474dfa))
+
 ## [6.6.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.5.0...v6.6.0) (2026-12-27)
 
 
