@@ -126,24 +126,21 @@ let
     };
 
   # What the evaluation refuses: the failed assertions of node1 with these caches.
-  refused =
+  withCaches =
     caches:
-    let
-      cfg =
-        (machine.extendModules {
-          modules = [
-            (
-              { lib, ... }:
-              {
-                clusterApps = lib.mkForce {
-                  cache = lib.recursiveUpdate cachesApp { niks3.caches = caches; };
-                };
-              }
-            )
-          ];
-        }).config;
-    in
-    map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
+    (machine.extendModules {
+      modules = [
+        (
+          { lib, ... }:
+          {
+            clusterApps = lib.mkForce {
+              cache = lib.recursiveUpdate cachesApp { niks3.caches = caches; };
+            };
+          }
+        )
+      ];
+    }).config;
+  refused = caches: map (a: a.message) (lib.filter (a: !a.assertion) (withCaches caches).assertions);
   refuses = caches: needle: lib.any (m: lib.hasInfix needle m) (refused caches);
   # A site that still declares the removed Attic kind is told what replaced it.
   atticRefused =
@@ -161,6 +158,17 @@ let
         }).config;
     in
     lib.any (a: !a.assertion && lib.hasInfix "the `attic` kind was removed" a.message) cfg.assertions;
+  longUsers =
+    let
+      guest =
+        (withCaches {
+          a-repository-with-a-long-name-one.bucket = "fixture-cache-long-one";
+          a-repository-with-a-long-name-two.bucket = "fixture-cache-long-two";
+        }).containers.cache.config;
+    in
+    builtins.seq guest.system.build.toplevel.drvPath (
+      lib.filter (lib.hasPrefix "niks3-a-repo") (lib.attrNames guest.users.users)
+    );
   evalChecks =
     assert refused { } == [ ];
     assert atticRefused;
@@ -190,6 +198,9 @@ let
         public = true;
       };
     } "is its URL";
+    # Names over Linux's 31 characters for a user: the guest builds, each has its own.
+    assert lib.length longUsers == 2;
+    assert lib.all (u: lib.stringLength u <= 31) longUsers;
     true;
 
   # The stand-in for GitHub's OIDC issuer: discovery, its key, and a token for whatever

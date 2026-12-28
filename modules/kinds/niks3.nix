@@ -287,7 +287,17 @@ let
     let
       names = lib.sort lib.lessThan (lib.attrNames ga.caches);
       port = c: firstPort + lib.lists.findFirstIndex (x: x == c) 0 names;
-      user = c: "niks3-${c}";
+      # Its user, group, database and role. Linux allows a user name 31 characters, so a
+      # longer one is cut and ends in a hash of the whole, which keeps two caches apart.
+      user =
+        c:
+        let
+          full = "niks3-${c}";
+        in
+        if lib.stringLength full <= 31 then
+          full
+        else
+          "${lib.substring 0 22 full}-${lib.substring 0 8 (builtins.hashString "sha256" full)}";
 
       oidcConfig =
         c: cc:
