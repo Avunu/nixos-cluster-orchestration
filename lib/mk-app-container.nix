@@ -484,7 +484,8 @@ let
                 KillTimeout = seconds app.nomad.killTimeoutSeconds;
                 Resources = {
                   CPU = app.resources.cpu;
-                  MemoryMB = app.resources.memoryMB;
+                  MemoryMB =
+                    if app.resources.reserveMB != null then app.resources.reserveMB else app.resources.memoryMB;
                 };
               }
             ];

@@ -26,7 +26,12 @@
 # Nix with flakes, a nix-daemon with `system-features = kvm nixos-test` (it runs the VMs; the
 # runner unit's sandbox may hide /dev/kvm from the job itself), 16 GB of RAM. Each step
 # below evaluates one thing in its own nix process and builds the .drv it printed, so no
-# evaluation needs more than a few GB.
+# evaluation needs more than the memory of one node's (about 21 GB for 60 apps).
+#
+# The repository variable CI_RUNS_ON names other runners, as JSON, without a change here:
+# '["self-hosted", "cluster"]' for the cluster's own (the library's githubRunner kind).
+# Delete the variable to go back to these labels, as when the cluster is down and the fix
+# has to pass this gate.
 name: merge-gate
 
 on:
@@ -55,7 +60,7 @@ jobs:
   # Whether this run carries a pass already made (above). Never fails the gate by itself:
   # a check it cannot make is "no", and everything builds.
   prior:
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -94,7 +99,7 @@ jobs:
   boot-install:
     needs: prior
     if: needs.prior.outputs.carried != 'true'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +118,7 @@ jobs:
   boot-fallback:
     needs: prior
     if: needs.prior.outputs.carried != 'true'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -133,7 +138,7 @@ jobs:
   wordpress-site-smoke:
     needs: prior
     if: needs.prior.outputs.carried != 'true'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -153,7 +158,7 @@ jobs:
   project-inputs-follow:
     needs: prior
     if: needs.prior.outputs.carried != 'true'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -178,7 +183,7 @@ jobs:
   nixpkgs-follows-library:
     needs: prior
     if: needs.prior.outputs.carried != 'true'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -199,7 +204,7 @@ jobs:
   github-repos:
     needs: prior
     if: needs.prior.outputs.carried != 'true'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -217,7 +222,7 @@ jobs:
   nodes:
     needs: prior
     if: needs.prior.outputs.carried != 'true'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 30
     outputs:
       names: ${{ steps.list.outputs.names }}
@@ -241,7 +246,7 @@ jobs:
   toplevel:
     needs: nodes
     name: toplevel (${{ matrix.node }})
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 120
     strategy:
       fail-fast: false

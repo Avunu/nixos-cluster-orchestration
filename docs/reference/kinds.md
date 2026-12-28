@@ -34,6 +34,7 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `autocraft` | `hostname`, `homeOwner`, `operators`, `trackedRepos`, `defaultSwitches`, `repoSwitches`, `pipeline`, `mention`, `settings`, `package`, `jev`, `pods`, `repoStatus` | An [AutoCraft](https://github.com/Avunu/autocraft-nix) server ([AutoCraft](#autocraft)): triage and review of a GitHub organization's issues and pull requests, with autocraft-nix's dashboard, runner and periodic sync over SQLite in the app's dataset, the tunnel to the dashboard on the container's loopback, a generated session key and the GitHub App's values as asked-for secrets, review only by default, no preview, and optionally a repo status page behind Cloudflare Access. |
 | `asterisk` | `hostname`, `trunk`, `ringGroups`, `record`, `countryCode`, `international`, `emergencyNumbers`, `maxOutboundCalls`, `ringSeconds`, `rtpPorts`, `dialplan`, `acmeEmail`, `package`, with `oidc.idp` | A [telephone system](#telephones) for the directory's users, on Asterisk, with public addresses of its own: an extension and a voicemail box per user who declares one, a SIP trunk, and a read-only API for voicemail, recordings and the call log. No preview. |
 | `vaultwarden` | `hostname`, `config`, with `oidc.idp` | A [password manager](#passwords) for the directory's users: nixpkgs' Vaultwarden on the tunnel, single sign-on the only way in, SQLite in the app's dataset, no preview. |
+| `githubRunner` | `repository`, `runners`, `labels`, `cacheGB`, `builds` | [GitHub Actions runners](#github-runners) for one repository, so that the site gates its own merges: one job at a time, each on a fresh registration, building through the node's Nix daemon under a CPU and memory limit. No tunnel, state or preview. |
 | `stalwart` | `hostname`, `domains`, `delivery`, `direct`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, or both directly on public addresses of its own, no preview. |
 
 The payload modules come from [wordpress-nix](https://github.com/Avunu/wordpress-nix), [frappe-nix](https://github.com/Avunu/frappe-nix), [odoo-nix](https://github.com/Avunu/odoo-nix), [rakazo-nix](https://github.com/Avunu/rakazo-nix) and [autocraft-nix](https://github.com/Avunu/autocraft-nix). Your project flake supplies the `package`, except for `rakazo` and `autocraft`, which build their own, `asterisk` and `vaultwarden`, which run nixpkgs' packages and modules, and `stalwart`, which runs nixpkgs' Stalwart and takes its inbound receiver from [cloudflare-email](https://github.com/Avunu/cloudflare-email). To pin its payload module to the library's, use `inputs.odoo-nix.follows = "cluster/odoo-nix"`.
@@ -411,6 +412,26 @@ The `vaultwarden` kind is a password manager for the directory's users, for the 
 - **Settings.** `config` is nixpkgs' `services.vaultwarden.config`, such as `SMTP_HOST` for invitations by email. There is no `/admin` page: what it saves would override these.
 
 `checks.vaultwarden` checks the wiring, and starts the server with it: registering and signing in with a password are refused.
+
+## GitHub runners
+
+A site's merge gate needs a runner with KVM, a warm Nix store and enough memory to evaluate a node. The nodes have all three. `githubRunner` puts a runner on the cluster, for one repository:
+
+```nix
+# apps/ci-runner.nix
+{ ... }: {
+  githubRunner.repository = "acme/cluster";
+}
+```
+
+1. Make a fine-grained GitHub token on that repository alone, with read and write **Administration**, which is what registering a runner takes. Such a token can also change the repository's settings and expires, so note the date. `avc secrets provision` asks for it.
+2. Deploy. The runner appears in the repository's settings, under Actions, Runners.
+3. Set the repository variable `CI_RUNS_ON` to `["self-hosted", "cluster"]`. The template's workflows then use it.
+
+- **If the cluster is down,** nothing passes its gate, the fix included. Delete `CI_RUNS_ON` to go back to the runners you had, or use `avc deploy break-glass`.
+- **What it may use.** A job evaluates in the app's container, under `resources.memoryMB` (24 GiB: one node of a site with 60 apps takes about 21). It builds through the node's Nix daemon, whose builds share `builds.memoryMB` (16 GiB) and a fifth of an app's CPU weight. The node's own deploys do not use the daemon and are not slowed.
+- **More at once.** `nomad.count = 2` runs it on two nodes. Nomad sets aside only 4 GiB for each (`resources.reserveMB`), so that a runner never keeps an app from moving to a node. The rest is memory the node has free at the time. If a node runs out, the kernel kills the job first.
+- **What a job can reach.** It runs as a user of its own with no capability, the daemon does not trust it, and it cannot read the token. It still runs beside production ([Residual risks](../security/residual-risks.md)): only name a repository whose writers may deploy the site anyway, and never a public one.
 
 ## The directory
 

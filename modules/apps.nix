@@ -18,7 +18,7 @@
 #
 # What an app IS comes from its kind, a typed namespace on the entry --
 # `odoo`, `frappe`, `sambaDc`, `grafana`, `niks3`, `wordpress`, `rakazo`, `stalwart`,
-# `asterisk`, `vaultwarden` (modules/kinds/) -- which
+# `asterisk`, `vaultwarden`, `githubRunner` (modules/kinds/) -- which
 # fills in the container, paths, sockets, secrets, backups and ingress. A file
 # only carries what differs between apps; every generic clusterApps option
 # (modules/app-container.nix) stays available beside the kind.
