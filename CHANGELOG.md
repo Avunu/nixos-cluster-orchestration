@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.7.2](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.7.1...v6.7.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **autocraft:** build the server with pnpm 11.29 ([#151](https://github.com/Avunu/nixos-cluster-orchestration/issues/151)) ([c444519](https://github.com/Avunu/nixos-cluster-orchestration/commit/c444519ad54c6b498769f2d3b13f9c7af90d3cb5))
+
 ## [6.7.1](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.7.0...v6.7.1) (2026-12-28)
 
 
