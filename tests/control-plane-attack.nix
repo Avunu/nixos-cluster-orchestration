@@ -81,7 +81,8 @@
 #                                refuse)
 #   stolen-wg-key-without-psk-refused
 #                                node2's private key, stolen, without the pair's
-#                                preshared key or with a wrong one: the same nothing
+#                                preshared key or with a wrong one: no handshake,
+#                                no exporter, no ping
 #   weak-host-route-refused      a route to node1's mesh address via its control IP:
 #                                nothing answers, not even ping; nor from a container
 #                                on br-app that declares nothing (container
@@ -801,6 +802,14 @@ pkgs.testers.runNixOSTest {
             def nothing(r):
                 hs, rx, tx, exporter, pinged = r
                 return not hs and rx == 0 and tx > 0 and not exporter and not pinged
+            def refused(r):
+                """What node2's key gets without the pair's preshared key: no handshake and
+                nothing through the tunnel, but not always 0 bytes. WireGuard mixes the
+                preshared key into the response, so node1 takes the first message for
+                node2's and sends to that address from then on. If it wants node2 meanwhile,
+                its own first messages (148 bytes each) arrive here, and lead nowhere."""
+                hs, rx, tx, exporter, pinged = r
+                return not hs and rx % 148 == 0 and tx > 0 and not exporter and not pinged
             # Its own key, at an unused mesh address.
             own = wg_attack("wg-rogue", attacker.succeed(f"{WG} genkey").strip(), "${
               net.meshIp topology { index = 99; }
@@ -817,7 +826,7 @@ pkgs.testers.runNixOSTest {
             print(f"rogue-wg-key-gets-nothing: {detail}")
             # This order: a mutant that takes the preshared key off node1 flips the first,
             # and the positive control could only fail under it.
-            control("stolen-wg-key-without-psk-refused", nothing(no_psk) and nothing(wrong_psk), detail)
+            control("stolen-wg-key-without-psk-refused", refused(no_psk) and refused(wrong_psk), detail)
             control("rogue-wg-key-gets-nothing", nothing(own), detail)
             control("rogue-wg-key-gets-nothing-stolen-key-and-psk-work", stolen[0] and stolen[1] > 0 and stolen[3], detail)
 
