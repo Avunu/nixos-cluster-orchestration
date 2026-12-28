@@ -72,6 +72,8 @@ PRIMARY_ONLY_ENV = "AGENIX_REKEY_PRIMARY_IDENTITY_ONLY"
 # `none` runs a generator without bubblewrap, for a machine that cannot make a user
 # namespace. Everything else about a run is the same.
 SANDBOX_ENV = "AVC_SANDBOX"
+# How often `fix` asks for one file's touch before it stops.
+FIX_TRIES = 5
 
 
 @dataclass(frozen=True)
@@ -218,6 +220,10 @@ def _replace(path: Path, data: bytes) -> None:
     tmp = path.with_name(f".tmp-avc-{path.name}")
     tmp.write_bytes(data)
     os.replace(tmp, path)
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 SANDBOX_UID = 1000
@@ -764,13 +770,87 @@ class Store:
     # ── master recipients ────────────────────────────────────────────────────
 
     def fix(self) -> int:
-        """Encrypt every source again, to the master recipients as the flake names them now."""
+        """Encrypt every source again, to the master recipients as the flake names them now.
+
+        A touch for each, on a site of hundreds, so none is asked for twice: each source is
+        replaced as it is done, and one that is done is known by the hash of its file, kept
+        in the git directory until the last. A run that stopped is taken up where it was. A
+        source half the repository away from the others is still read by every key that read
+        it before, and `.master-recipients` changes only at the end, so until then every
+        secret counts as not re-encrypted."""
         args = self.master_recipient_args()
-        again = {p: self.encrypt(self.decrypt(p), args) for p in self.sources()}
-        for p, data in again.items():
+        progress = self._fix_progress()
+        done = self._fixed_already(progress)
+        sources = self.sources()
+        todo = [p for p in sources if done.get(self._rel(p)) != _sha256(p.read_bytes())]
+        if len(todo) < len(sources):
+            ui.info(f"{len(sources) - len(todo)} of {len(sources)} were re-encrypted by a run that stopped: {len(todo)} to go")
+        rekeyed = self._rekeyed_by_source()
+        for i, p in enumerate(todo, 1):
+            ui.say(f"{i}/{len(todo)} {self._rel(p)}")
+            data = self.encrypt(self._decrypt_patiently(p), args)
+            before = p.read_bytes()
             _replace(p, data)
+            # A node's file is named by its source's ciphertext and holds the value, which has
+            # not changed: it is the same file under the new name, and needs no decryption
+            # here or in the run that takes this one up.
+            for machine, recipient, age_name in rekeyed.get(p, []):
+                old = self.rekeyed_dir(machine) / rekeyed_name(recipient, before, age_name)
+                if old.is_file():
+                    new = self.rekeyed_dir(machine) / rekeyed_name(recipient, data, age_name)
+                    new.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(old, new)
+            done[self._rel(p)] = _sha256(data)
+            if progress is not None:
+                _replace(progress, json.dumps({"recipients": self.master_recipients(), "done": done}).encode())
         _replace(self.root / MASTER_RECIPIENTS, ("\n".join(self.master_recipients()) + "\n").encode())
-        return len(again)
+        if progress is not None:
+            progress.unlink(missing_ok=True)
+        return len(sources)
+
+    def _fix_progress(self) -> Path | None:
+        """Where a `fix` keeps what it has done: in the git directory (a worktree's own), so
+        that it is never committed. None outside a repository: such a run cannot be taken up."""
+        if not (self.root / ".git").exists():
+            return None
+        return self.root / proc.out(["git", "rev-parse", "--git-path", "avc-secrets-fix.json"], cwd=self.root).strip()
+
+    def _fixed_already(self, progress: Path | None) -> dict[str, str]:
+        """The sources a stopped `fix` wrote and their hashes, when it was for these recipients."""
+        if progress is None or not progress.exists():
+            return {}
+        try:
+            kept = json.loads(progress.read_text())
+            return dict(kept["done"]) if kept["recipients"] == self.master_recipients() else {}
+        except (ValueError, KeyError, TypeError):
+            return {}
+
+    def _rekeyed_by_source(self) -> dict[Path, list[tuple[str, str, str]]]:
+        """For each source, the nodes given it: (machine, its recipient, the secret's name)."""
+        out: dict[Path, list[tuple[str, str, str]]] = {}
+        for machine in self.machines():
+            recipient = self.recipient(machine)
+            if recipient is None:
+                continue
+            for g in self.generators(machine):
+                for f in g.files:
+                    if f.lowered:
+                        out.setdefault(g.path(self.root, f), []).append((machine, recipient, f.age_name))
+        return out
+
+    def _decrypt_patiently(self, path: Path) -> bytes:
+        """A missed touch fails one decryption like any other error, and must not end the run.
+        Tried again without a question: a late touch types into the terminal, and would answer it."""
+        for left in reversed(range(FIX_TRIES)):
+            try:
+                return self.decrypt(path)
+            except AvcError as e:
+                if not ui.can_ask():
+                    raise
+                if not left:
+                    raise AvcError(f"{e}\nStopped. What was re-encrypted is kept: `avc secrets fix` goes on from there") from e
+                ui.warn(f"{e}. A missed touch fails like this: touch the key when it blinks")
+        raise AssertionError("unreachable")
 
     # ── what a node is given ─────────────────────────────────────────────────
 
