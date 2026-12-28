@@ -92,6 +92,7 @@
 let
   inherit (lib) mkOption types;
   layout = import ../lib/secrets-layout.nix;
+  ages = import ../lib/age.nix { inherit pkgs; };
   cfg = config.cluster.secrets;
   dir = cfg.directory;
 
@@ -659,7 +660,7 @@ in
         # On the operator's machine, for `agenix rekey`: the master identities are
         # YubiKeys (age-plugin-yubikey 0.6.0, lib/age.nix). A node's recipient is
         # `age1pq1`, which Go age encrypts to natively.
-        agePlugins = [ (import ../lib/age.nix { inherit pkgs; }).age-plugin-yubikey ];
+        agePlugins = [ ages.age-plugin-yubikey ];
       };
 
       secrets = lib.listToAttrs (
@@ -671,6 +672,51 @@ in
           }
         ) cfg.lowered
       );
+    };
+
+    # The TPM opens the identity once for an activation, not once for each secret: that is
+    # most of a second a time, and with six hundred secrets it was nine minutes of every
+    # switch and every boot. agenix calls `age.ageBin` by its path for each secret, and a
+    # shell function of that name is found first, so the function answers for the length of
+    # agenixInstall: it gives age the identity from a variable of this shell, through a
+    # pipe. The identity is in no file, no argument and no environment.
+    #
+    # `age.ageBin` itself is as it was, and is what runs when the TPM does not open the
+    # identity here: every secret then fails with age's own message, as before. It is also
+    # why this is not a new boot stack (lib/boot-stack.nix): a switch runs all of it.
+    system.activationScripts = lib.mkIf config.nixosCommon.sealedIdentity.enable {
+      clusterOpenIdentity = {
+        deps = [
+          "agenixNewGeneration"
+          "specialfs"
+        ];
+        text = ''
+          _cluster_identity=
+          if [ -s ${lib.escapeShellArg cfg.identityPath} ]; then
+            _cluster_identity=$(${config.systemd.package}/bin/systemd-creds decrypt --name=${ages.credential} ${lib.escapeShellArg cfg.identityPath} -) || _cluster_identity=
+          fi
+          if [ -n "$_cluster_identity" ]; then
+            function ${config.age.ageBin} {
+              local args=() a
+              for a in "$@"; do
+                [ "$a" != ${lib.escapeShellArg cfg.identityPath} ] || a=-
+                args+=("$a")
+              done
+              printf '%s\n' "$_cluster_identity" | ${pkgs.age}/bin/age "''${args[@]}"
+            }
+          fi
+        '';
+      };
+      agenixInstall.deps = [ "clusterOpenIdentity" ];
+      clusterCloseIdentity = {
+        deps = [ "agenixInstall" ];
+        text = ''
+          unset -f ${config.age.ageBin}
+          unset -v _cluster_identity
+        '';
+      };
+      # Before anything else that runs after agenix's part.
+      users.deps = [ "clusterCloseIdentity" ];
     };
 
     environment.etc."cluster-secrets/expected".source = expected;

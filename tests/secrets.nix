@@ -215,6 +215,20 @@ let
         && c.age.ageBin == real.config.age.ageBin;
     }
     {
+      name = "an activation opens the identity before the first secret and forgets it after the last";
+      ok =
+        let
+          # Positions, not lib.hasInfix: its regular expression overflows the stack on a
+          # whole activation script.
+          parts = marker: lib.splitString marker c.system.activationScripts.script;
+          at = marker: builtins.stringLength (lib.head (parts marker));
+          before = a: b: lib.length (parts a) > 1 && lib.length (parts b) > 1 && at a < at b;
+        in
+        before "snippet clusterOpenIdentity" "snippet agenixInstall"
+        && before "snippet agenixInstall" "snippet clusterCloseIdentity"
+        && before "snippet clusterCloseIdentity" "snippet users";
+    }
+    {
       name = "a node's identity is the one sealed by its TPM, before and after its install";
       ok =
         let
