@@ -10,6 +10,7 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
@@ -697,6 +698,11 @@ in
       enable = true;
       recommendedProxySettings = true;
       recommendedTlsSettings = true;
+      # oauth2-proxy's module sets two proxy_set_header in "/", which drops the inherited
+      # ones there. "/" is files (below), never a proxy, so there is nothing to drop.
+      checkConfig.skips = options.services.nginx.checkConfig.skips.default ++ [
+        "proxy_set_header_redefinition"
+      ];
       appendHttpConfig = ''
         include ${runDir}/api-token.conf;
         # authentik's name for a user -> their page.
