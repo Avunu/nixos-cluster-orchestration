@@ -4,6 +4,7 @@ Usage: ci-workflows.py LIBRARY_WORKFLOWS TEMPLATE_WORKFLOWS TEMPLATE_README
 Each property is one function; a failed one names itself and exits 1.
 """
 
+import json
 import pathlib
 import re
 import sys
@@ -25,6 +26,10 @@ def runs(job):
 
 def labels(job):
     r = job.get("runs-on", [])
+    # The template's: a repository variable's, or else these.
+    m = re.fullmatch(r"\$\{\{ fromJSON\(vars\.CI_RUNS_ON \|\| '(\[.*\])'\) \}\}", r) if isinstance(r, str) else None
+    if m:
+        return json.loads(m.group(1))
     return r if isinstance(r, list) else [r]
 
 
@@ -123,6 +128,11 @@ for fname, wf in everything.items():
         )
         if "self-hosted" in labels(job):
             check(f"{fname} {jname}: a self-hosted job asks for kvm", "kvm" in labels(job), labels(job))
+            check(
+                f"{fname} {jname}: its runners are the site's to choose, if it is the template's",
+                ("CI_RUNS_ON" in job["runs-on"]) == fname.startswith("template"),
+                job["runs-on"],
+            )
         check(f"{fname} {jname}: has a timeout", isinstance(job.get("timeout-minutes"), int) or "ubuntu-latest" in labels(job))
     check(f"{fname}: read-only token by default", wf.get("permissions") == {"contents": "read"}, wf.get("permissions"))
 

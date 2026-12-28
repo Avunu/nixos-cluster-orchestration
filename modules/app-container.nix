@@ -100,6 +100,17 @@ let
         default = 512;
         description = "Memory ceiling (MiB) — also enforced as container@X MemoryMax (R8).";
       };
+      reserveMB = mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        description = ''
+          What Nomad sets aside for the app on its node (MiB), where that is less than its
+          ceiling: for one that needs much for minutes and little between (the githubRunner
+          kind). What it uses beyond this is memory the node's apps are not using, which
+          nothing guarantees, so its processes should be the first the kernel kills.
+          Null: `memoryMB`.
+        '';
+      };
     };
   };
 

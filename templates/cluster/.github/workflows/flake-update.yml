@@ -87,7 +87,7 @@ jobs:
   # an open update pull request; weekly, or a dispatch naming none, every one.
   plan:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 10
     outputs:
       inputs: ${{ steps.plan.outputs.inputs }}
@@ -125,7 +125,7 @@ jobs:
     concurrency:
       group: flake-update-input-${{ matrix.input }}
       cancel-in-progress: false
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -167,7 +167,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 10
     steps:
       # main's script, never the branch's. It pushes nothing.
@@ -213,7 +213,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-    runs-on: [self-hosted, linux, x64, kvm]
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '["self-hosted", "linux", "x64", "kvm"]') }}
     timeout-minutes: 10
     steps:
       # main's script, never the branch's. Checked out, and fetched by the script, with

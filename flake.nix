@@ -182,6 +182,8 @@
         # Telephones and a password manager for the directory's users.
         asterisk = ./modules/kinds/asterisk.nix;
         vaultwarden = ./modules/kinds/vaultwarden.nix;
+        # GitHub Actions runners, so that the site gates its own merges.
+        githubRunner = ./modules/kinds/github-runner.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;
         # Job registration, on every Nomad server.
         nomadRegister = ./modules/nomad-register.nix;
@@ -713,6 +715,17 @@
           checks.vaultwarden = detach (
             _:
             import ./tests/vaultwarden.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The githubRunner kind's wiring on the fixture node1, and its units in a VM: what a
+          # job can build through the node's Nix daemon, and what it cannot reach.
+          checks.github-runner = detach (
+            _:
+            import ./tests/github-runner.nix {
               inherit pkgs;
               lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;
