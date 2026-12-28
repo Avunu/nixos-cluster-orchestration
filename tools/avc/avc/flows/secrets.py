@@ -610,7 +610,8 @@ def fix(ctx: Ctx) -> None:
         return
     ui.info(f"{len(todo)} declared secret(s) are not known to be encrypted for the flake's master recipients")
     ui.warn("re-encrypting grants every listed recipient access — check masterIdentities and extraRecipients in flake.nix first")
-    ui.say("every source is decrypted once: with a YubiKey, one touch for each")
+    ui.say("every source is decrypted once: with a YubiKey, one touch for each. A missed touch is asked for again,")
+    ui.say("and a run that stops (Ctrl-C too) is taken up where it was by the next one")
     if not ui.confirm("Re-encrypt every secret in the repository?"):
         return
     count = secretstore.fix(ctx.root)

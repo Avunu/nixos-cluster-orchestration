@@ -565,6 +565,111 @@ def test_new_master_recipients_are_seen_and_fixed(site, tmp_path, monkeypatch):
     assert site.store(identities=both).status("node1").unfixed == []
 
 
+def given_files(site) -> dict[str, bytes]:
+    """What the nodes are given, by node and secret, without the hash in the name."""
+    d = site.root / "secrets/rekeyed"
+    return {re.sub(r"/[0-9a-f]{32}-", "/", str(p.relative_to(d))): p.read_bytes() for p in d.rglob("*.age")}
+
+
+def second_operator(site, tmp_path) -> tuple[Path, list[dict]]:
+    second = tmp_path / "keys" / "second.txt"
+    pub = keygen(second)
+    return second, [{"identity": str(site.master), "pubkey": site.master_pub}, {"identity": str(second), "pubkey": pub}]
+
+
+def failing(store: Store, monkeypatch, fails) -> list[str]:
+    """Decryptions as a YubiKey answers them: `fails(n)` says whether the n-th one is missed."""
+    seen: list[str] = []
+    real = store._age
+
+    def age(args, data, what):
+        if args[0] == "-d":
+            seen.append(args[-1])
+            if fails(len(seen)):
+                raise AvcError(f"age could not {what} (1)")
+        return real(args, data, what)
+
+    monkeypatch.setattr(store, "_age", age)
+    return seen
+
+
+def test_a_stopped_fix_is_taken_up_and_asks_for_no_touch_twice(site, tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(site.root)], check=True)
+    first = site.store()
+    provision(first)
+    first.fill_rekeyed()
+    given = given_files(site)
+    assert given
+    second, both = second_operator(site, tmp_path)
+    monkeypatch.setattr(ui, "can_ask", lambda: False)
+
+    store = site.store(identities=both)
+    total = len(store.sources())
+    failing(store, monkeypatch, lambda n: n == 4)
+    with pytest.raises(AvcError):
+        store.fix()
+    # What was done is done, and nothing says that all of it is.
+    assert (site.root / "secrets/.master-recipients").read_text() == site.master_pub + "\n"
+    assert site.store(identities=both).status("node1").unfixed
+    assert not [p for p in (site.root / "secrets").rglob("*fix*")]
+
+    again = site.store(identities=both)
+    touches = decryptions(again, monkeypatch)
+    assert again.fix() == total
+    assert len(touches) == total - 3
+    for p in again.sources():
+        site.plain(str(p.relative_to(site.root)), second)
+    assert site.store(identities=both).status("node1").unfixed == []
+    assert not list((site.root / ".git").glob("avc-secrets-fix*"))
+
+    # The nodes' files moved to their sources' new names, byte for byte, with no decryption.
+    assert again.readiness("node1").unrekeyed == () and again.readiness("node1").orphaned == ()
+    assert again.fill_rekeyed() == [] and len(touches) == total - 3
+    assert given_files(site) == given
+
+
+def test_a_source_changed_since_a_stopped_fix_is_done_again(site, tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(site.root)], check=True)
+    provision(site.store())
+    second, both = second_operator(site, tmp_path)
+    monkeypatch.setattr(ui, "can_ask", lambda: False)
+    store = site.store(identities=both)
+    failing(store, monkeypatch, lambda n: n == 4)
+    with pytest.raises(AvcError):
+        store.fix()
+    done = store.sources()[0]
+    # As a merge of `main` would bring it: a new value, for the old operators only.
+    done.write_bytes(site.store().encrypt(b"from main", ["-r", site.master_pub]))
+    site.store(identities=both).fix()
+    assert site.plain(str(done.relative_to(site.root)), second) == "from main"
+
+    # Stopped for one set of operators, a fix for another starts over.
+    (tmp_path / "third" / "keys").mkdir(parents=True)
+    _, three = second_operator(site, tmp_path / "third")
+    store = site.store(identities=both + three[1:])
+    failing(store, monkeypatch, lambda n: n == 4)
+    with pytest.raises(AvcError):
+        store.fix()
+    store = site.store(identities=[both[0], three[1]])
+    touches = decryptions(store, monkeypatch)
+    assert store.fix() == len(touches)
+
+
+def test_a_missed_touch_is_asked_for_again_but_not_for_ever(site, tmp_path, monkeypatch):
+    provision(site.store())
+    _, both = second_operator(site, tmp_path)
+    monkeypatch.setattr(ui, "can_ask", lambda: True)
+    store = site.store(identities=both)
+    seen = failing(store, monkeypatch, lambda n: n in (2, 3))
+    assert store.fix() == len(store.sources()) == len(seen) - 2
+
+    store = site.store(identities=both)
+    seen = failing(store, monkeypatch, lambda n: True)
+    with pytest.raises(AvcError, match="goes on from there"):
+        store.fix()
+    assert len(seen) == secretstore.FIX_TRIES
+
+
 # ── what a node is given ─────────────────────────────────────────────────────
 
 

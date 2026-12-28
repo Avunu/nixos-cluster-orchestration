@@ -99,7 +99,7 @@ Beside a generator's files, `secrets/<scope>/<generator>/.validation-hash` recor
 | `avc boot identity` | One per secret the node is given, when a new identity is made |
 | `avc cloud plan`, `avc cloud apply`, `avc cloud tofu` | One per credential: the state's passphrase, and up to six for the providers |
 | `avc secrets rekey` | One per secret a node lacks; a source that several nodes lack is decrypted once for all of them. An install rekeys by itself |
-| `avc secrets fix` | One per secret in the repository |
+| `avc secrets fix` | One per secret in the repository. A missed touch is asked for again, and a run that stops is taken up by the next one, which asks only for what is left |
 | `avc secrets check`, `avc secrets inventory` | None |
 
 `agenix rekey` run by hand decrypts once per secret per node instead, which is why `avc secrets rekey` fills in the files first. Both encrypt with Go age (`lib/age.nix`), not agenix-rekey's default rage, which cannot encrypt to a post-quantum recipient; `checks.age-compat` holds what they write to what a node's own age reads. `AVC_AGE_IDENTITY=<file>` puts an identity file before the flake's master identities, for a key the flake names only as a recipient: the offline one.
