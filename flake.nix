@@ -686,6 +686,17 @@
             }
           );
 
+          # The packages those two kinds bring themselves, built with this flake's nixpkgs.
+          # Their own repositories build them with another one, and the wiring checks above
+          # run over stand-ins, so only a node would find out that one does not build.
+          checks.kind-packages = detach (
+            _:
+            pkgs.linkFarm "kind-packages" {
+              inherit (inputs.autocraft-nix.packages.${system}) autocraft autocraft-jev autocraft-pods;
+              rakazo-server = inputs.rakazo-nix.packages.${system}.server;
+            }
+          );
+
           # The stalwart kind's wiring on the fixture node1.
           checks.stalwart = detach (
             _:
