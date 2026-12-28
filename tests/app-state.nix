@@ -186,7 +186,10 @@ pkgs.testers.runNixOSTest {
         )
 
     def write(m, name):
-        m.succeed(f"echo {name} > /state/clients/demo/data/{name} && sync")
+        # `zpool sync`, not `sync`: that commits to the intent log only, and `written`,
+        # which decides whether replicate snapshots, counts what a transaction group has
+        # put on disk, up to five seconds later.
+        m.succeed(f"echo {name} > /state/clients/demo/data/{name} && zpool sync tank")
 
     start_all()
     for m in nodes.values():
