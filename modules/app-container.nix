@@ -725,15 +725,27 @@ let
   # mounts its app's secrets, and is restarted the same way. An app that is stopped
   # restarts nothing: its next start mounts what the node has then.
   #
+  # The same race leaves a container on an old closure. A changed job (more memory, say)
+  # can move an app to a node that is still switching: the container boots what
+  # /etc/nixos-containers/<app>.conf names then, the switch replaces that file seconds
+  # later, and it reloads only the containers that ran when it began. Every later deploy
+  # finds that nothing changed. (autocraft-avunu, 2026-12-28: 13 seconds too early, and ten
+  # hours on the old version with nothing said.) So a container whose guest runs another
+  # closure than the file names is restarted too, and not reloaded: its bind mounts and
+  # devices are the old ones as well. Not one that is marked degraded: there the reload
+  # was tried and failed, or put the old version back, and AppDeployDegraded says so. Nor a
+  # preview slot, whose file names a profile that the pipeline's agent moves.
+  #
   # A container with no record started before its node had this: it is taken to mount
   # what the node has now, and recorded so. `avc app restart <app>` if that is not so.
   secretsFollow = digests: {
-    description = "Restart the app containers whose secrets the last switch changed";
+    description = "Restart the app containers that the last switch left on old secrets or an old closure";
     wantedBy = [ "multi-user.target" ];
     path = [
       config.systemd.package
       pkgs.coreutils
       pkgs.gnugrep
+      pkgs.gnused
     ];
     serviceConfig.Type = "exec";
     script = ''
@@ -746,6 +758,17 @@ let
         local ino
         ino=$(stat -c %i "$lock" 2>/dev/null) || return 1
         grep -qE "FLOCK +ADVISORY +WRITE +[0-9]+ +[0-9a-f]+:[0-9a-f]+:$ino " /proc/locks
+      }
+
+      # Whether APP's guest runs another closure than its next start would.
+      stale() {
+        local want leader runs
+        [ ! -e "/run/cluster-app-deploy-failed/$1" ] || return 1
+        want=$(sed -n 's/^SYSTEM_PATH=//p' "/etc/nixos-containers/$1.conf" 2>/dev/null)
+        [[ $want == /nix/store/* ]] || return 1
+        leader=$(machinectl show -p Leader --value "$1" 2>/dev/null) || return 1
+        runs=$(readlink "/proc/$leader/root/run/current-system" 2>/dev/null) || return 1
+        [ "$runs" != "$want" ]
       }
 
       # follow [APP...]: every app, or only those named. Sets `unsettled` to the apps
@@ -768,6 +791,11 @@ let
           [ "$state" = active ] || continue
           if ! cur=$("$digest"); then
             echo "$app: a secret it mounts is not on this node; leaving its container as it is"
+            continue
+          fi
+          if stale "$app"; then
+            echo "$app: its container runs an older version than this node has; restarting it"
+            systemctl restart --no-block "$unit" || echo "$app: systemd refused the restart"
             continue
           fi
           if [ ! -s "$records/$app" ]; then

@@ -44,7 +44,8 @@
 #   - a secret given a new value on one node restarts the container that mounts it
 #     there, once the switch's lock is released, in place behind its runner, and no
 #     other container on any node; a container still starting is looked at once it has
-#     started; a secret the node lacks restarts nothing (`secrets-follow`,
+#     started; a secret the node lacks restarts nothing; one on an older closure
+#     than its node has is restarted, unless it is marked degraded (`secrets-follow`,
 #     modules/app-container.nix)
 #   - what the platform runs beside an app: one JuiceFS process per mount, no Nomad
 #     logmon per task, printed with each one's proportional set size
@@ -916,6 +917,35 @@ pkgs.testers.runNixOSTest {
             print(f"secrets-follow: node3 kept its probe with the secret gone: {missing_kept}; and with it back: {restored_kept}")
             assert missing_kept and restored_kept, f"node3's probe restarted: {inv(node3, 'probe')} (was {before['node3']})"
             node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: a secret it mounts is not on this node'")
+
+            # A container that booted just before its node switched runs the old closure, and
+            # the switch did not reload it. Played by the guest's own link: what it says it
+            # runs is not what the node's file names.
+            node3.succeed("nixos-container run probe -- ln -sfn /nix/store/ci-older-closure /run/current-system")
+            MARK = "/run/cluster-app-deploy-failed/probe"
+            # A failed reload leaves the same difference, and is reported, not restarted.
+            node3.succeed(f"mkdir -p {MARK.rsplit('/', 1)[0]} && touch {MARK}")
+            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            degraded_kept = inv(node3, "probe") == before["node3"]
+            node3.succeed(f"rm {MARK}")
+            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            node3.wait_until_succeeds(
+                "systemctl is-active --quiet container@probe.service"
+                f" && test \"$(systemctl show -p InvocationID --value container@probe.service)\" != {before['node3']}",
+                timeout=300,
+            )
+            current = node3.succeed(
+                "test \"$(nixos-container run probe -- readlink /run/current-system | tr -d '\\r')\""
+                " = \"$(sed -n 's/^SYSTEM_PATH=//p' /etc/nixos-containers/probe.conf)\" && echo yes || echo no").strip()
+            node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its container runs an older version than this node has; restarting it'")
+            again = inv(node3, "probe")
+            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            once = inv(node3, "probe") == again
+            allocs_stale = probe_allocs()
+            print(f"secrets-follow: node3's degraded probe was left alone ({degraded_kept}), its stale one restarted onto the node's closure ({current}), once ({once})")
+            control("secrets-follow-restarts-a-stale-container",
+                    degraded_kept and current == "yes" and once and allocs_stale == allocs_before,
+                    f"degraded kept {degraded_kept}; current {current}; once {once}; allocations {allocs_stale} (were {allocs_before})")
 
         with subtest("stop-during-start: Nomad stops an app whose container is still starting, and the start ends"):
             # The runner queues the start and waits in a builtin, so its trap runs at once
