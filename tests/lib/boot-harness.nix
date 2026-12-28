@@ -51,7 +51,6 @@ let
         file = ''"$BOOT_DISKS"/${letter}.qcow2'';
         driveExtraOpts = {
           format = "qcow2";
-          cache = "writeback";
           werror = "report";
           discard = "unmap";
         };

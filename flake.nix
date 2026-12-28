@@ -281,6 +281,19 @@
           pkgs = import nixpkgs {
             inherit system;
             config.allowUnfree = true;
+            overlays = [
+              # The test VMs' disks are never worth an fsync (tests/lib/throwaway-disks.nix).
+              (_: prev: {
+                testers = prev.testers // {
+                  runNixOSTest =
+                    test:
+                    prev.testers.runNixOSTest {
+                      imports = [ test ];
+                      defaults = ./tests/lib/throwaway-disks.nix;
+                    };
+                };
+              })
+            ];
           };
           # Which age and plugins encrypt the site's secrets (lib/age.nix).
           ages = import ./lib/age.nix { inherit pkgs; };
