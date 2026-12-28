@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.7.1](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.7.0...v6.7.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **niks3:** a cache may have a name longer than 25 characters ([#148](https://github.com/Avunu/nixos-cluster-orchestration/issues/148)) ([f2b5c74](https://github.com/Avunu/nixos-cluster-orchestration/commit/f2b5c745612c7bbc3624e4ff3ac73cc8c24562ef))
+
 ## [6.7.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.6.0...v6.7.0) (2026-12-28)
 
 
