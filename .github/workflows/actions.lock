@@ -5,6 +5,9 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/actions-lock.yml':
         - 'actions/checkout@v7.0.1'
+    '.github/workflows/cache-populate.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'avunu/nix-devops@v1.26.0'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/mutants.yml':
@@ -17,6 +20,11 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
+    'avunu/nix-devops@v1.26.0':
+        ref: 'v1.26.0'
+        commit: 'sha1-7d98f12bf53cd512b67f7598e0276d390bcd5258'
+        owner_id: 96884128
+        repo_id: 1422175844
     'googleapis/release-please-action@v5.0.4':
         ref: 'v5.0.4'
         commit: 'sha1-27f1e904f8f8f51ba798e71484ab92895a74d0dc'
