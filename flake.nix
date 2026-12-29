@@ -686,6 +686,17 @@
             }
           );
 
+          # The frappe kind's wiring on the fixture node1: the database and Redis follow the
+          # app, and a preview slot has none of production's Redis.
+          checks.frappe = detach (
+            _:
+            import ./tests/frappe.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
           # The browser tests' wiring (modules/app-e2e.nix, the odoo kind's half) on the
           # fixture node1, and the metrics bridge against a run's file.
           checks.app-e2e = detach (

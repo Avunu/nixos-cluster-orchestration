@@ -5,7 +5,8 @@
 # A Tier-0 monolith: frappe-nix's bench + a local MariaDB + a local Redis in
 # one container on whichever node Nomad picks, nginx serving the site over a unix
 # socket. The site directory (sites/, uploads, site_config, backups) is on
-# JuiceFS and follows the app; MariaDB's data is on the node's local ZFS.
+# JuiceFS and follows the app; MariaDB's data and Redis's are on the node's local ZFS,
+# in the app's own dataset, and follow it too.
 #
 # frappe-nix re-synthesises site_config.json on every activation, so the
 # database password and the Fernet encryption key come from stored secrets:
@@ -135,7 +136,11 @@ in
                 # units' PATH, every such PDF fails. (A devenv bench always has it,
                 # so it works locally.) An app's own `module` can turn it off.
                 wkhtmltopdf.enable = lib.mkDefault true;
-                # Cache, queue and socketio -- ephemeral, inside the container.
+                # Cache, queue and socketio. Redis writes what it holds to disk as it
+                # stops and reads it back as it starts, so its directory goes with the
+                # database (localState below): left on the node, it would hand the app,
+                # back there weeks later, the cache of the build and the records it had
+                # then, and lose the jobs queued on the node it came from.
                 redis.createLocally = true;
                 sites.${f.site} = {
                   enable = true;
@@ -170,12 +175,21 @@ in
               # DB-on-ZFS: recordsize=16k = InnoDB page, and ZFS record writes
               # are atomic, so the doublewrite buffer is pure overhead.
               services.mysql.settings.mysqld.innodb_doublewrite = 0;
+              # A slot has no copy of production's Redis: its queue holds production's
+              # jobs, which a preview must not run. What the slot's own Redis kept is of
+              # the preview before, so it starts empty.
+              systemd.services.redis-frappe.preStart = lib.mkIf isPreview "rm -f /var/lib/redis-frappe/dump.rdb";
             };
 
             # The whole site directory -- shared, follows the app.
             juicefsPaths."/var/lib/frappe/${f.site}" = "${pv.jfsRoot}/frappe";
             # MariaDB data -- local disk, in the app's own dataset, never JuiceFS.
-            localState."/var/lib/mysql" = "${pv.stateRoot}/clients/${pv.base}/mysql";
+            localState = {
+              "/var/lib/mysql" = "${pv.stateRoot}/clients/${pv.base}/mysql";
+            }
+            // lib.optionalAttrs (!isPreview) {
+              "/var/lib/redis-frappe" = "${pv.stateRoot}/clients/${pv.base}/redis";
+            };
 
             secrets = {
               db-password = {
