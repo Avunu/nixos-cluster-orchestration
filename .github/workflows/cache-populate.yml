@@ -1,7 +1,8 @@
 name: cache-populate
 
 # Fills this repository's binary cache (https://cache.avunu.io/nixos-cluster-orchestration, public) with
-# its packages and dev shell and the machines its VM tests boot (tools/ci/cache-paths.sh).
+# its packages and dev shell, the kinds' own servers and the machines its VM tests boot
+# (tools/ci/cache-paths.sh).
 #
 # On every push to main, and weekly: the cache drops what was not pushed again for 30 days.
 # The push authenticates with the job's OIDC token, which the cache takes from this
@@ -42,8 +43,11 @@ jobs:
       - name: Read flake.nix's binary caches
         run: tools/ci/caches.sh
       - name: Build what the cache holds
+        id: build
         run: tools/ci/cache-paths.sh packages.x86_64-linux devShells.x86_64-linux > "$RUNNER_TEMP/out-paths"
-      - uses: Avunu/nix-devops/.github/actions/nix-cache@v1.26.0
+      # After a failed build too: it pushes what did build, and the job still fails.
+      - if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        uses: Avunu/nix-devops/.github/actions/nix-cache@v1.26.0
         with:
           push: ${{ runner.temp }}/out-paths
           url: https://cache.avunu.io/nixos-cluster-orchestration

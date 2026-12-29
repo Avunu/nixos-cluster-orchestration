@@ -3,6 +3,9 @@
 
   # Nix takes a nixConfig only from the flake it is run on, so this names the layers' caches
   # too. All public. CI reads them from here (tools/ci/caches.sh).
+  # The layers are built with this flake's nixpkgs, not their own, so their caches hold little of
+  # what this needs; this repository's own holds the rest. Left out, for adding nothing to these:
+  # the cachix caches the inputs name (devenv, wordpress-nix, ghostty, crane, eigenvalue).
   nixConfig = {
     extra-substituters = [
       "https://cache.avunu.io/nixos-cluster-orchestration"
