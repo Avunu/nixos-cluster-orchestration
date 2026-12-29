@@ -1,5 +1,19 @@
 # Changelog
 
+## [6.8.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.7.2...v6.8.0) (2026-12-29)
+
+
+### Features
+
+* **avc:** node connect opens each node's SSH connection with the operator's YubiKey ([#158](https://github.com/Avunu/nixos-cluster-orchestration/issues/158)) ([7ba65ab](https://github.com/Avunu/nixos-cluster-orchestration/commit/7ba65ab9801e5c41cef9aa5d1cfcd6f4a9c3f935))
+
+
+### Bug Fixes
+
+* **deps:** bump nixos-common ([#154](https://github.com/Avunu/nixos-cluster-orchestration/issues/154)) ([7801247](https://github.com/Avunu/nixos-cluster-orchestration/commit/780124785e381ed0e2cb0ce584c109675f6689ef))
+* **deps:** bump samba-nix ([#153](https://github.com/Avunu/nixos-cluster-orchestration/issues/153)) ([80e57c8](https://github.com/Avunu/nixos-cluster-orchestration/commit/80e57c89858799e81933f2310f0ea5f202268e5e))
+* **state:** answer a peer about every app at once, and ask a late one again ([#155](https://github.com/Avunu/nixos-cluster-orchestration/issues/155)) ([f26a9fa](https://github.com/Avunu/nixos-cluster-orchestration/commit/f26a9fa207de611420284abbf43face096b6034f))
+
 ## [6.7.2](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.7.1...v6.7.2) (2026-12-28)
 
 
