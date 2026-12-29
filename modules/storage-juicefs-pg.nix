@@ -450,9 +450,11 @@ in
         enable = true;
         inherit package;
         enableTCPIP = true;
-        settings.port = net.jfsPgPort;
-        settings.listen_addresses = lib.mkForce "*";
-        settings.max_connections = maxConnections;
+        settings = {
+          port = net.jfsPgPort;
+          listen_addresses = lib.mkForce "*";
+          max_connections = maxConnections;
+        };
         inherit initdbArgs;
         authentication = lib.mkAfter (lib.concatStringsSep "\n" pgHba);
       };
