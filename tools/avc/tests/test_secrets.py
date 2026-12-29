@@ -7,6 +7,7 @@ import dataclasses
 import pytest
 
 from avc import actions, ui
+from avc.cli import build_parser
 from avc.core import secretstore
 from avc.core.node import Node
 from avc.core.secretstore import GeneratorInfo, SecretFile, Summary
@@ -437,3 +438,73 @@ def test_an_r2_rotation_asks_nomad_for_no_restart(fleet, monkeypatch):
     monkeypatch.setattr(sites.ship, "ship", lambda *a, **k: shipped.append(k) or True)
     sites.r2_rotate(fleet, "blog")
     assert shipped and all(not k.get("post") for k in shipped)
+
+
+@pytest.fixture
+def stored(fleet, monkeypatch):
+    """What was stored: (machine, generator/file, bytes), and what followed it."""
+    calls = []
+
+    class Store:
+        def set(self, machine, var_id, value):
+            calls.append((machine, var_id, value))
+
+    monkeypatch.setattr(secretstore, "store", lambda root: Store())
+    monkeypatch.setattr(secretstore, "rekey", lambda root: calls.append("rekey"))
+    monkeypatch.setattr(secrets.ship, "ship", lambda ctx, message, **k: calls.append(message) or True)
+    return calls
+
+
+def _set(fleet, *argv):
+    args = build_parser().parse_args(["secrets", "set", *argv])
+    args._action.run(fleet, {a.name: getattr(args, a.name) for a in args._action.args})
+
+
+@pytest.mark.parametrize("content", [b"token", b"token\n", b"a\r\nb\n\n", "clé\n".encode()])
+@pytest.mark.parametrize("var", ["nomad-ca/ca.crt", "node2:wg-ctrl/private"])
+def test_set_stores_from_a_path_what_the_file_choice_stores(fleet, stored, tmp_path, var, content):
+    file = tmp_path / "value"
+    file.write_bytes(content)
+    with ui.scripted(["file", str(file)]):
+        _set(fleet, var)
+    asked = list(stored)
+    stored.clear()
+    with ui.scripted([]):
+        _set(fleet, var, str(file))
+    assert stored == asked
+    assert len(stored) == 3
+
+
+def test_set_reads_a_path_from_the_working_directory_or_home(fleet, stored, tmp_path, monkeypatch):
+    for name in ("cwd", "home"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "value").write_text(name)
+    monkeypatch.chdir(tmp_path / "cwd")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    with ui.scripted([]):
+        _set(fleet, "nomad-ca/ca.crt", "value")
+        _set(fleet, "nomad-ca/ca.crt", "~/value")
+    assert [c[2] for c in stored if isinstance(c, tuple)] == [b"cwd", b"home"]
+
+
+def test_set_refuses_a_path_it_cannot_use_and_writes_nothing(fleet, stored, tmp_path):
+    (tmp_path / "empty").touch()
+    (tmp_path / "binary").write_bytes(b"\xff\xfe")
+    for name, why in {"missing": "No such file", ".": "Is a directory", "empty": "is empty", "binary": "not UTF-8"}.items():
+        # A disk-bound secret asks before it is overwritten: not even that is asked.
+        with ui.scripted([]), pytest.raises(AvcError, match=why):
+            _set(fleet, "node1:luks/passphrase", str(tmp_path / name))
+    assert stored == []
+
+
+def test_set_with_a_path_still_asks_before_overwriting_what_is_bound(fleet, stored, tmp_path):
+    (tmp_path / "value").write_text("x")
+    with ui.scripted(["no"]), pytest.raises(ui.Aborted):
+        _set(fleet, "node1:luks/passphrase", str(tmp_path / "value"))
+    assert stored == []
+
+
+def test_set_without_a_path_asks_for_the_value(fleet, stored):
+    with ui.scripted(["prompt", "typed"]):
+        _set(fleet, "nomad-ca/ca.crt")
+    assert stored[0] == ("node1", "nomad-ca/ca.crt", b"typed")
