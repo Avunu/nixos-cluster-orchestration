@@ -295,11 +295,38 @@ pkgs.testers.runNixOSTest {
         c.succeed("systemctl stop cluster-state.socket")
         a.succeed("systemctl start --no-block container@demo.service")
         a.wait_until_succeeds("journalctl -u cluster-state-hold@demo.service | grep -q 'c not answering; waiting'", timeout=30)
+        # Meanwhile b, which answered, is not asked again and again with c.
+        def asked(m):
+            return int(m.succeed("systemctl show -P NAccepted cluster-state.socket"))
+
+        before = asked(b)
+        time.sleep(11)
+        assert asked(b) == before, f"b was asked {asked(b) - before} more times while only c was silent"
         began = time.time()
         c.succeed("systemctl start cluster-state.socket")
         a.wait_until_succeeds("systemctl is-active --quiet container@demo.service", timeout=50)
         print(f"started {time.time() - began:.0f}s after c answered again")
         assert prop(a, "cluster:holder") == "a"
+
+    with subtest("a late peer that then starts the app itself does not run it beside this node"):
+        # c said "not running", and a started on that. c's own start stops a's first.
+        write(a, "on-a-after-c-was-late")
+        c.succeed("systemctl start container@demo.service")
+        a.succeed("test \"$(systemctl is-active container@demo.service)\" = inactive")
+        assert prop(a, "cluster:holder") == "released"
+        c.succeed("grep -qx on-a-after-c-was-late /state/clients/demo/data/on-a-after-c-was-late")
+
+        # And with both starts under way at once, whichever wins (or neither, which Nomad
+        # tries again), the two never run together.
+        c.succeed("systemctl stop container@demo.service cluster-state-hold@demo.service")
+        for m in (a, c):
+            m.succeed("systemctl reset-failed; systemctl start --no-block container@demo.service")
+        until = time.time() + 30
+        while time.time() < until:
+            up = [m.name for m in (a, c) if m.execute("systemctl is-active --quiet container@demo.service")[0] == 0]
+            assert len(up) < 2, "the app runs on a and c at once"
+            time.sleep(0.5)
+        print(f"both started at once: {up or 'neither'} runs it")
         # Back to b, where the next part has it, with a and c its replicas.
         b.succeed("systemctl start container@demo.service")
         write(b, "back-on-b")

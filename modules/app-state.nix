@@ -38,7 +38,9 @@
 # a node stops its own apps `stopOnClientAfterSeconds` after its last heartbeat (Nomad's
 # disconnect.stop_on_client_after, set on every stateful job), and acquire waits for that
 # to have happened, counted from when this node first found the peer silent, before it
-# starts anything. That relies on the cut-off node's Nomad agent running. A node whose
+# starts anything. A peer that answers during the wait ends it: one that says the app does
+# not run there can only start it through an acquire of its own, which asks this node in
+# turn, and stops the copy here or waits as above. The wait itself relies on the cut-off node's Nomad agent running. A node whose
 # agent is dead while its containers live, and which no peer can reach, is not fenced by
 # anything here.
 #

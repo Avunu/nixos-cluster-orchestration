@@ -284,13 +284,13 @@ def ask(peer: str, request: dict, timeout: float = 15) -> dict | None:
         return None
 
 
-def poll() -> dict[str, dict | None]:
+def poll(peers: list[str] | None = None) -> dict[str, dict | None]:
     out: dict[str, dict | None] = {}
 
     def one(peer: str) -> None:
         out[peer] = ask(peer, {"do": "status"})
 
-    threads = [threading.Thread(target=one, args=(p,)) for p in PEERS]
+    threads = [threading.Thread(target=one, args=(p,)) for p in (PEERS if peers is None else peers)]
     for t in threads:
         t.start()
     for t in threads:
@@ -300,7 +300,8 @@ def poll() -> dict[str, dict | None]:
 
 
 def note_reachable(st: dict[str, dict | None]) -> dict[str, float]:
-    """When each silent peer was first found silent, by this node, since this boot."""
+    """When each silent peer of `st` was first found silent, by this node, since this
+    boot. What is known of a peer not in `st` stays as it is."""
     RUN.mkdir(parents=True, exist_ok=True)
     path = RUN / "unreachable.json"
     with open(RUN / "unreachable.lock", "w") as lock:
@@ -310,11 +311,12 @@ def note_reachable(st: dict[str, dict | None]) -> dict[str, float]:
         except (OSError, ValueError):
             seen = {}
         now = time.time()
-        seen = {p: seen.get(p, now) for p, s in st.items() if s is None}
+        silent = {p: seen.get(p, now) for p, s in st.items() if s is None}
+        seen = {p: t for p, t in seen.items() if p not in st} | silent
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(seen))
         tmp.replace(path)
-    return seen
+    return silent
 
 
 def receive(app: str, peer: str, since: str | None, to: str) -> None:
@@ -515,19 +517,31 @@ ASK_AGAIN = 5
 def fence(app: str, st: dict[str, dict | None]) -> dict[str, dict | None]:
     """A peer that does not answer may be running the app, cut off. Nomad makes such a
     node stop its apps by itself (disconnect.stop_on_client_after), and `fence` seconds
-    after this node first found it silent, it has. One that answers meanwhile, late or
-    back, says itself what it runs, and there is nothing left to wait for."""
-    said = False
+    after this node first found it silent, it has.
+
+    One that answers meanwhile, late or back, is not waited for: it is as one that
+    answered at once. If it says the app does not run there, it holds no state for it (an
+    app that merely went down keeps its hold, which counts as running), so a start there
+    goes through its own `acquire`. That finds this node's start under way and stops it
+    first, or, cut off again, waits out a fence of its own."""
+    said = waited = False
     while True:
-        seen = note_reachable(st)
+        silent = [p for p, s in st.items() if s is None]
+        seen = note_reachable(dict.fromkeys(silent))
         wait = max((seen[p] + APPS[app]["fence"] - time.time() for p in seen), default=0)
         if wait <= 0:
-            return st
+            if not waited:
+                return st
+            # What the others said is from before the wait.
+            st, waited = poll(), False
+            continue
         if not said:
             log(f"{app}: {', '.join(sorted(seen))} not answering; waiting up to {int(wait)}s for it to have stopped its apps")
             said = True
         time.sleep(min(wait, ASK_AGAIN))
-        st = poll()
+        # Only the silent: every app of a drained node may be waiting here at once.
+        st |= poll(silent)
+        waited = True
 
 
 def stop_elsewhere(app: str, st: dict[str, dict | None], stop: bool = True) -> None:
@@ -847,6 +861,8 @@ def serve() -> None:
             log(f"{app}: stopped at a peer's request (Nomad placed it there)")
             # Both: an acquire still under way is stopped with the start it was for.
             run("systemctl", "stop", f"container@{app}.service", f"{HOLD}@{app}.service", check=False, timeout=APPS[app]["fence"] + 30)
+        # When systemd cannot say whether it stopped, this fails and the peer gets no
+        # answer: it refuses its start, and Nomad tries again. Never "stopped" on a guess.
         print(json.dumps(local_status()), flush=True)
     elif do == "send":
         since, to = request.get("from"), request.get("to")
