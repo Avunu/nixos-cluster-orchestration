@@ -27,6 +27,9 @@
 #     restoring nor on another, and a restore that fails leaves the state as it was;
 #   - a peer's status answer costs a few processes however many apps there are, and a
 #     peer that was only late to answer is asked again, not waited out as if it had died;
+#   - many requests at once are answered from one or two status answers, never from one
+#     begun before the request; and a peer that is up but slower than the whole fence
+#     still hands over the writes only it has;
 #   - a directory from before datasets is adopted where it is, and refused elsewhere;
 #   - a new app is not started empty while a node that might hold it is silent;
 #   - an app's stateQuota is a wall where it runs, and not in the way of a replica;
@@ -289,6 +292,55 @@ pkgs.testers.runNixOSTest {
         each = (forks(a) - before) / 5
         print(f"{each} processes per answer")
         assert each < 40, f"{each} processes for one answer, with 43 apps"
+
+    with subtest("many asking at once share an answer, and none gets one from before it asked"):
+        ask = "echo '{\"do\": \"status\"}' | cluster-state serve"
+        # One worked out while the app runs, which must not be told to those who ask next.
+        b.succeed(f"{ask} | jq -e '.apps.demo.running' >/dev/null")
+        # All of them waiting, as behind an answer under way on a busy node.
+        b.succeed("systemd-run --unit=busy flock /run/cluster-state/status.lock ${pkgs.coreutils}/bin/sleep 600")
+        b.wait_until_succeeds("! flock -n /run/cluster-state/status.lock true", timeout=15)
+        b.succeed(
+            "mkdir /tmp/burst && for i in $(seq 30); do systemd-run --quiet --unit=burst$i "
+            "/bin/sh -c \"echo '{\\\"do\\\": \\\"status\\\"}' | /run/current-system/sw/bin/cluster-state serve "
+            "> /tmp/burst/$i.part && ${pkgs.coreutils}/bin/mv /tmp/burst/$i.part /tmp/burst/$i\"; done"
+        )
+        b.wait_until_succeeds("test $(pgrep -fc 'app-state.py serve') -ge 30", timeout=60)
+        time.sleep(2)  # the last of them past reading its request
+        b.succeed("systemctl stop container@demo.service cluster-state-hold@demo.service")
+        ended = head(b)
+        before = forks(b)
+        b.succeed("systemctl stop busy.service")
+        b.wait_until_succeeds("test $(ls /tmp/burst | grep -vc part) = 30", timeout=30)
+        spent = forks(b) - before
+        print(f"{spent} processes for 30 answers")
+        assert spent < 150, f"{spent} processes for 30 answers at once"
+        b.succeed("test $(cat /tmp/burst/* | jq -c '.apps.demo.running' | grep -c false) = 30")
+        b.succeed(f"test $(cat /tmp/burst/* | jq -r '.apps.demo.snaps[-1][1]' | grep -cx {ended}) = 30")
+        b.succeed("rm -r /tmp/burst; systemctl start container@demo.service")
+
+    with subtest("a peer that is up, and slower to answer than the fence is long, still hands over its last writes"):
+        write(b, "only-on-slow-b")
+        b.succeed("systemctl stop container@demo.service cluster-state-hold@demo.service")
+        # Each request is taken at once, and answered when /run/slow is gone.
+        b.succeed(
+            "mkdir -p /run/systemd/system/cluster-state@.service.d && touch /run/slow"
+            " && printf '[Service]\\nTimeoutStartSec=infinity\\nExecStartPre=/bin/sh -c \"while test -e /run/slow; do ${pkgs.coreutils}/bin/sleep 1; done\"\\n'"
+            " > /run/systemd/system/cluster-state@.service.d/slow.conf && systemctl daemon-reload"
+        )
+        a.succeed("systemctl start --no-block container@demo.service")
+        a.wait_until_succeeds("journalctl -u cluster-state-hold@demo.service | grep -q 'b not answering; waiting'", timeout=30)
+        fence = int(a.succeed("journalctl -u cluster-state-hold@demo.service | grep -oP 'b not answering; waiting up to \\K[0-9]+' | tail -1"))
+        # Past the fence, and its last question still open.
+        time.sleep(fence + 40)
+        assert a.succeed("systemctl show -P ActiveState container@demo.service").strip() == "inactive", "started without asking b to the end"
+        b.succeed("rm /run/slow")
+        a.wait_until_succeeds("systemctl is-active --quiet container@demo.service", timeout=90)
+        a.succeed("grep -qx only-on-slow-b /state/clients/demo/data/only-on-slow-b")
+        b.succeed("rm -r /run/systemd/system/cluster-state@.service.d && systemctl daemon-reload")
+        # And back to b, where the next part has it.
+        b.succeed("systemctl start container@demo.service")
+        replicate(b, a, c)
 
     with subtest("a peer that was only late to answer is not waited out"):
         b.succeed("systemctl stop container@demo.service")
