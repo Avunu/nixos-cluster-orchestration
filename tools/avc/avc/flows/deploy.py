@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from avc import ui
 from avc.actions import Arg, action
 from avc.core import node as node_mod
-from avc.core import proc, repo, ship
+from avc.core import connect, proc, repo, ship
 from avc.flows import secrets
 from avc.errors import AvcError
 
@@ -76,9 +76,10 @@ def retry(ctx: Ctx, node: str) -> None:
 def push_argv(root: Path, node: str, host: str) -> list[str]:
     """Build `node` from the working tree on this machine and switch it over SSH: under the
     node's hybrid host key alone once the operator's known_hosts has it (node.hybrid_pin),
-    through NIX_SSHOPTS, which is how nixos-rebuild takes ssh options."""
+    through NIX_SSHOPTS, which is how nixos-rebuild takes ssh options; over the
+    connection `avc node connect` opened, if there is one."""
     argv = ["nixos-rebuild", "switch", "--flake", f"{root}#{node}", "--target-host", f"root@{host}"]
-    pin = node_mod.hybrid_pin(f"root@{host}")
+    pin = (*node_mod.hybrid_pin(f"root@{host}"), *connect.shared(host))
     if not pin:
         return argv
     opts = " ".join(w for w in (os.environ.get("NIX_SSHOPTS", ""), shlex.join(pin)) if w)

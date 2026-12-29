@@ -368,7 +368,14 @@ let
         let
           index = mkOpsIndex { inherit site topology; };
         in
-        index.reference == "node1" && index.flakeUrl == topology.deploy.flakeUrl && index.apps ? probe;
+        index.reference == "node1"
+        && index.flakeUrl == topology.deploy.flakeUrl
+        && index.apps ? probe
+        # `avc node connect` finds the operator's key by these.
+        &&
+          index.nodes.node1.sshKeys
+          == site.nixosConfigurations.node1.config.users.users.root.openssh.authorizedKeys.keys
+        && index.nodes.node1.sshKeys != [ ];
     }
     {
       name = "the template's flake evaluates, and enable = false leaves its example app out";

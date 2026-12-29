@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from avc.core import deploy_state, proc
+from avc.core import connect, deploy_state, proc
 from avc.errors import AvcError
 
 HOLD = "/run/cluster-upgrade.hold"
@@ -107,8 +107,9 @@ class Node:
     @property
     def ssh_opts(self) -> list[str]:
         """Every ssh to this node's main sshd: no prompts, and its hybrid host key alone once
-        the operator's known_hosts has it (hybrid_pin)."""
-        return [*BASE_OPTS, *hybrid_pin(f"root@{self.host}")]
+        the operator's known_hosts has it (hybrid_pin). Over the connection `avc node
+        connect` opened, if there is one."""
+        return [*BASE_OPTS, *hybrid_pin(f"root@{self.host}"), *connect.shared(self.host)]
 
     def _argv(self, command: str, tty: bool = False) -> list[str]:
         return ["ssh", *self.ssh_opts, "-t" if tty else "-n", f"root@{self.host}", command]
