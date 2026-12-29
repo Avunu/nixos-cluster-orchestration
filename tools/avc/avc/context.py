@@ -101,7 +101,7 @@ class Ctx:
                     return node
             except (AvcError, subprocess.TimeoutExpired, OSError):
                 continue
-        raise AvcError(f"no node answers over SSH ({', '.join(names)})")
+        raise AvcError(f"no node answers over SSH ({', '.join(names)}). `avc node connect` opens a connection to each with your YubiKey")
 
     def installed_nodes(self) -> list[Node]:
         return [self.node(n) for n in self.installed]

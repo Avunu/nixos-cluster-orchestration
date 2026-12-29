@@ -8,6 +8,20 @@ order: 0
 
 `nix run .#avc` is the guided entrypoint for status, apps, secrets, deploys, boot and audit, and every menu entry is also a subcommand: `avc status show`, `avc app restart <app>`, `avc secrets rotate <generator>`, `avc deploy now`, `avc boot status <node>`, and so on (`avc --help`, `avc <group> --help`). `avc site ...` delegates to an optional provisioning tool that this library doesn't include. Pass one with `packages.avc.override { siteProvisioner = ...; }`. Without it, those commands say so and everything else works.
 
+## Connecting to the nodes
+
+```sh
+avc node connect          # every node; or `avc node connect node2`
+avc node check            # which are open
+avc node disconnect       # close them
+```
+
+`avc` never prompts for a key on its calls to a node, and a YubiKey wants its PIN and a touch for every connection. `avc node connect` opens one connection per node, asks for those once for each, and keeps it in the background until it has been idle for 48 hours. Everything `avc` does on a node goes over it.
+
+It works from any operator's machine, whatever their `~/.ssh/config` says: it takes the addresses from the topology and finds the key itself. That is the private key file in `~/.ssh` that belongs to one of the site's `admins`. On a machine without one, it reads the key's handle from the YubiKey (`ssh-keygen -K`, for a resident key) and keeps it in `~/.ssh/avc-key-*`; the key itself stays on the device. End each `admins` line with `yubikey-<serial>`, as in `ann@yubikey-12345678`, and only the key of the YubiKey that is plugged in is tried.
+
+If your `~/.ssh/config` has a `ControlPath` for the node, the connection is opened there, so a plain `ssh root@<node>` uses it too. Otherwise it is at `~/.ssh/avc-<address>`, and `ssh -S ~/.ssh/avc-<address> root@<address>` uses it. With `AVC_NODE_SSH` set (a bastion or an alias), your `~/.ssh/config` decides how to connect.
+
 ## First install
 
 Minimum before the first node: both operators' YubiKey identities in `masterIdentities`, your SSH keys in `admins`, the topology filled in, and the `ovh-s3` generator. A site whose repository or inputs are private also needs the cluster-ci Worker and its GitHub App before the first node pulls ([Previews and continuous deployment](previews.md), steps 1 to 4): the install itself is pushed, but the node's pull loop reads GitHub with tokens that Worker hands it. Then [Installing a node](../nodes/installing.md), S0 to S8:

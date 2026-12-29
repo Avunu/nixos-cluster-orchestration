@@ -677,9 +677,9 @@ def test_a_restart_with_no_node_answering_stays_pending(three, monkeypatch, caps
     ship.defer(three, [action])
     ship.run_pending(three)
     assert ship.pending(three) == [action]
-    out = capsys.readouterr()
-    assert "no node answers over SSH" in out.out + out.err
-    assert "avc deploy pending" in out.out + out.err
+    out = " ".join("".join(capsys.readouterr()).split())
+    assert "no node answers over SSH" in out
+    assert "avc deploy pending" in out
 
 
 def test_with_no_node_answering_the_nodes_are_probed_once_for_all_restarts(three, monkeypatch):

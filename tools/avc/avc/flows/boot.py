@@ -490,7 +490,10 @@ class Installer:
                     opts.pop()
                 continue
             opts.append(o)
-        self.opts = [*opts, "-o", "ControlMaster=auto", "-o", f"ControlPath={control}", "-o", "ControlPersist=120"]
+        # A running node may come with the operator's own connection (connect.shared): used,
+        # and left open.
+        self.borrowed = any(o.startswith("ControlPath=") for o in opts)
+        self.opts = opts if self.borrowed else [*opts, "-o", "ControlMaster=auto", "-o", f"ControlPath={control}", "-o", "ControlPersist=120"]
 
     def run(self, command: str, input: str | None = None, check: bool = True, timeout: float | None = 300) -> subprocess.CompletedProcess[str]:
         return proc.run(["ssh", *self.opts, self.target, command], input=input, check=check, timeout=timeout)
@@ -504,7 +507,8 @@ class Installer:
             raise AvcError(f"could not copy age and its TPM plugin to {self.target}:\n{(p.stderr or p.stdout).strip()}")
 
     def close(self) -> None:
-        subprocess.run(["ssh", *self.opts, "-O", "exit", self.target], capture_output=True)
+        if not self.borrowed:
+            subprocess.run(["ssh", *self.opts, "-O", "exit", self.target], capture_output=True)
 
 
 def _tools() -> str:

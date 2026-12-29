@@ -55,6 +55,8 @@ in
     in
     {
       inherit (node) fqdn tags deployHost;
+      # Who root's sshd lets in: `avc node connect` finds the operator's key by it.
+      sshKeys = cfg.users.users.root.openssh.authorizedKeys.keys;
       # The WAN NIC's MAC, which br-wan takes (modules/overlay-network.nix): `avc boot
       # install` refuses a machine whose NICs do not have it.
       wanMac = node.wanMac or null;
