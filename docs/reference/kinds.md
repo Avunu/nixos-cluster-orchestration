@@ -96,6 +96,8 @@ JuiceFS keeps file names, sizes and the map from files to objects in PostgreSQL.
 
 `patronictl list` on any node shows the members (`Leader`, `Quorum Standby`), and `patronictl switchover` moves the primary by hand, before planned work on its node. Patroni's settings are in `modules/storage-juicefs-pg.nix`; each node applies them, so don't `patronictl edit-config`.
 
+A few of them, the connection limit among them (`max_connections`, 500), take effect only when a member restarts. A deploy restarts none: `patronictl list` marks the member `Pending restart` until its node reboots, or until `patronictl restart jfs-meta <node>`. Restarting the primary cuts its connections, as a failover does.
+
 A site with one Nomad server and no `etcd` tag has one PostgreSQL, on that server, in the same place and with the same roles. [Growing to three voters](topology.md#growing-to-three-voters) turns it into the first member.
 
 **Moving a site from the `juicefs-meta` tag.** The node that carried the tag has the database, and its member starts the cluster from it; the others, with nothing, wait until it has (a member with no data creates no database while the bucket holds a volume). Remove the tag in the same commit. This path is the one `checks.voter-growth` covers for a one-server site; on a site that already had an etcd it has not been run.
