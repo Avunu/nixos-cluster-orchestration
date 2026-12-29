@@ -1,6 +1,38 @@
 {
   description = "NixOS module library for clusters of systemd-nspawn containers, run by Nomad, on JuiceFS, behind Cloudflare Tunnels";
 
+  # Nix takes a nixConfig only from the flake it is run on, so this names the layers' caches
+  # too. All public. CI reads them from here (tools/ci/caches.sh).
+  # The layers are built with this flake's nixpkgs, not their own, so their caches hold little of
+  # what this needs; this repository's own holds the rest. Left out, for adding nothing to these:
+  # the cachix caches the inputs name (devenv, wordpress-nix, ghostty, crane, eigenvalue).
+  nixConfig = {
+    extra-substituters = [
+      "https://cache.avunu.io/nixos-cluster-orchestration"
+      "https://cache.avunu.io/nixos-common"
+      "https://cache.avunu.io/autocraft-nix"
+      "https://cache.avunu.io/frappe-nix"
+      "https://cache.avunu.io/nix-devops"
+      "https://cache.avunu.io/odoo-nix"
+      "https://cache.avunu.io/rakazo-nix"
+      "https://cache.avunu.io/samba-nix"
+      "https://cache.avunu.io/wordpress-nix"
+      "https://nix-community.cachix.org"
+    ];
+    extra-trusted-public-keys = [
+      "nixos-cluster-orchestration-1:WR9SSghY2+qDqduKI9O0fUBJHriBxff7rM0SKuuLpCE="
+      "nixos-common-1:LcV+enlo0uS5ZIM6/1ffpgc3+T6AN8v9UOFa4YK4fdI="
+      "autocraft-nix-1:QX0sJKK1Lp9cbvF+f1rSMKlFuqVhd+718GcNCHGFLQY="
+      "frappe-nix-1:WikM9ST0YCWnD13Ex8hnYe0Y8xJbhVmiZ/qfqezZad4="
+      "nix-devops-1:yB/UIHsKLQXLTkDUo+pIbsDj1R9gpKsjqVpR7ZHu1gE="
+      "odoo-nix-1:WTRUJiAGsQUDQiq7fO01e69NXowa6Wk2kdkUeTD1Zjw="
+      "rakazo-nix-1:h7jUJ9CKPLIIM2Nxu/1dWVzXRx7s9fahAbPB1OnJd6c="
+      "samba-nix-1:YjkBkLKgO+vtUUNbSpvQrshTsV4+TpTC0PuFQX2xgOU="
+      "wordpress-nix-1:EToVf3ThLFVzlmNra8y1RvxkDG3yiTdnEZYtIiyUe+E="
+      "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
+    ];
+  };
+
   inputs = {
     # Boot security's mechanism, with the VM tests that attack it (modules/boot-security-core.nix),
     # and what those tests ran on: the inputs that follow it are its own, so they hold for the

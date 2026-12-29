@@ -1,0 +1,54 @@
+name: cache-populate
+
+# Fills this repository's binary cache (https://cache.avunu.io/nixos-cluster-orchestration, public) with
+# its packages and dev shell, the kinds' own servers and the machines its VM tests boot
+# (tools/ci/cache-paths.sh).
+#
+# On every push to main, and weekly: the cache drops what was not pushed again for 30 days.
+# The push authenticates with the job's OIDC token, which the cache takes from this
+# repository's main alone, so there is no secret.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: [CHANGELOG.md, version.txt, .release-please-manifest.json]
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never cancelled: a push the next one cut short would leave the cache behind for good on a
+# busy day. GitHub keeps only the newest of those that wait.
+concurrency:
+  group: cache-populate
+  cancel-in-progress: false
+
+jobs:
+  populate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, x64, kvm]
+    timeout-minutes: 180
+    permissions:
+      contents: read # the checkout
+      id-token: write # the push: the cache takes the job's OIDC token, no secret
+    steps:
+      - uses: Avunu/nix-devops/.github/actions/clear-runner@v1.26.0
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner preflight
+        run: tools/ci/preflight.sh
+      - name: Read flake.nix's binary caches
+        run: tools/ci/caches.sh
+      - name: Build what the cache holds
+        id: build
+        run: tools/ci/cache-paths.sh packages.x86_64-linux devShells.x86_64-linux > "$RUNNER_TEMP/out-paths"
+      # After a failed build too: it pushes what did build, and the job still fails.
+      - if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        uses: Avunu/nix-devops/.github/actions/nix-cache@v1.26.0
+        with:
+          push: ${{ runner.temp }}/out-paths
+          url: https://cache.avunu.io/nixos-cluster-orchestration
+          audience: https://cache.avunu.io/nixos-cluster-orchestration
