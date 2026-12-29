@@ -302,7 +302,9 @@ pkgs.testers.runNixOSTest {
         assert prop(a, "cluster:holder") == "a"
         # Back to b, where the next part has it, with a and c its replicas.
         b.succeed("systemctl start container@demo.service")
+        write(b, "back-on-b")
         replicate(b, a, c)
+        assert head(a) == head(b) == head(c)
 
     with subtest("stateQuota is in force where the app runs, and never on a replica"):
         assert prop(b, "quota") == "400M"
