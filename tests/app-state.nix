@@ -25,6 +25,8 @@
 #   - the state backup is taken by one node, a replica, and a restore of it replaces the
 #     app's state on every node; while restic runs, the app starts neither on the node
 #     restoring nor on another, and a restore that fails leaves the state as it was;
+#   - a peer's status answer costs a few processes however many apps there are, and a
+#     peer that was only late to answer is asked again, not waited out as if it had died;
 #   - a directory from before datasets is adopted where it is, and refused elsewhere;
 #   - a new app is not started empty while a node that might hold it is silent;
 #   - an app's stateQuota is a wall where it runs, and not in the way of a replica;
@@ -104,6 +106,11 @@ let
     '';
   };
 
+  # Apps that never start: what a status answer costs must not grow with them.
+  idle = lib.genAttrs (map (n: "idle${toString n}") (lib.range 1 40)) (name: {
+    localState."/var/lib/${name}" = "/state/clients/${name}/data";
+  });
+
   node = name: {
     imports = [
       stubClusterApps
@@ -128,20 +135,24 @@ let
     # `container@demo` is this test's own unit, not a template instance.
     boot.enableContainers = false;
 
-    clusterApps.demo.localState."/var/lib/demo" = "/state/clients/demo/data";
-    clusterApps.demo.stateQuota = "400M";
-    clusterApps.old.localState."/var/lib/old" = "/state/clients/old/data";
-    clusterApps.fresh.localState."/var/lib/fresh" = "/state/clients/fresh/data";
-    systemd.services."container@demo" = app "demo";
-    systemd.services."container@old" = app "old";
-    systemd.services."container@fresh" = app "fresh";
+    clusterApps = idle // {
+      demo.localState."/var/lib/demo" = "/state/clients/demo/data";
+      demo.stateQuota = "400M";
+      old.localState."/var/lib/old" = "/state/clients/old/data";
+      fresh.localState."/var/lib/fresh" = "/state/clients/fresh/data";
+    };
+    systemd.services = lib.mapAttrs' (n: _: lib.nameValuePair "container@${n}" (app n)) idle // {
+      "container@demo" = app "demo";
+      "container@old" = app "old";
+      "container@fresh" = app "fresh";
 
-    # A release that takes a while, as a large last snapshot would: a restore started as
-    # soon as the stop returns must wait for it rather than be refused.
-    systemd.services."cluster-state-hold@demo".serviceConfig.ExecStop = lib.mkForce [
-      "${pkgs.coreutils}/bin/sleep 10"
-      "/run/current-system/sw/bin/cluster-state release demo"
-    ];
+      # A release that takes a while, as a large last snapshot would: a restore started as
+      # soon as the stop returns must wait for it rather than be refused.
+      "cluster-state-hold@demo".serviceConfig.ExecStop = lib.mkForce [
+        "${pkgs.coreutils}/bin/sleep 10"
+        "/run/current-system/sw/bin/cluster-state release demo"
+      ];
+    };
     systemd.timers.cluster-state-replicate.wantedBy = lib.mkForce [ ];
     environment.systemPackages = [ pkgs.jq ];
   };
@@ -263,6 +274,64 @@ pkgs.testers.runNixOSTest {
         assert a.succeed("cluster-state orphans").strip() == ""
         a.succeed(f"zfs list -H -t snapshot -o name {released}")
         a.fail("journalctl -u cluster-state-replicate.service | grep -q 'set aside'")
+
+    with subtest("a peer's answer costs a few processes, however many apps there are"):
+        # Every app of a drained node asks at once: at a process or more per app for each
+        # answer, a peer that is up answers too late, and is waited out as if it had died.
+        def forks(m):
+            return int(m.succeed("awk '/^processes/ {print $2}' /proc/stat"))
+
+        for m in nodes.values():
+            m.succeed("zfs list -H -o name tank/state/apps >/dev/null")
+        before = forks(a)
+        for _ in range(5):
+            a.succeed("echo '{\"do\": \"status\"}' | cluster-state serve | jq -e '.apps | length > 40' >/dev/null")
+        each = (forks(a) - before) / 5
+        print(f"{each} processes per answer")
+        assert each < 40, f"{each} processes for one answer, with 43 apps"
+
+    with subtest("a peer that was only late to answer is not waited out"):
+        b.succeed("systemctl stop container@demo.service")
+        c.succeed("systemctl stop cluster-state.socket")
+        a.succeed("systemctl start --no-block container@demo.service")
+        a.wait_until_succeeds("journalctl -u cluster-state-hold@demo.service | grep -q 'c not answering; waiting'", timeout=30)
+        # Meanwhile b, which answered, is not asked again and again with c.
+        def asked(m):
+            return int(m.succeed("systemctl show -P NAccepted cluster-state.socket"))
+
+        before = asked(b)
+        time.sleep(11)
+        assert asked(b) == before, f"b was asked {asked(b) - before} more times while only c was silent"
+        began = time.time()
+        c.succeed("systemctl start cluster-state.socket")
+        a.wait_until_succeeds("systemctl is-active --quiet container@demo.service", timeout=50)
+        print(f"started {time.time() - began:.0f}s after c answered again")
+        assert prop(a, "cluster:holder") == "a"
+
+    with subtest("a late peer that then starts the app itself does not run it beside this node"):
+        # c said "not running", and a started on that. c's own start stops a's first.
+        write(a, "on-a-after-c-was-late")
+        c.succeed("systemctl start container@demo.service")
+        a.succeed("test \"$(systemctl is-active container@demo.service)\" = inactive")
+        assert prop(a, "cluster:holder") == "released"
+        c.succeed("grep -qx on-a-after-c-was-late /state/clients/demo/data/on-a-after-c-was-late")
+
+        # And with both starts under way at once, whichever wins (or neither, which Nomad
+        # tries again), the two never run together.
+        c.succeed("systemctl stop container@demo.service cluster-state-hold@demo.service")
+        for m in (a, c):
+            m.succeed("systemctl reset-failed; systemctl start --no-block container@demo.service")
+        until = time.time() + 30
+        while time.time() < until:
+            up = [m.name for m in (a, c) if m.execute("systemctl is-active --quiet container@demo.service")[0] == 0]
+            assert len(up) < 2, "the app runs on a and c at once"
+            time.sleep(0.5)
+        print(f"both started at once: {up or 'neither'} runs it")
+        # Back to b, where the next part has it, with a and c its replicas.
+        b.succeed("systemctl start container@demo.service")
+        write(b, "back-on-b")
+        replicate(b, a, c)
+        assert head(a) == head(b) == head(c)
 
     with subtest("stateQuota is in force where the app runs, and never on a replica"):
         assert prop(b, "quota") == "400M"

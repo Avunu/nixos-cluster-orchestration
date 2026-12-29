@@ -141,7 +141,8 @@ def running(app: str) -> bool:
 def legacy(app: str) -> bool:
     """The app's state as a plain directory of /state, from before it had a dataset."""
     path = pathlib.Path(APPS[app]["mount"])
-    if exists(ds(app)) or not path.is_dir() or path.is_mount():
+    # The dataset last: it takes processes to ask, for every app with none here.
+    if not path.is_dir() or path.is_mount() or exists(ds(app)):
         return False
     return any(files for _dir, _dirs, files in os.walk(path))
 
@@ -159,19 +160,75 @@ def snapshot(d: str) -> None:
     zfs("snapshot", f"{d}@repl-{int(time.time())}")
 
 
+# ── every app at once ────────────────────────────────────────────────────────
+#
+# What a peer is told is about every app, and each start asks for it. When a node drains
+# or dies, all of its apps start together, so the same peer is asked many times at once.
+# One process per question per app made that thousands of processes, a peer that answered
+# too late, and a fence waited out for a node that was up. So these ask once for all.
+
+
+def all_running() -> set[str]:
+    """The apps `running` is true of. A `systemctl` that fails is an error, not a node
+    with nothing running."""
+    units = {f"{u}@{app}.service": app for app in APPS for u in ("container", HOLD)}
+    if not units:
+        return set()
+    out = run("systemctl", "show", "-p", "Id", "-p", "ActiveState", *units).stdout
+    state: dict[str, str] = {}
+    for block in out.strip().split("\n\n"):
+        fields = dict(row.split("=", 1) for row in block.splitlines() if "=" in row)
+        state[fields.get("Id", "")] = fields.get("ActiveState", "")
+    missing = units.keys() - state.keys()
+    if missing:
+        raise RuntimeError(f"systemctl show said nothing of {', '.join(sorted(missing))}")
+    return {app for unit, app in units.items() if state[unit] not in ("inactive", "failed", "")}
+
+
+def all_holders() -> dict[str, tuple[str, str | None]]:
+    """(holder, restorer) of each app with a dataset here."""
+    parent = f"{root()}/apps"
+    if not exists(parent):
+        return {}
+    out = zfs("list", "-H", "-p", "-d", "1", "-t", "filesystem", "-o", f"name,{HOLDER},{RESTORING}", parent).stdout
+    found = {}
+    for row in out.splitlines():
+        name, holder, restoring = row.split("\t")
+        app = name.removeprefix(f"{parent}/")
+        if app in APPS:
+            found[app] = (holder, None if restoring in ("", "-") else restoring)
+    return found
+
+
+def all_snaps() -> dict[str, list[list]]:
+    """`snaps` of each app with a dataset here."""
+    parent = f"{root()}/apps"
+    out = zfs("list", "-H", "-p", "-t", "snapshot", "-d", "2", "-o", "name,guid,creation", "-s", "createtxg", parent).stdout
+    found: dict[str, list[list]] = {}
+    for row in out.splitlines():
+        full, guid, created = row.split("\t")
+        name, snap = full.split("@", 1)
+        found.setdefault(name.removeprefix(f"{parent}/"), []).append([snap, guid, int(created)])
+    return found
+
+
 def local_status() -> dict:
+    # In this order. An app seen stopped has its last snapshot in a list read after that,
+    # and one seen released was snapshotted before it was marked so. Read the other way
+    # round, a stop in between would be told without the snapshot it ended with.
+    up = all_running()
+    holders = all_holders()
+    have = all_snaps() if holders else {}
     apps = {}
     for app in APPS:
-        d = ds(app)
-        have = exists(d)
-        restoring = restorer(app) if have else None
+        holder, restoring = holders.get(app, (None, None))
         apps[app] = {
             # A restore under way is the app about to start on what it writes.
-            "running": running(app) or restoring is not None,
+            "running": app in up or restoring is not None,
             "restoring": restoring,
-            "snaps": snaps(d) if have else [],
-            "holder": prop(d, HOLDER) if have else None,
-            "legacy": legacy(app),
+            "snaps": have.get(app, []) if app in holders else [],
+            "holder": holder,
+            "legacy": app not in holders and legacy(app),
         }
     return {"node": ME, "apps": apps}
 
@@ -227,13 +284,13 @@ def ask(peer: str, request: dict, timeout: float = 15) -> dict | None:
         return None
 
 
-def poll() -> dict[str, dict | None]:
+def poll(peers: list[str] | None = None) -> dict[str, dict | None]:
     out: dict[str, dict | None] = {}
 
     def one(peer: str) -> None:
         out[peer] = ask(peer, {"do": "status"})
 
-    threads = [threading.Thread(target=one, args=(p,)) for p in PEERS]
+    threads = [threading.Thread(target=one, args=(p,)) for p in (PEERS if peers is None else peers)]
     for t in threads:
         t.start()
     for t in threads:
@@ -243,7 +300,8 @@ def poll() -> dict[str, dict | None]:
 
 
 def note_reachable(st: dict[str, dict | None]) -> dict[str, float]:
-    """When each silent peer was first found silent, by this node, since this boot."""
+    """When each silent peer of `st` was first found silent, by this node, since this
+    boot. What is known of a peer not in `st` stays as it is."""
     RUN.mkdir(parents=True, exist_ok=True)
     path = RUN / "unreachable.json"
     with open(RUN / "unreachable.lock", "w") as lock:
@@ -253,11 +311,12 @@ def note_reachable(st: dict[str, dict | None]) -> dict[str, float]:
         except (OSError, ValueError):
             seen = {}
         now = time.time()
-        seen = {p: seen.get(p, now) for p, s in st.items() if s is None}
+        silent = {p: seen.get(p, now) for p, s in st.items() if s is None}
+        seen = {p: t for p, t in seen.items() if p not in st} | silent
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(seen))
         tmp.replace(path)
-    return seen
+    return silent
 
 
 def receive(app: str, peer: str, since: str | None, to: str) -> None:
@@ -451,17 +510,38 @@ def unfinished_adoption(app: str) -> bool:
     )
 
 
+# How often a peer that did not answer is asked again, while its fence runs.
+ASK_AGAIN = 5
+
+
 def fence(app: str, st: dict[str, dict | None]) -> dict[str, dict | None]:
     """A peer that does not answer may be running the app, cut off. Nomad makes such a
     node stop its apps by itself (disconnect.stop_on_client_after), and `fence` seconds
-    after this node first found it silent, it has."""
-    seen = note_reachable(st)
-    wait = max((seen[p] + APPS[app]["fence"] - time.time() for p in seen), default=0)
-    if wait <= 0:
-        return st
-    log(f"{app}: {', '.join(sorted(seen))} not answering; waiting {int(wait)}s for it to have stopped its apps")
-    time.sleep(wait)
-    return poll()
+    after this node first found it silent, it has.
+
+    One that answers meanwhile, late or back, is not waited for: it is as one that
+    answered at once. If it says the app does not run there, it holds no state for it (an
+    app that merely went down keeps its hold, which counts as running), so a start there
+    goes through its own `acquire`. That finds this node's start under way and stops it
+    first, or, cut off again, waits out a fence of its own."""
+    said = waited = False
+    while True:
+        silent = [p for p, s in st.items() if s is None]
+        seen = note_reachable(dict.fromkeys(silent))
+        wait = max((seen[p] + APPS[app]["fence"] - time.time() for p in seen), default=0)
+        if wait <= 0:
+            if not waited:
+                return st
+            # What the others said is from before the wait.
+            st, waited = poll(), False
+            continue
+        if not said:
+            log(f"{app}: {', '.join(sorted(seen))} not answering; waiting up to {int(wait)}s for it to have stopped its apps")
+            said = True
+        time.sleep(min(wait, ASK_AGAIN))
+        # Only the silent: every app of a drained node may be waiting here at once.
+        st |= poll(silent)
+        waited = True
 
 
 def stop_elsewhere(app: str, st: dict[str, dict | None], stop: bool = True) -> None:
@@ -727,12 +807,14 @@ def held() -> list[str]:
     a release, with the release still to come, or released and not yet taken by a peer
     (`taken`). A node about to reboot must have none, or the app's newest writes go down
     with it and the node taking it over starts from an older replica."""
+    up = all_running()
+    holders = all_holders()
     out, released = [], []
     for app in APPS:
-        d = ds(app)
-        if running(app) or (exists(d) and prop(d, HOLDER) == ME):
+        holder = holders.get(app, (None, None))[0]
+        if app in up or holder == ME:
             out.append(app)
-        elif exists(d) and prop(d, HOLDER) == RELEASED:
+        elif holder == RELEASED:
             released.append(app)
     # With no peer there is no one to hand it to, and nothing a reboot could move.
     if released and PEERS:
@@ -779,6 +861,8 @@ def serve() -> None:
             log(f"{app}: stopped at a peer's request (Nomad placed it there)")
             # Both: an acquire still under way is stopped with the start it was for.
             run("systemctl", "stop", f"container@{app}.service", f"{HOLD}@{app}.service", check=False, timeout=APPS[app]["fence"] + 30)
+        # When systemd cannot say whether it stopped, this fails and the peer gets no
+        # answer: it refuses its start, and Nomad tries again. Never "stopped" on a guess.
         print(json.dumps(local_status()), flush=True)
     elif do == "send":
         since, to = request.get("from"), request.get("to")
