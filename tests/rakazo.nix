@@ -30,6 +30,10 @@ let
   noOidc = extended [ { clusterApps.demo-rakazo.oidc = lib.mkForce null; } ];
   rkNoOidc = noOidc.containers.demo-rakazo.config.services.rakazo.server;
   withSlots = extended [ { clusterApps.demo-rakazo.preview.slots = 1; } ];
+  # Mail through a relay: the sender is a setting, the relay's URL a credential the api and the
+  # worker read from a secret of the app's own.
+  withMail = extended [ { clusterApps.demo-rakazo.rakazo.mail.from = "rakazo@example.com"; } ];
+  rkMail = withMail.containers.demo-rakazo.config.services.rakazo.server;
   # The dedicated node: Nomad's own attribute for the node's name.
   pinned = extended [
     {
@@ -341,6 +345,36 @@ let
           n:
           (lib.head c.system.build.nomadJobSpecs.${n}.Job.TaskGroups).Constraints != (job pinned).Constraints
         ) (lib.attrNames (lib.removeAttrs c.system.build.nomadJobSpecs [ "demo-rakazo" ]));
+    }
+    {
+      # The URL is a secret of its own: asked for once by its generator, read as a credential by
+      # the api and the worker, and in no setting or env file.
+      name = "with rakazo.mail: the sender is a setting, the relay's URL a credential of the api and the worker from a prompted secret of its own";
+      ok =
+        rkMail.settings.EMAIL_PROVIDER == "smtp"
+        && rkMail.settings.EMAIL_FROM == "rakazo@example.com"
+        && !(rkMail.settings ? SMTP_URL)
+        &&
+          withMail.clusterApps.demo-rakazo.secrets.smtp-url == {
+            generator = "demo-rakazo-smtp";
+            file = "smtp-url";
+          }
+        && withMail.cluster.secrets.generators.demo-rakazo-smtp.share
+        && withMail.cluster.secrets.generators.demo-rakazo-smtp.files ? smtp-url
+        && lib.elem "SMTP_URL:/run/secrets/smtp-url" withMail.containers.demo-rakazo.config.systemd.services.rakazo-api.serviceConfig.LoadCredential
+        && lib.elem "SMTP_URL:/run/secrets/smtp-url" withMail.containers.demo-rakazo.config.systemd.services.rakazo-worker.serviceConfig.LoadCredential;
+    }
+    {
+      # Without mail, nothing of it: no sender, no prompt, no credential. The sign-in codes mail
+      # would add stay closed under oidc.idp, which turns password sign-in off.
+      name = "without rakazo.mail: no sender, no relay secret, no generator, and password sign-in still off under oidc.idp";
+      ok =
+        !(rk.settings ? EMAIL_PROVIDER)
+        && !(rk.settings ? EMAIL_FROM)
+        && !(app.secrets ? smtp-url)
+        && !(gens ? demo-rakazo-smtp)
+        && !(lib.elem "SMTP_URL:/run/secrets/smtp-url" guest.systemd.services.rakazo-api.serviceConfig.LoadCredential)
+        && rk.settings.AUTH_PASSWORD_ENABLED == false;
     }
   ];
 
