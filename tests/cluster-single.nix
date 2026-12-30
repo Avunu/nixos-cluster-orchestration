@@ -162,6 +162,13 @@ pkgs.testers.runNixOSTest {
             )
             node1.succeed("grep -qx 'cluster_jfs_encrypted 1' /var/lib/prometheus-node-exporter-text/jfs_encrypted.prom")
 
+        with subtest("the metadata database takes more clients than PostgreSQL's default 100"):
+            node1.succeed(
+                "pgpass=$(cat /run/secrets/shared/juicefs-pg/password);"
+                " test 500 = \"$(${machine.config.services.patroni.postgresqlPackage}/bin/psql"
+                " \"postgres://juicefs:$pgpass@127.0.0.1:5432/juicefs\" -XAtc 'show max_connections')\""
+            )
+
         with subtest("Nomad: leader, ACLs bootstrapped with our token, jfs_ready"):
             node1.wait_for_unit("nomad.service")
             node1.wait_until_succeeds(f"curl -fsS {TLSCURL} {nomad_url(CTRL, '/v1/status/leader')} | grep -q :", timeout=180)
