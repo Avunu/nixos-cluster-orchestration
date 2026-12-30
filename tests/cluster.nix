@@ -1135,6 +1135,47 @@ pkgs.testers.runNixOSTest {
                     and kept and all(mounts.values()) and rejoined,
                     detail)
 
+        with subtest("jfs-meta-connections: a running cluster takes a new connection limit, its primary first"):
+            def limits():
+                return {n.name: n.execute("runuser -u postgres -- psql -X -h /run/postgresql -p 5433 -Atc 'show max_connections'")[1].strip()
+                        for n in NODES}
+            def patroni(n, method, path, body="{}"):
+                n.succeed("printf 'user = \"patroni:%s\"\\n' \"$(cat /run/secrets/shared/juicefs-patroni/restapi)\""
+                          f" | curl -sf -m 90 -K - -X {method} -H 'Content-Type: application/json' -d '{body}' http://127.0.0.1:8008{path}")
+            def leader():
+                return by_name[[m for m, (role, _s) in members().items() if role == "Leader"][0]]
+            def pending():
+                return [n.name for n in NODES if n.execute("curl -s -m 5 http://127.0.0.1:8008/patroni | jq -e .pending_restart")[0] == 0]
+            fresh = limits()
+            # Back to what a cluster made before the setting has: PostgreSQL's default. A
+            # lower limit goes to the primary first, or a replica refuses it.
+            patroni(node1, "PATCH", "/config", '{"postgresql": {"parameters": {"max_connections": null}}}')
+            retry(lambda _: len(pending()) == 3, timeout_seconds=60)
+            first = leader()
+            for n in [first] + [n for n in NODES if n is not first]:
+                patroni(n, "POST", "/restart")
+                retry(formed, timeout_seconds=120)
+            retry(lambda _: set(limits().values()) == {"100"}, timeout_seconds=60)
+            # What a deploy does: the unit stores the setting, and restarts nobody.
+            node1.succeed("systemctl restart juicefs-pg-setup.service")
+            retry(lambda _: len(pending()) == 3, timeout_seconds=60)
+            deployed = limits()
+            # The primary alone restarts, with both replicas still at the old limit.
+            patroni(leader(), "POST", "/restart")
+            followed = True
+            try:
+                retry(lambda _: set(limits().values()) == {"500"} and formed(), timeout_seconds=180)
+            except Exception:
+                followed = False
+            writes = {n.name: n.execute(f"timeout 30 sh -c 'echo {n.name} > /mnt/jfs/ci-meta-limit-{n.name} && sync /mnt/jfs/ci-meta-limit-{n.name}'")[0] == 0
+                      for n in NODES}
+            detail = (f"limit on a new cluster {fresh}; after the deploy {deployed}; after the primary's restart {limits()},"
+                      f" replicas followed={followed}; every node writes {writes}")
+            print(f"jfs-meta-connections: {detail}")
+            control("jfs-meta-connections",
+                    set(fresh.values()) == {"500"} and set(deployed.values()) == {"100"} and followed and all(writes.values()),
+                    detail)
+
         with subtest("jfs-meta-member-rebuilt: a member that lost its disk copies the database back"):
             ms = members()
             replica = by_name[[m for m, (role, _s) in ms.items() if role != "Leader"][0]]
