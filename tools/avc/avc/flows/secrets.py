@@ -556,8 +556,34 @@ def replace(ctx: Ctx, generator: str) -> None:
     ui.say("`avc deploy ship` ships the working tree; put the new value in the offline kit, with a new bundle.")
 
 
-@action("secrets", "set", "Set a value by hand", Arg("var", "Secret (generator/file, or machine:generator/file)", choices=_var_ids))
-def set_var(ctx: Ctx, var: str) -> None:
+def _file_value(path: str) -> str:
+    return Path(path).expanduser().read_text()
+
+
+def _given_file_value(path: str) -> str:
+    """The value in a file named on the command line, or an error that says why not
+    (and nothing of what the file holds)."""
+    try:
+        value = _file_value(path)
+    except UnicodeDecodeError:
+        raise AvcError(f"{path} is not UTF-8 text. Nothing was written") from None
+    except (OSError, RuntimeError) as e:  # RuntimeError: ~user of no such user
+        raise AvcError(f"cannot read {path}: {getattr(e, 'strerror', None) or e}. Nothing was written") from e
+    if not value:
+        raise AvcError(f"{path} is empty. Nothing was written")
+    return value
+
+
+@action(
+    "secrets",
+    "set",
+    "Set a value by hand",
+    Arg("var", "Secret (generator/file, or machine:generator/file)", choices=_var_ids),
+    Arg("path", "File that holds the value (asked for if left out)", optional=True),
+)
+def set_var(ctx: Ctx, var: str, path: str | None = None) -> None:
+    # Read first: a wrong path is an error before any question.
+    given = _given_file_value(path) if path is not None else None
     machine, var_id = parse_var(ctx, var)
     generator, _, file = var_id.partition("/")
     if not_on_installed(generator):
@@ -569,10 +595,10 @@ def set_var(ctx: Ctx, var: str) -> None:
         for r in v.reasons:
             ui.say(r)
         ui.type_to_confirm(f"Overwrite {var} anyway", file)
-    source = ui.choose("Value from", [("Type or paste it (hidden)", "prompt"), ("A file", "file")])
-    if source == "file":
-        path = Path(ui.text("Path")).expanduser()
-        value = path.read_text()
+    if given is not None:
+        value = given
+    elif ui.choose("Value from", [("Type or paste it (hidden)", "prompt"), ("A file", "file")]) == "file":
+        value = _file_value(ui.text("Path"))
     else:
         value = ui.secret(f"New value for {var}")
     secretstore.set_value(ctx.root, machine, var_id, value)

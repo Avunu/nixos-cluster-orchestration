@@ -516,7 +516,7 @@ An app whose project keeps a Playwright suite can run its `@prod` tests on a tim
    ```sh
    cloudflared tunnel create <name>
    # set tunnel.id in the file and `git add` it; the secret exists once the id is set
-   avc secrets set <name>-cf/cloudflared      # "A file": ~/.cloudflared/<id>.json
+   avc secrets set <name>-cf/cloudflared ~/.cloudflared/<id>.json
    cloudflared tunnel route dns <name> <hostname>
    ```
 4. `avc secrets set` ships the id and the credentials together, and the deploy restarts the app on the node that runs it, because the credentials are a new bind mount ([How a container runs](../architecture.md#how-a-container-runs), item 9). With `topology.cloud`, `avc cloud apply` does steps 3 and 4.
