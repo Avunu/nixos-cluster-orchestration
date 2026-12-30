@@ -164,12 +164,6 @@ let
         wal_level = "replica";
         hot_standby = "on";
         wal_log_hints = "on";
-        # Every app's volume is a JuiceFS client that keeps up to a dozen connections
-        # and opens more in a burst; PostgreSQL's own 100 is used up by some forty
-        # apps, and a client refused a connection stalls that app's files.
-        # Read at start only: on a running cluster Patroni marks every member
-        # "Pending restart" (`patronictl list`) until `patronictl restart jfs-meta`.
-        max_connections = 500;
         max_wal_senders = 16;
         max_replication_slots = 16;
         # A running member takes a new value at its next restart (its node's reboot, or
