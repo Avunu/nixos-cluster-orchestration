@@ -318,7 +318,7 @@ check(
 )
 summary = re.search(r"Plan: .*", text)
 check("migrate: OpenTofu's own summary says 0 to destroy", bool(summary) and "0 to change, 0 to destroy" in summary[0], summary and summary[0])
-check("migrate: no deprecated resource left", "Deprecated" not in text, re.findall(r"with (\S+),", text))
+check("migrate: nothing deprecated left, neither a resource nor a value read", "deprecated" not in text.lower(), re.findall(r"with (\S+),|(attribute \S+ is derived)", text)[:3])
 no_api_writes("migrate", fake)
 
 # ── new ──────────────────────────────────────────────────────────────────────

@@ -233,6 +233,37 @@ def local_status() -> dict:
     return {"node": ME, "apps": apps}
 
 
+def shared_status() -> dict:
+    """`local_status` for one peer's request, worked out once for all that wait for it.
+
+    Every app of a draining node asks it at the same moment, twenty and more at once, and
+    as many answers worked out side by side, on a node busy stopping those apps, took
+    minutes each. So one request works it out and the ones that were waiting take that.
+
+    Only an answer begun after this request came in will do. An older one may say
+    "running" of an app that has stopped since, or miss the snapshot it ended with. So a
+    burst costs two answers at most: the one under way, and one for all who came during
+    it. The clock is the monotonic one, the same in every process, and RUN does not
+    outlive a boot."""
+    came = time.monotonic()
+    RUN.mkdir(parents=True, exist_ok=True)
+    path = RUN / "status.json"
+    with open(RUN / "status.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            last = json.loads(path.read_text())
+            if last["began"] >= came:
+                return last["status"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        began = time.monotonic()
+        status = local_status()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"began": began, "status": status}))
+        tmp.replace(path)
+    return status
+
+
 @contextlib.contextmanager
 def locked(app: str, wait: bool = True):
     """One decision about an app's dataset at a time, on this node."""
@@ -272,7 +303,15 @@ def line(s: socket.socket) -> str:
     return out.decode().strip()
 
 
-def ask(peer: str, request: dict, timeout: float = 15) -> dict | None:
+# How long a peer that took the connection has to answer: at first, and once its fence
+# runs. One that is off or cut off does not take it, and costs `connect`'s few seconds
+# either way. One that does is up, may hold the app's last writes, and is only slow:
+# giving up on it starts the app without them.
+ANSWER = 15
+ANSWER_PATIENT = 60
+
+
+def ask(peer: str, request: dict, timeout: float = ANSWER) -> dict | None:
     """A peer's answer, or None when it gave none: off, cut off, or not yet deployed."""
     try:
         with connect(peer) as s:
@@ -284,11 +323,11 @@ def ask(peer: str, request: dict, timeout: float = 15) -> dict | None:
         return None
 
 
-def poll(peers: list[str] | None = None) -> dict[str, dict | None]:
+def poll(peers: list[str] | None = None, timeout: float = ANSWER) -> dict[str, dict | None]:
     out: dict[str, dict | None] = {}
 
     def one(peer: str) -> None:
-        out[peer] = ask(peer, {"do": "status"})
+        out[peer] = ask(peer, {"do": "status"}, timeout)
 
     threads = [threading.Thread(target=one, args=(p,)) for p in (PEERS if peers is None else peers)]
     for t in threads:
@@ -533,14 +572,14 @@ def fence(app: str, st: dict[str, dict | None]) -> dict[str, dict | None]:
             if not waited:
                 return st
             # What the others said is from before the wait.
-            st, waited = poll(), False
+            st, waited = poll(timeout=ANSWER_PATIENT), False
             continue
         if not said:
             log(f"{app}: {', '.join(sorted(seen))} not answering; waiting up to {int(wait)}s for it to have stopped its apps")
             said = True
         time.sleep(min(wait, ASK_AGAIN))
         # Only the silent: every app of a drained node may be waiting here at once.
-        st |= poll(silent)
+        st |= poll(silent, ANSWER_PATIENT)
         waited = True
 
 
@@ -851,7 +890,7 @@ def serve() -> None:
     request = json.loads(sys.stdin.buffer.readline())
     do, app = request.get("do"), request.get("app")
     if do == "status":
-        print(json.dumps(local_status()), flush=True)
+        print(json.dumps(shared_status()), flush=True)
         return
     if app not in APPS:
         print(f"no app {app!r} here", flush=True)
@@ -863,7 +902,7 @@ def serve() -> None:
             run("systemctl", "stop", f"container@{app}.service", f"{HOLD}@{app}.service", check=False, timeout=APPS[app]["fence"] + 30)
         # When systemd cannot say whether it stopped, this fails and the peer gets no
         # answer: it refuses its start, and Nomad tries again. Never "stopped" on a guess.
-        print(json.dumps(local_status()), flush=True)
+        print(json.dumps(shared_status()), flush=True)
     elif do == "send":
         since, to = request.get("from"), request.get("to")
         if not NAME.match(to or "") or (since is not None and not NAME.match(since)):

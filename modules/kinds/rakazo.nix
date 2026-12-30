@@ -1,6 +1,6 @@
 # modules/kinds/rakazo.nix — clusterApps.<name>.rakazo: a Rakazo server.
 #
-#   rakazo = { hostname; loginName; computers = { provider; max; memoryMB; }; settings; package; };
+#   rakazo = { hostname; loginName; computers = { provider; max; memoryMB; }; mail = { from; }; settings; package; };
 #   oidc = { idp = "<the sambaDc app whose authentik signs users in>"; allowGroups; };  # optional
 #
 # A Tier-0 monolith: rakazo-nix's server (api, worker, web, and a local PostgreSQL 18)
@@ -35,6 +35,13 @@
 # authentik's email scope says `email_verified: false` of everyone. For the same reason
 # RAKAZO_ADMIN_EMAILS names nobody here: upstream wants that address verified.
 #
+# Mail. `mail.from` turns on outbound mail through an SMTP relay (EMAIL_PROVIDER = smtp).
+# The relay's URL is a secret, the app's `<app>-smtp/smtp-url`, which an operator is asked
+# for once at `avc secrets provision`; the server reads it from a credential file of its
+# own, never from settings or the env file. Email-code sign-in (a six-digit code by mail)
+# exists only where password sign-in does (upstream's `passwordAuth`), so under `oidc.idp`
+# mail adds no sign-in path and no way to create an account.
+#
 # Bot computers. `computers.provider = "incus"` runs each bot's computer as an
 # unprivileged Incus container inside the app's own. That needs what the generic
 # `incus.enable` option gives the container and the nodes (modules/app-container.nix),
@@ -46,8 +53,9 @@
 # nothing on that dataset has to follow the app to another node.
 #
 # What this asks of rakazo-nix: nixosModules.server, with services.rakazo.server's
-# secretsFile, publicUrl, webSocketPath, signups, units.api.credentials, computers.provider,
-# computers.incus.settings."limits.containers", computer.memory, settings and package.
+# secretsFile, publicUrl, webSocketPath, signups, units.{api,worker}.credentials,
+# computers.provider, computers.incus.settings."limits.containers", computer.memory, settings
+# and package.
 {
   inputs,
   lib,
@@ -120,6 +128,29 @@ let
           '';
         };
       };
+      mail = mkOption {
+        type = types.nullOr (
+          types.submodule {
+            options.from = mkOption {
+              type = types.strMatching ".+@.+";
+              example = "rakazo@example.com";
+              description = ''
+                The sender's address (EMAIL_FROM). Its domain must be onboarded for Email
+                Sending in the account the relay's token belongs to, or the relay refuses
+                the mail (Cloudflare answers 550 5.7.1).
+              '';
+            };
+          }
+        );
+        default = null;
+        description = ''
+          Outbound mail, through an SMTP relay (EMAIL_PROVIDER = smtp), or null for none.
+          The relay's URL is a secret the operator is asked for once, `<app>-smtp/smtp-url`,
+          as `smtps://api_token:<token>@smtp.mx.cloudflare.net:465` for Cloudflare's SMTP
+          submission (the account's API token, with Email Sending: Edit, as the password).
+          Any SMTP relay's URL works the same way.
+        '';
+      };
       settings = mkOption {
         type = types.attrsOf (
           types.oneOf [
@@ -168,6 +199,7 @@ in
           # safe. Its state goes there with its pool: neither is any use without the other.
           delegated = incus && config.userNamespace.enable;
           sso = config.oidc != null;
+          mail = o.mail != null;
           authHost = hostApps.${config.oidc.idp}.sambaDc.authentik.hostname;
         in
         {
@@ -233,10 +265,26 @@ in
                     OIDC_CLIENT_ID = name;
                     OIDC_NAME = o.loginName;
                   })
+                  (lib.mkIf mail {
+                    EMAIL_PROVIDER = "smtp";
+                    EMAIL_FROM = o.mail.from;
+                  })
                 ];
-                # Not in the env file: authentik reads the same generated secret.
-                units.api.credentials = lib.mkIf sso {
-                  OIDC_CLIENT_SECRET = "/run/secrets/oidc-client-secret";
+                # Not in the env file: authentik reads the same generated secret, and the
+                # relay's URL carries a token a person issued. Both the api and the worker
+                # send mail, so both read the URL.
+                units = {
+                  api.credentials = lib.mkMerge [
+                    (lib.mkIf sso {
+                      OIDC_CLIENT_SECRET = "/run/secrets/oidc-client-secret";
+                    })
+                    (lib.mkIf mail {
+                      SMTP_URL = "/run/secrets/smtp-url";
+                    })
+                  ];
+                  worker.credentials = lib.mkIf mail {
+                    SMTP_URL = "/run/secrets/smtp-url";
+                  };
                 };
               }
               // lib.optionalAttrs (o.package != null) { inherit (o) package; };
@@ -264,6 +312,10 @@ in
               oidc-client-secret = lib.mkIf sso {
                 generator = "${config.oidc.idp}-oidc-${name}";
                 file = "secret";
+              };
+              smtp-url = lib.mkIf mail {
+                generator = "${name}-smtp";
+                file = "smtp-url";
               };
             };
 
@@ -322,24 +374,39 @@ in
     # share = true: one value for the fleet, so the server keeps its sessions and its
     # encrypted data wherever it runs. ENCRYPTION_KEY must never change: what the server
     # encrypted with it (connector tokens, provider keys) would be unreadable.
-    cluster.secrets.generators = lib.mapAttrs (_: _: {
-      share = true;
-      files.env = { };
-      runtimeInputs = [
-        pkgs.coreutils
-        pkgs.openssl
-      ];
-      # Hex throughout, as `rakazo-secrets generate` makes them: URL-safe, which the
-      # database login's password has to be, and ENCRYPTION_KEY is 64 hex characters.
-      script = ''
-        {
-          echo "POSTGRES_APP_PASSWORD=$(openssl rand -hex 16)"
-          for k in BETTER_AUTH_SECRET ENCRYPTION_KEY SCREEN_PROXY_SECRET SANDBOX_SUPERVISOR_TOKEN; do
-            echo "$k=$(openssl rand -hex 32)"
-          done
-        } > "$out/env"
-      '';
-    }) apps;
+    cluster.secrets.generators =
+      lib.mapAttrs (_: _: {
+        share = true;
+        files.env = { };
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.openssl
+        ];
+        # Hex throughout, as `rakazo-secrets generate` makes them: URL-safe, which the
+        # database login's password has to be, and ENCRYPTION_KEY is 64 hex characters.
+        script = ''
+          {
+            echo "POSTGRES_APP_PASSWORD=$(openssl rand -hex 16)"
+            for k in BETTER_AUTH_SECRET ENCRYPTION_KEY SCREEN_PROXY_SECRET SANDBOX_SUPERVISOR_TOKEN; do
+              echo "$k=$(openssl rand -hex 32)"
+            done
+          } > "$out/env"
+        '';
+      }) apps
+      # A relay's URL carries a token a person issued, so it is asked for once, at
+      # `avc secrets provision`, and never generated. Shared like the env file: any node the app
+      # may run on reads the same one.
+      // lib.mapAttrs' (
+        n: _:
+        lib.nameValuePair "${n}-smtp" {
+          share = true;
+          prompts.smtp-url = {
+            description = "SMTP relay URL for ${n}'s mail, e.g. smtps://api_token:<token>@smtp.mx.cloudflare.net:465";
+            type = "hidden";
+            persist = true;
+          };
+        }
+      ) (lib.filterAttrs (_: a: a.rakazo.mail != null) apps);
 
     assertions =
       lib.mapAttrsToList (n: a: {

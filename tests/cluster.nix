@@ -793,6 +793,9 @@ pkgs.testers.runNixOSTest {
             # the new file, and switch-to-configuration's lock held while the follower starts.
             SECRET = "/run/secrets/shared/ci-app-secret/token"
             FOLLOW = "cluster-app-secrets-follow.service"
+            # On a fast machine these starts come more than five in ten seconds, systemd's limit;
+            # reset-failed also empties that count.
+            RUN_FOLLOW = f"systemctl reset-failed {FOLLOW} 2>/dev/null || true; systemctl start --wait {FOLLOW}"
             def inv(n, app):
                 return n.succeed(f"systemctl show -p InvocationID --value container@{app}.service").strip()
             def guest_secret(n):
@@ -813,7 +816,7 @@ pkgs.testers.runNixOSTest {
 
             # A switch that changed no secret restarts nothing.
             for n in NODES:
-                n.succeed(f"systemctl start --wait {FOLLOW}")
+                n.succeed(RUN_FOLLOW)
             unchanged = {n.name: inv(n, "probe") for n in NODES} == before and inv(node2, "pinned") == pinned_before
             print(f"secrets-follow: nothing changed, nothing restarted: {unchanged}")
             control("secrets-follow-unchanged-restarts-nothing", unchanged,
@@ -844,7 +847,7 @@ pkgs.testers.runNixOSTest {
             fresh = guest_secret(node1)
             # The other nodes' secrets did not change: the follower there restarts nothing.
             for n in (node2, node3):
-                n.succeed(f"systemctl start --wait {FOLLOW}")
+                n.succeed(RUN_FOLLOW)
             others = {n.name: inv(n, "probe") for n in (node2, node3)}
             pinned_after = inv(node2, "pinned")
             allocs_after = probe_allocs()
@@ -862,7 +865,7 @@ pkgs.testers.runNixOSTest {
 
             # The restart recorded what it mounted afresh: the next switch restarts nothing.
             restarted = inv(node1, "probe")
-            node1.succeed(f"systemctl start --wait {FOLLOW}")
+            node1.succeed(RUN_FOLLOW)
             settled = inv(node1, "probe") == restarted
             print(f"secrets-follow: once restarted, the next switch leaves node1's probe alone: {settled}")
             control("secrets-follow-restart-records-afresh", settled,
@@ -909,11 +912,11 @@ pkgs.testers.runNixOSTest {
             # could not start again without the file.
             held = node3.succeed(f"cat {SECRET}")
             node3.succeed(f"rm -f {SECRET}")
-            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            node3.succeed(RUN_FOLLOW)
             missing_kept = inv(node3, "probe") == before["node3"]
             node3.succeed(f"printf %s {held} > {SECRET}.new && chmod 0400 {SECRET}.new && mv -f {SECRET}.new {SECRET}")
             # Back as it was, which is what the container mounts: still nothing to do.
-            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            node3.succeed(RUN_FOLLOW)
             restored_kept = inv(node3, "probe") == before["node3"]
             print(f"secrets-follow: node3 kept its probe with the secret gone: {missing_kept}; and with it back: {restored_kept}")
             assert missing_kept and restored_kept, f"node3's probe restarted: {inv(node3, 'probe')} (was {before['node3']})"
@@ -934,7 +937,7 @@ pkgs.testers.runNixOSTest {
 
             def end_switch():
                 node3.succeed("systemctl stop ci-switch.service; systemctl reset-failed ci-switch.service 2>/dev/null || true")
-                node3.succeed(f"systemctl start --wait {FOLLOW}")
+                node3.succeed(RUN_FOLLOW)
 
             def came_up():
                 return int(node3.succeed("systemctl show -p ActiveEnterTimestampMonotonic --value container@probe.service"))
@@ -975,7 +978,7 @@ pkgs.testers.runNixOSTest {
                 " = \"$(sed -n 's/^SYSTEM_PATH=//p' /etc/nixos-containers/probe.conf)\" && echo yes || echo no").strip()
             node3.succeed(f"journalctl -u {FOLLOW} -o cat | grep -q 'probe: its container started during the switch, on the version before it; restarting it'")
             again = inv(node3, "probe")
-            node3.succeed(f"systemctl start --wait {FOLLOW}")
+            node3.succeed(RUN_FOLLOW)
             once = inv(node3, "probe") == again
             allocs_stale = probe_allocs()
             print(f"secrets-follow: node3's stale probe was left alone when it ran before the switch ({passed_over_kept}) or was degraded ({degraded_kept}),"
@@ -1130,6 +1133,47 @@ pkgs.testers.runNixOSTest {
                     local_only and quorum == ["Quorum Standby", "Quorum Standby"]
                     and wrote is not None and wrote <= 90 and len(second) == 1 and second[0] != first
                     and kept and all(mounts.values()) and rejoined,
+                    detail)
+
+        with subtest("jfs-meta-connections: a running cluster takes a new connection limit, its primary first"):
+            def limits():
+                return {n.name: n.execute("runuser -u postgres -- psql -X -h /run/postgresql -p 5433 -Atc 'show max_connections'")[1].strip()
+                        for n in NODES}
+            def patroni(n, method, path, body="{}"):
+                n.succeed("printf 'user = \"patroni:%s\"\\n' \"$(cat /run/secrets/shared/juicefs-patroni/restapi)\""
+                          f" | curl -sf -m 90 -K - -X {method} -H 'Content-Type: application/json' -d '{body}' http://127.0.0.1:8008{path}")
+            def leader():
+                return by_name[[m for m, (role, _s) in members().items() if role == "Leader"][0]]
+            def pending():
+                return [n.name for n in NODES if n.execute("curl -s -m 5 http://127.0.0.1:8008/patroni | jq -e .pending_restart")[0] == 0]
+            fresh = limits()
+            # Back to what a cluster made before the setting has: PostgreSQL's default. A
+            # lower limit goes to the primary first, or a replica refuses it.
+            patroni(node1, "PATCH", "/config", '{"postgresql": {"parameters": {"max_connections": null}}}')
+            retry(lambda _: len(pending()) == 3, timeout_seconds=60)
+            first = leader()
+            for n in [first] + [n for n in NODES if n is not first]:
+                patroni(n, "POST", "/restart")
+                retry(formed, timeout_seconds=120)
+            retry(lambda _: set(limits().values()) == {"100"}, timeout_seconds=60)
+            # What a deploy does: the unit stores the setting, and restarts nobody.
+            node1.succeed("systemctl restart juicefs-pg-setup.service")
+            retry(lambda _: len(pending()) == 3, timeout_seconds=60)
+            deployed = limits()
+            # The primary alone restarts, with both replicas still at the old limit.
+            patroni(leader(), "POST", "/restart")
+            followed = True
+            try:
+                retry(lambda _: set(limits().values()) == {"500"} and formed(), timeout_seconds=180)
+            except Exception:
+                followed = False
+            writes = {n.name: n.execute(f"timeout 30 sh -c 'echo {n.name} > /mnt/jfs/ci-meta-limit-{n.name} && sync /mnt/jfs/ci-meta-limit-{n.name}'")[0] == 0
+                      for n in NODES}
+            detail = (f"limit on a new cluster {fresh}; after the deploy {deployed}; after the primary's restart {limits()},"
+                      f" replicas followed={followed}; every node writes {writes}")
+            print(f"jfs-meta-connections: {detail}")
+            control("jfs-meta-connections",
+                    set(fresh.values()) == {"500"} and set(deployed.values()) == {"100"} and followed and all(writes.values()),
                     detail)
 
         with subtest("jfs-meta-member-rebuilt: a member that lost its disk copies the database back"):

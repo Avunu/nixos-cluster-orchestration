@@ -265,7 +265,9 @@ let
     };
   };
   ovhLocals = lib.optionalAttrs (buckets != { }) {
-    ovh_buckets = "\${{ for b in data.ovh_cloud_storage_object_buckets.live.buckets : b.name => b }}";
+    # Only what is read here: the whole object would carry `location`, which the provider has
+    # deprecated, and tofu warns of it once for every bucket.
+    ovh_buckets = "\${{ for b in data.ovh_cloud_storage_object_buckets.live.buckets : b.name => { id = b.id, owner_user_id = b.owner_user_id, encryption = b.encryption, tags = b.tags, versioning = b.versioning } }}";
   };
 
   # ── From ovh_cloud_project_storage to ovh_cloud_storage_object_bucket ───────

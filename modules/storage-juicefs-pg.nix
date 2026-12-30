@@ -136,6 +136,14 @@ let
     fi
   '';
 
+  # Every client on every node is on the one primary. A mounted volume keeps about two
+  # connections, and so does a `juicefs-format-<app>` while it runs; a switch or a boot
+  # starts one for every app at once. PostgreSQL's default (100) ran out on a three-node
+  # site of fifty volumes: formats failed, and with them the deploy. This is room for all
+  # of them on three nodes together. An unused slot costs some shared memory and nothing
+  # more. Fixed, not counted from the apps: a new value waits for a restart.
+  maxConnections = 500;
+
   # Patroni's dynamic configuration: in etcd, the same for every member.
   dcs = {
     # A dead primary is replaced after `ttl` at most. ttl >= loop_wait + 2 * retry_timeout.
@@ -156,8 +164,18 @@ let
         wal_level = "replica";
         hot_standby = "on";
         wal_log_hints = "on";
+        # Every app's volume is a JuiceFS client that keeps up to a dozen connections
+        # and opens more in a burst; PostgreSQL's own 100 is used up by some forty
+        # apps, and a client refused a connection stalls that app's files.
+        # Read at start only: on a running cluster Patroni marks every member
+        # "Pending restart" (`patronictl list`) until `patronictl restart jfs-meta`.
+        max_connections = 500;
         max_wal_senders = 16;
         max_replication_slots = 16;
+        # A running member takes a new value at its next restart (its node's reboot, or
+        # `patronictl restart`), and until then shows `Pending restart`. Any order will
+        # do: a replica below its primary's value pauses, and Patroni restarts it.
+        max_connections = maxConnections;
       };
     };
   };
@@ -438,8 +456,11 @@ in
         enable = true;
         inherit package;
         enableTCPIP = true;
-        settings.port = net.jfsPgPort;
-        settings.listen_addresses = lib.mkForce "*";
+        settings = {
+          port = net.jfsPgPort;
+          listen_addresses = lib.mkForce "*";
+          max_connections = maxConnections;
+        };
         inherit initdbArgs;
         authentication = lib.mkAfter (lib.concatStringsSep "\n" pgHba);
       };
