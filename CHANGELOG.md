@@ -1,5 +1,24 @@
 # Changelog
 
+## [6.9.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.8.0...v6.9.0) (2026-12-30)
+
+
+### Features
+
+* **avc:** secrets set takes the value's file as an argument ([#164](https://github.com/Avunu/nixos-cluster-orchestration/issues/164)) ([a99c708](https://github.com/Avunu/nixos-cluster-orchestration/commit/a99c70869ccc168d5e7ddbbca1e8b44771954cf4))
+* **rakazo:** outbound mail through an SMTP relay ([#161](https://github.com/Avunu/nixos-cluster-orchestration/issues/161)) ([0dfc764](https://github.com/Avunu/nixos-cluster-orchestration/commit/0dfc764b562f7d0957a560dfee3ea489d442f42b))
+
+
+### Bug Fixes
+
+* **cloud:** plan OVH's buckets without a deprecation warning for each ([#159](https://github.com/Avunu/nixos-cluster-orchestration/issues/159)) ([793c4ec](https://github.com/Avunu/nixos-cluster-orchestration/commit/793c4eccee689ac2933881e529c504d111326461))
+* **deps:** wordpress-nix 3.4.1 ([#169](https://github.com/Avunu/nixos-cluster-orchestration/issues/169)) ([3e2f699](https://github.com/Avunu/nixos-cluster-orchestration/commit/3e2f699f3adee9ec0ab4b1bf8fa623abffc7bad1))
+* **frappe:** Redis follows the app between nodes ([27eb606](https://github.com/Avunu/nixos-cluster-orchestration/commit/27eb606d67017531d5927c95a464525a2ec686da))
+* **state:** one answer for every app of a drained node, and patience with a slow one ([#163](https://github.com/Avunu/nixos-cluster-orchestration/issues/163)) ([516bce3](https://github.com/Avunu/nixos-cluster-orchestration/commit/516bce32195acfa8aa2ecf18f419cca41fd296d4))
+* **storage:** 500 connections for the JuiceFS metadata database ([#160](https://github.com/Avunu/nixos-cluster-orchestration/issues/160)) ([39baabd](https://github.com/Avunu/nixos-cluster-orchestration/commit/39baabdfa05e98a52783f0cff0c3be757a688867))
+* **storage:** let the metadata database take 500 clients ([#165](https://github.com/Avunu/nixos-cluster-orchestration/issues/165)) ([6bf3100](https://github.com/Avunu/nixos-cluster-orchestration/commit/6bf3100ac023d8f3f54e5866ab410f00cb458a5b))
+* **storage:** set max_connections once ([#168](https://github.com/Avunu/nixos-cluster-orchestration/issues/168)) ([b2c0042](https://github.com/Avunu/nixos-cluster-orchestration/commit/b2c0042416163b4f890b772dad0b860f4a5f754e))
+
 ## [6.8.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.7.2...v6.8.0) (2026-12-29)
 
 
