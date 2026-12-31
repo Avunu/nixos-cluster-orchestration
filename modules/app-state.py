@@ -107,8 +107,13 @@ def prop(name: str, key: str) -> str:
 
 def group(name: str) -> None:
     """A dataset that only holds others."""
-    if not exists(name):
-        zfs("create", "-o", "mountpoint=none", "-o", "canmount=off", "-o", "com.sun:auto-snapshot=false", name)
+    if exists(name):
+        return
+    new = ("create", "-o", "mountpoint=none", "-o", "canmount=off", "-o", "com.sun:auto-snapshot=false", name)
+    # Two apps that start at once on a new node both come here, and one is second.
+    made = zfs(*new, check=False)
+    if made.returncode != 0 and not exists(name):
+        raise RuntimeError(f"zfs create {name}: exit {made.returncode}: {made.stderr.strip()[-400:]}")
 
 
 def snaps(name: str) -> list[list]:
