@@ -1,6 +1,6 @@
 # The development copies' wiring (modules/dev-data.nix, modules/kinds/dev-data-server.nix) on
 # the fixture node1, with the service and an app's groups added to the fixture's. What the
-# nightly step does is checks.dev-data-vm's to prove, and the sign-in nix-devops's
+# copies' unit does is checks.dev-data-vm's to prove, and the sign-in nix-devops's
 # (its lib.devData.check).
 #
 # Run: nix build .#checks.<system>.dev-data
@@ -35,6 +35,13 @@ let
       c.containers.demo-dev-data.config.environment.etc."dev-data-server.json".text
   );
   odoo = c.clusterApps.demo-odoo;
+  # The apps this node makes copies of: one unit each.
+  copied =
+    cfg:
+    map (lib.removePrefix "dev-data-copy-") (
+      lib.filter (lib.hasPrefix "dev-data-copy-") (lib.attrNames cfg.systemd.services)
+    );
+  mounts = c.containers.demo-dev-data.bindMounts;
   gens = c.cluster.secrets.generators;
 
   refusals = cfg: map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
@@ -47,14 +54,17 @@ let
         let
           alone = extended [ groups ];
         in
-        alone.clusterApps.demo-odoo.backup.hostPostCommand == null
+        copied alone == [ ]
+        && !(alone.systemd.sockets ? dev-data-ask)
         && !(alone.cluster.secrets.generators ? dev-data-key);
     }
     {
-      name = "with it, the app that names groups gets the nightly step, and no other app";
+      name = "with it, the app that names groups has a unit that makes its copy, and no other app";
       ok =
-        odoo.backup.hostPostCommand != null
-        && c.clusterApps.demo-rakazo.backup.hostPostCommand == null
+        copied c == [ "demo-odoo" ]
+        # Only when it is asked for.
+        && c.systemd.services.dev-data-copy-demo-odoo.wantedBy == [ ]
+        && odoo.backup.hostPostCommand == null
         && lib.attrNames settings.projects == [ "demo-odoo" ]
         &&
           settings.projects.demo-odoo.groups == [
@@ -63,15 +73,33 @@ let
           ];
     }
     {
-      name = "a node is not built, and the step refuses, before the recipient exists";
+      name = "the service asks at the node's socket, which is all of the node's that it has for it";
       ok =
-        lib.hasInfix "avc secrets provision" odoo.backup.hostPostCommand
-        && lib.any (d: d.name == "dev-data-unprovisioned") (
-          (extended [
-            server
-            { cluster.secrets.requireProvisioned = lib.mkForce true; }
-          ]).system.checks
-        );
+        settings.make == "/run/dev-data/make.sock"
+        && mounts."/run/dev-data".hostPath == "/run/cluster-dev-data/ask"
+        && mounts."/run/dev-data".isReadOnly
+        && c.systemd.sockets.dev-data-ask.listenStreams == [ "/run/cluster-dev-data/ask/make.sock" ];
+    }
+    {
+      name = "without an app that names groups it has nothing to ask for";
+      ok =
+        let
+          idle = extended [ server ];
+          said = builtins.fromJSON (
+            builtins.unsafeDiscardStringContext
+              idle.containers.demo-dev-data.config.environment.etc."dev-data-server.json".text
+          );
+        in
+        said.make == null && copied idle == [ ] && !(idle.systemd.sockets ? dev-data-ask);
+    }
+    {
+      name = "a node is not built before the recipient exists";
+      ok = lib.any (d: d.name == "dev-data-unprovisioned") (
+        (extended [
+          server
+          { cluster.secrets.requireProvisioned = lib.mkForce true; }
+        ]).system.checks
+      );
     }
     {
       name = "the Odoo copy is neutralized, then sanitized, in the app's own database name";
@@ -174,6 +202,37 @@ let
         server
         { clusterApps.demo-site.devData.groups = [ "dev-site" ]; }
       ] "nothing can sanitize this app's database";
+    }
+    {
+      name = "a MariaDB app's copy can be made, once something can sanitize it";
+      ok =
+        let
+          site = extended [
+            server
+            {
+              clusterApps.demo-site.devData = {
+                groups = [ "dev-site" ];
+                sanitize = "true";
+              };
+            }
+          ];
+        in
+        copied site == [ "demo-site" ] && !(lib.any (lib.hasInfix "devData") (refusals site));
+    }
+    {
+      name = "refused: an app whose database is not in its localState";
+      ok = refuses [
+        server
+        {
+          clusterApps.demo-rakazo = {
+            devData = {
+              groups = [ "dev-rakazo" ];
+              sanitize = "true";
+            };
+            localState = lib.mkForce { };
+          };
+        }
+      ] "needs a PostgreSQL or MariaDB database in the app's localState";
     }
     {
       name = "refused: two services, and a preview of one";
