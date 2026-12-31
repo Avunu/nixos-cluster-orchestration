@@ -82,6 +82,7 @@ let
   os = topology.objectStorage;
   state = topology.backup.state or null;
   wp = clusterLib.wordpress;
+  dd = clusterLib.devData;
   buckets = lib.optionalAttrs (ovh != null) (
     {
       juicefs = {
@@ -168,6 +169,18 @@ let
           secret = "${wp.devRestoreGenerator}/secret-key";
         };
         description = "${clusterName}: the WordPress sites' dumps for dev restores";
+      };
+    }
+    # The developers' sanitized copies (modules/dev-data.nix).
+    // lib.optionalAttrs (dd.servers apps != { }) {
+      dev_data = {
+        name = dd.bucket os;
+        versioned = false;
+        vars = {
+          access = "${dd.bucketGenerator}/access-key";
+          secret = "${dd.bucketGenerator}/secret-key";
+        };
+        description = "${clusterName}: sanitized database copies for developers";
       };
     }
   );

@@ -61,6 +61,7 @@ let
       ../modules/vars.nix
       ../modules/boot-security.nix
       ../modules/backup.nix
+      ../modules/dev-data.nix
       ../modules/alerting.nix
       ../modules/kinds/niks3.nix
       ../modules/kinds/wordpress.nix

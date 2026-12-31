@@ -35,7 +35,7 @@ cluster-restore <app> --to-scratch /var/tmp/r
 
 A weekly rehearsal restores each app's backup to prove it works. If you lose a node, its apps start on the others by themselves, from their replicated state ([Where an app runs](../architecture.md#where-an-app-runs)); the backup is for losing more than that, or for going further back. `cluster-restore` runs on the node the app is running on, or on any node while it runs on none. Keep your age key somewhere other than your laptop, because backups can't be decrypted without it.
 
-An app's `backup.hostPostCommand` runs on the host after its snapshot is written, on the node that took it, with `$APP` and `$BACKUP_STAGING` (the run's dumps) set: a copy that belongs beside the backup but is made with a key the container never sees, such as a WordPress site's media mirror. It runs after the deploy hold is released, so a long copy holds up no deploy. Its failure marks the run partial (`BackupPartial`); the snapshot is kept.
+An app's `backup.hostPostCommand` runs on the host after its snapshot is written, on the node that took it, with `$APP` and `$BACKUP_STAGING` (the run's dumps) set: a copy that belongs beside the backup but is made with a key the container never sees, such as a WordPress site's media mirror, or an app's sanitized copy for its developers ([Development data](../reference/kinds.md#development-data)). It runs after the deploy hold is released, so a long copy holds up no deploy. Its failure marks the run partial (`BackupPartial`); the snapshot is kept.
 
 The staging, verify and restore directories (`/var/lib/cluster-backup/{staging,verify,restore}`) hold plaintext dumps until the next run, on the node's encrypted root.
 
