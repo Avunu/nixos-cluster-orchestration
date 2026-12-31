@@ -2,16 +2,18 @@
 # sanitized database copies that modules/dev-data.nix makes.
 #
 #   devDataServer.hostname = "dev-data.example.com";
-#   oidc.idp = "<the sambaDc app whose authentik signs people in>";
+#
+#   devDataServer.oidc.issuer = "https://id.example.com/";   # any OpenID Connect provider, or
+#   oidc.idp = "<a sambaDc app of this site>";               # one the site runs
 #
 # nix-devops's dev-data-server (its docs/library.md, "Development data"), in one container
-# behind the app's tunnel. A developer's command signs them in through authentik, and they get
+# behind the app's tunnel. A developer's command signs them in through the provider, and they get
 # the copies of the apps whose `devData.groups` name a group they are in.
 #
 # ── who decides ─────────────────────────────────────────────────────────────
-# This service does, by the ID token's `groups`, and authentik lets everyone through:
-# `oidc.allowGroups` can name only the directory's groups, and an outside developer is in one
-# made in authentik itself. Set it, and they are locked out.
+# This service does, by the groups in the ID token. The provider lets everyone through to it.
+# With `oidc.idp`, that means no `oidc.allowGroups`: it can name only the directory's groups,
+# and would lock out a developer who is not in the directory.
 #
 # It keeps nothing: sessions are in memory and last 15 minutes. It holds the one key that
 # opens the copies.
@@ -42,14 +44,14 @@ let
   credential = c: "/run/credentials/${unit}.service/${c}";
 
   settings =
-    name: o: authHost:
+    name: o: siteIssuer:
     builtins.toJSON {
       listen_port = port;
       url = "https://${o.hostname}";
-      issuer = "https://${authHost}/application/o/${name}/";
-      authorize_url = "https://${authHost}/application/o/authorize/";
-      token_url = "https://${authHost}/application/o/token/";
-      client_id = name;
+      inherit (o.oidc) scopes;
+      issuer = if siteIssuer != null then siteIssuer else o.oidc.issuer;
+      client_id = if siteIssuer != null then name else o.oidc.clientId;
+      groups_claim = o.oidc.groupsClaim;
       client_secret_file = credential "oidc-client-secret";
       identity_file = credential "identity";
       source = "devdata:${dd.bucket os}";
@@ -63,8 +65,8 @@ let
       projects = lib.mapAttrs (_: a: { inherit (a.devData) groups; }) (dd.sources hostApps);
     };
 
-  guestModule = name: o: authHost: rec {
-    environment.etc."${unit}.json".text = settings name o authHost;
+  guestModule = name: o: siteIssuer: rec {
+    environment.etc."${unit}.json".text = settings name o siteIssuer;
     systemd.services.${unit} = {
       description = "Sanitized database copies for developers";
       wantedBy = [ "multi-user.target" ];
@@ -110,15 +112,51 @@ in
         { name, config, ... }:
         let
           o = config.devDataServer;
+          # Whether the provider is one the site runs (`oidc.idp`).
+          siteIdp = o.oidc.issuer == null;
         in
         {
           options.devDataServer = mkOption {
             type = types.nullOr (
               types.submodule {
-                options.hostname = mkOption {
-                  type = types.str;
-                  example = "dev-data.example.com";
-                  description = "Where developers' commands find it, on the app's tunnel.";
+                options = {
+                  hostname = mkOption {
+                    type = types.str;
+                    example = "dev-data.example.com";
+                    description = "Where developers' commands find it, on the app's tunnel.";
+                  };
+                  oidc = {
+                    issuer = mkOption {
+                      type = types.nullOr types.str;
+                      default = null;
+                      example = "https://id.example.com/realms/staff";
+                      description = ''
+                        The OpenID Connect provider that signs developers in: its issuer,
+                        exactly as its discovery document gives it. null = the app's
+                        `oidc.idp`, a sambaDc app of this site, which is then given the
+                        client and its secret.
+                      '';
+                    };
+                    clientId = mkOption {
+                      type = types.str;
+                      default = name;
+                      defaultText = lib.literalExpression "the app's name";
+                      description = "The client's id at the provider: confidential, with the redirect URI https://<hostname>/callback. With `oidc.idp`, always the app's name.";
+                    };
+                    groupsClaim = mkOption {
+                      type = types.str;
+                      default = "groups";
+                      description = "The ID token's claim that lists the user's groups, as strings.";
+                    };
+                    scopes = mkOption {
+                      type = types.listOf types.str;
+                      default = [
+                        "openid"
+                        "profile"
+                      ];
+                      description = "The scopes asked for. Some providers give the groups only for one more.";
+                    };
+                  };
                 };
               }
             );
@@ -132,13 +170,13 @@ in
               cpu = lib.mkDefault 200;
               memoryMB = lib.mkDefault 512;
             };
-            oidc = {
+            oidc = lib.mkIf siteIdp {
               name = lib.mkDefault "Development data";
               redirectUris = [ "https://${o.hostname}/callback" ];
             };
             secrets = {
               oidc-client-secret = {
-                generator = "${config.oidc.idp}-oidc-${name}";
+                generator = if siteIdp then "${config.oidc.idp}-oidc-${name}" else "${name}-oidc";
                 file = "secret";
               };
               bucket-access-key = {
@@ -163,22 +201,45 @@ in
             };
             # The copies are made again each night.
             backup.enable = lib.mkDefault false;
-            module = guestModule name o hostApps.${config.oidc.idp}.sambaDc.authentik.hostname;
+            module = guestModule name o (
+              if siteIdp then
+                "https://${hostApps.${config.oidc.idp}.sambaDc.authentik.hostname}/application/o/${name}/"
+              else
+                null
+            );
           };
         }
       )
     );
   };
 
+  # With the site's own provider the secret is the provider's (modules/kinds/samba-dc.nix).
+  config.cluster.secrets.generators = lib.mapAttrs' (
+    n: _:
+    lib.nameValuePair "${n}-oidc" {
+      share = true;
+      prompts.secret = {
+        description = "${n}: its OpenID Connect client's secret, from the provider";
+        type = "hidden";
+        persist = true;
+      };
+    }
+  ) (lib.filterAttrs (_: a: a.devDataServer.oidc.issuer != null) apps);
+
   config.assertions = lib.concatLists (
     lib.mapAttrsToList (n: a: [
       {
         assertion =
-          a.oidc != null
-          && hostApps ? ${a.oidc.idp}
-          && hostApps.${a.oidc.idp}.sambaDc != null
-          && hostApps.${a.oidc.idp}.sambaDc.authentik.enable;
-        message = "clusterApps.${n}: the devDataServer kind signs people in through oidc.idp, which must name a sambaDc app with authentik.enable.";
+          let
+            inherit (a.devDataServer.oidc) issuer;
+          in
+          if issuer == null then
+            hostApps ? ${a.oidc.idp}
+            && hostApps.${a.oidc.idp}.sambaDc != null
+            && hostApps.${a.oidc.idp}.sambaDc.authentik.enable
+          else
+            lib.hasPrefix "https://" issuer && a.oidc == null;
+        message = "clusterApps.${n}: the devDataServer kind needs one OpenID Connect provider: devDataServer.oidc.issuer, an https:// address, or oidc.idp, a sambaDc app of this site.";
       }
       {
         assertion = a.preview.slots == 0;

@@ -83,7 +83,7 @@ let
           ) != null;
     }
     {
-      name = "authentik has the client and lets everyone through to the service, which decides";
+      name = "the site's own provider has the client and lets everyone through to the service, which decides";
       ok =
         let
           client = c.containers.demo-idm.config.services.samba-dc.authentik.oidcApplications.demo-dev-data;
@@ -92,6 +92,66 @@ let
         && client.allowGroups == [ ]
         && settings.issuer == "https://auth.example.com/application/o/demo-dev-data/"
         && settings.client_id == "demo-dev-data";
+    }
+    {
+      name = "or any other provider, by its issuer, with a client secret that is asked for";
+      ok =
+        let
+          other = extended [
+            groups
+            {
+              clusterApps.demo-dev-data = {
+                devDataServer = {
+                  hostname = "dev-data.example.com";
+                  oidc = {
+                    issuer = "https://id.example.com/realms/staff";
+                    clientId = "copies";
+                    groupsClaim = "roles";
+                    scopes = [
+                      "openid"
+                      "roles"
+                    ];
+                  };
+                };
+                tunnel.id = "00000000-0000-4000-8000-000000000009";
+              };
+            }
+          ];
+          said = builtins.fromJSON (
+            builtins.unsafeDiscardStringContext
+              other.containers.demo-dev-data.config.environment.etc."dev-data-server.json".text
+          );
+        in
+        said.issuer == "https://id.example.com/realms/staff"
+        && said.client_id == "copies"
+        && said.groups_claim == "roles"
+        &&
+          said.scopes == [
+            "openid"
+            "roles"
+          ]
+        && other.clusterApps.demo-dev-data.secrets.oidc-client-secret.generator == "demo-dev-data-oidc"
+        && other.cluster.secrets.generators.demo-dev-data-oidc.prompts ? secret
+        && !(c.cluster.secrets.generators ? demo-dev-data-oidc)
+        && !(other.containers.demo-idm.config.services.samba-dc.authentik.oidcApplications ? demo-dev-data)
+        # Only that the fixture has none of these secrets.
+        && lib.all (lib.hasInfix "have no generated value") (refusals other);
+    }
+    {
+      name = "refused: two providers, and one that is not https";
+      ok =
+        refuses [
+          server
+          { clusterApps.demo-dev-data.devDataServer.oidc.issuer = "https://id.example.com"; }
+        ] "needs one OpenID Connect provider"
+        && refuses [
+          {
+            clusterApps.demo-dev-data.devDataServer = {
+              hostname = "dev-data.example.com";
+              oidc.issuer = "http://id.example.com";
+            };
+          }
+        ] "needs one OpenID Connect provider";
     }
     {
       name = "the service has its secrets as credentials, and none is in its settings";

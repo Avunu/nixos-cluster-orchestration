@@ -166,10 +166,9 @@ in
               ];
               description = ''
                 Who may download a sanitized copy of the app's database: the members of any
-                of these authentik groups, by name. The directory's groups are among them;
-                one for people outside the directory is made in authentik. Naming a group
-                is what has a copy made each night, where the site has a `devDataServer`
-                app (docs/reference/kinds.md, "Development data").
+                of these groups, by the names the identity provider gives them in the ID
+                token. Naming a group is what has a copy made each night, where the site
+                has a `devDataServer` app (docs/reference/kinds.md, "Development data").
               '';
             };
             database = mkOption {

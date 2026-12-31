@@ -100,9 +100,7 @@ let
     builtins.toJSON {
       listen_port = 8480;
       url = "https://dev-data.example.com";
-      issuer = "";
-      authorize_url = "";
-      token_url = "";
+      issuer = "https://id.example.com/";
       client_id = "dev-data";
       client_secret_file = "/run/secrets/s3-secret";
       identity_file = "${pkgs.writeText "identity" keys.identity}";

@@ -34,7 +34,7 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 | `autocraft` | `hostname`, `homeOwner`, `operators`, `trackedRepos`, `defaultSwitches`, `repoSwitches`, `pipeline`, `mention`, `settings`, `package`, `jev`, `pods`, `repoStatus` | An [AutoCraft](https://github.com/Avunu/autocraft-nix) server ([AutoCraft](#autocraft)): triage and review of a GitHub organization's issues and pull requests, with autocraft-nix's dashboard, runner and periodic sync over SQLite in the app's dataset, the tunnel to the dashboard on the container's loopback, a generated session key and the GitHub App's values as asked-for secrets, review only by default, no preview, and optionally a repo status page behind Cloudflare Access. |
 | `asterisk` | `hostname`, `trunk`, `ringGroups`, `record`, `countryCode`, `international`, `emergencyNumbers`, `maxOutboundCalls`, `ringSeconds`, `rtpPorts`, `dialplan`, `acmeEmail`, `package`, with `oidc.idp` | A [telephone system](#telephones) for the directory's users, on Asterisk, with public addresses of its own: an extension and a voicemail box per user who declares one, a SIP trunk, and a read-only API for voicemail, recordings and the call log. No preview. |
 | `vaultwarden` | `hostname`, `config`, with `oidc.idp` | A [password manager](#passwords) for the directory's users: nixpkgs' Vaultwarden on the tunnel, single sign-on the only way in, SQLite in the app's dataset, no preview. |
-| `devDataServer` | `hostname`, with `oidc.idp` | [Development data](#development-data): the service that hands an app's developers its sanitized database copies, on the tunnel, signed in through authentik. No state, no preview. One per site. |
+| `devDataServer` | `hostname`, `oidc`, or with `oidc.idp` | [Development data](#development-data): the service that hands an app's developers its sanitized database copies, on the tunnel, signed in through any OpenID Connect provider. No state, no preview. One per site. |
 | `githubRunner` | `repository`, `runners`, `labels`, `cacheGB`, `builds` | [GitHub Actions runners](#github-runners) for one repository, so that the site gates its own merges: one job at a time, each on a fresh registration, building through the node's Nix daemon under a CPU and memory limit. No tunnel, state or preview. |
 | `stalwart` | `hostname`, `domains`, `delivery`, `direct`, `plan`, `package`, `cliPackage` | A [Stalwart](https://stalw.art) 1.x mail server ([Mail](#mail)): its settings applied from a declarative plan before each start, its database in the app's dataset, mail in through the Cloudflare email relay and out through Cloudflare's SMTP endpoint, or both directly on public addresses of its own, no preview. |
 
@@ -425,10 +425,14 @@ A developer gets last night's production database without anyone's real data in 
 # apps/dev-data.nix
 { ... }:
 {
-  devDataServer.hostname = "dev-data.example.com";
-  oidc.idp = "idm";                        # no allowGroups: see below
+  devDataServer = {
+    hostname = "dev-data.example.com";
+    oidc.issuer = "https://id.example.com/realms/staff";
+  };
 }
 ```
+
+Any OpenID Connect provider will do that has a discovery document and puts the user's groups in the ID token. Register a confidential client there with the redirect URI `https://dev-data.example.com/callback`. Its id is the app's name, or `oidc.clientId`, and `avc secrets provision` asks for its secret (`<app>-oidc/secret`). Where the groups are in another claim than `groups`, or need a scope of their own, set `oidc.groupsClaim` and `oidc.scopes`. A site that runs its own provider with the `sambaDc` kind sets the app's `oidc.idp` to that app instead of an issuer, and the client and its secret are made for it.
 
 And on each app whose data its developers may have, who they are:
 
@@ -441,8 +445,8 @@ In the project's dev shell, `odoo db pull` does the rest (odoo-nix's `odoo-nix.d
 - **How a copy is made.** After the app's nightly backup, the node that made it restores the dump into a throwaway PostgreSQL, neutralizes it and runs `odoo db sanitize`, by the rules in the project's modules. That runs as a user of its own with no network, no secret and no view of the node, since it is the app's code over real data. The rules need odoo-nix 4.3 or later, which this library's is; a project that does not follow `cluster/odoo-nix` brings its own. Only the `odoo` kind has a sanitizer; `devData.groups` on another is refused.
 - **When it refuses.** The sanitizer fails if a real value is left in what the rules keep. Nothing is uploaded, the copies from before stay, and the backup is marked partial (`BackupPartial`), its snapshot written all the same. `journalctl -u cluster-backup-<app>` names the column, not the value.
 - **Where it is.** In the bucket `<prefix>-dev-data`, one folder per app, 14 days, encrypted with age to `dev-data-key`, whose identity is given to the service alone. `avc cloud apply` makes the bucket and its key pair.
-- **Who gets it.** The service reads the groups in the ID token authentik gives it: a member of any of `devData.groups` may download that app's copies. Taking them out of the group is all there is to revoking it. A session lasts 15 minutes. Each download is in the app's log with the user, the app and the copy.
-- **People outside the directory** get an account made in authentik, with a passkey, and a group made in authentik too (`dev-shop-external`): a group that comes from the directory has the directory's members and no others. For the same reason `oidc.allowGroups` stays empty on this app: it can name only the directory's groups, and would lock them out.
+- **Who gets it.** The service reads the groups in the ID token: a member of any of `devData.groups` may download that app's copies. Someone taken out of the group is refused at their next sign-in, and a session they already have ends within 15 minutes. Each download is in the app's log with the user, the app and the copy.
+- **Developers from outside** need an account at the provider and a place in one of the groups, and nothing else. If the provider copies its groups from a directory, make outsiders a group of their own at the provider (`dev-shop-external`): a copied group has the directory's members and no others. With `oidc.idp`, leave `oidc.allowGroups` empty for the same reason: it can name only the directory's groups, and would lock them out.
 - **Turning it off.** Without `devData.groups` no copy is made, and nothing deletes the last ones: `rclone delete` the app's folder.
 
 `checks.dev-data` checks the wiring. `checks.dev-data-vm` makes a copy in a VM, tries the sandbox from inside, and reads the copy back with the service's own code.
