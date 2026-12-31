@@ -89,6 +89,13 @@
       url = "github:Avunu/odoo-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # nix-devops provides the service that hands out sanitized database copies
+    # (lib.devData.server), for the devDataServer kind.
+    nix-devops = {
+      url = "github:Avunu/nix-devops/release";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+    };
     # rakazo-nix provides the services.rakazo.server NixOS module (nixosModules.server) and
     # builds the Rakazo server itself, so the rakazo kind takes no package from a project.
     #
@@ -224,6 +231,9 @@
         # Telephones and a password manager for the directory's users.
         asterisk = ./modules/kinds/asterisk.nix;
         vaultwarden = ./modules/kinds/vaultwarden.nix;
+        # A sanitized database copy each night, and the service developers get it from.
+        devData = ./modules/dev-data.nix;
+        devDataServer = ./modules/kinds/dev-data-server.nix;
         # GitHub Actions runners, so that the site gates its own merges.
         githubRunner = ./modules/kinds/github-runner.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;
@@ -795,6 +805,25 @@
               inherit pkgs;
               lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
+          # The development copies' wiring on the fixture node1; and in a VM, a backup, the
+          # copy made from it in its sandbox, and nix-devops's service reading that.
+          checks.dev-data = detach (
+            _:
+            import ./tests/dev-data.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+          checks.dev-data-vm = detach (
+            _:
+            import ./tests/dev-data-vm.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nixDevops = inputs.nix-devops;
             }
           );
 
