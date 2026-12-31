@@ -474,11 +474,11 @@
         "rust-overlay": "rust-overlay_6"
       },
       "locked": {
-        "lastModified": 1797288387,
-        "narHash": "sha256-/U6k3aKVBb4/ah7Hb0+jHLcFK/TQkQV45ccP/P0Gxi4=",
+        "lastModified": 1797789540,
+        "narHash": "sha256-46DN3yYGmD2Sx/QRsjlv4n2MultF+VX9iyLMO2sYwbc=",
         "owner": "cachix",
         "repo": "devenv",
-        "rev": "f3e5d2103b6fb9334969f87dcb36c9b475bcf49e",
+        "rev": "bed5c4229ed8f4ebd6b25647ad63615b0de33f23",
         "type": "github"
       },
       "original": {
@@ -1656,11 +1656,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797866554,
-        "narHash": "sha256-xcyIVSU84AVtaDZVdwW7EP3nHjduM7edQvtFaRroz6k=",
+        "lastModified": 1798485229,
+        "narHash": "sha256-4MrXRuURfJwlhiN1W2gV4g/ZP5QnBNKy79SKV5vPueA=",
         "owner": "Avunu",
         "repo": "nix-devops",
-        "rev": "dd62474cbbc6c38f528fbd97975226d65bf7ea52",
+        "rev": "d4bc84c8ae485bc7d73e8bff23e8c00fe0e341a9",
         "type": "github"
       },
       "original": {
@@ -3250,11 +3250,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798500203,
-        "narHash": "sha256-D93IfGrxmtADb+vkPjirtZQyMYRItGXmVOnw2y9xO50=",
+        "lastModified": 1798611993,
+        "narHash": "sha256-qleJFXzWKnpzWw8aE5i7ndqgybE8348ttBhtnzbUri8=",
         "owner": "Avunu",
         "repo": "samba-nix",
-        "rev": "cc91fc2448fb4cba4b03c6e181e1ebcd3bda28cc",
+        "rev": "71919de9de8dc50a2daa05f45086956a61cc1e0b",
         "type": "github"
       },
       "original": {
