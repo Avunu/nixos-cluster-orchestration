@@ -24,7 +24,7 @@ An app is one file in `appsDir`, named after the app. It is a function of `{ inp
 
 | Kind | Parameters | What it derives |
 | --- | --- | --- |
-| `odoo` | `package`, `hostname`, `workers`, `maxCronThreads`, `serverWideModules` | Odoo and nginx on a socket, local PostgreSQL, the filestore on JuiceFS, an admin password var. |
+| `odoo` | `package`, `hostname`, `dbName` or [`databases`](#several-odoo-databases), `workers`, `maxCronThreads`, `serverWideModules` | Odoo and nginx on a socket, local PostgreSQL, the filestore on JuiceFS, an admin password var. |
 | `frappe` | `package`, `site`, `webThreads`, `settings` | A bench, local MariaDB and Redis (both in the app's dataset, which follows it), the site directory on JuiceFS, its secrets. |
 | `sambaDc` | `realm`, `netbiosName`, `hostName`, `privateIp4`, `upnSuffix`, `server`, `pkinit`, `authentik` | The [directory](#the-directory): a Samba Active Directory domain controller from [samba-nix](https://github.com/Avunu/samba-nix), at a private address reachable only over WARP, with its own CA for LDAPS, optional sign-in with YubiKeys alone (PKINIT, each key attested and made on the card), and optional authentik as the web sign-in and OIDC provider. |
 | `grafana` | `hostname`, `loginName`, `adminGroup`, `editorGroup`, with `oidc.idp` | Grafana on whichever node Nomad picks, signed in through an identity provider's authentik, reaching Loki and Prometheus through `network.hostAccess`. |
@@ -484,6 +484,34 @@ The `sambaDc` kind is the site's directory: a Samba Active Directory domain cont
 - **Health.** Every node checks the DCs it runs every 15 minutes: the DC's KDC and LDAP server are running, and authentik answers ready. `SambaDCDown`, `AuthentikDown`, `SambaDCHealthStale` and `SambaDCHealthNeverRan` alert on it.
 
 `checks.samba-dc` checks the wiring. `checks.samba-dc-container` runs the fixture's directory in a NixOS container: the domain provisions under nspawn, the Administrator gets a ticket and LDAPS presents a certificate valid for the DC's name, the user has her UPN, her card's certificate (signed for a stand-in card's attested key, under a test attestation root in place of Yubico's) maps to her and gets her a ticket by her login and by her email address, authentik syncs the declared user and group and has Grafana's application, the health check and the backup's export work from the host, and a restart keeps the provisioned domain. Not tested: a real YubiKey, which `avc idp enrol` drives with `ykman`.
+
+## Several Odoo databases
+
+One `odoo` app can serve several separate databases from its one codebase, at its one hostname: each with its own users, modules, data and filestore, chosen on the sign-in screen ([odoo-nix](https://github.com/Avunu/odoo-nix/blob/main/docs/production/multiple-databases.md) says what they share).
+
+```json
+{
+  "source": { "url": "git+https://github.com/OWNER/odoo-group.git?ref=main&submodules=1" },
+  "odoo": {
+    "hostname": "erp.group.example",
+    "databases": {
+      "acme": {},
+      "globex": { "modules": ["sale_management", "crm"] }
+    }
+  },
+  "tunnel": { "id": "00000000-0000-4000-8000-000000000000" }
+}
+```
+
+- **Declare to provision.** A new name is created on the next deploy, with `base` and its `modules`. Its `admin` password is the app's generated `<app>-initial` secret: run `avc secrets provision` when the app first takes `databases`, and change the password after signing in.
+- **Removing a name** stops serving it. The database stays in the app's PostgreSQL, and in its backups, until you drop it.
+- **Instead of `dbName`.** An app that has one database keeps it by listing its name, and adds others beside it.
+- **Deploys** migrate all of them or none: one failure restores the rest, and the app goes back to the version it ran.
+- **Backups** already take every database in the container, each to its own dump.
+- **Previews** neutralize every database in their copy.
+- **The database manager** stays off the public side: only the selector is served.
+- **Browser tests** have to open `/web/login?db=<name>`.
+- **Size** `workers` and `resources` for all of them together.
 
 ## Browser tests
 

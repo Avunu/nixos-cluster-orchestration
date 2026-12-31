@@ -10,6 +10,11 @@
 # The database is not initialised (autoInit stays off): it is restored once
 # from the development instance after the first start -- docs/reference/kinds.md, "Adding an
 # app". Deploys migrate it (odoo-nix's odoo-migrate, changed modules only).
+#
+# With `databases`, one app serves several separate databases, chosen on the sign-in
+# screen: each is provisioned when first declared (with a generated admin password),
+# and a deploy migrates all of them or none (docs/reference/kinds.md, "Several
+# databases").
 {
   inputs,
   lib,
@@ -19,6 +24,19 @@
 }:
 let
   inherit (lib) mkOption types;
+
+  # A generated password, one value for the fleet, so it follows the app to any node.
+  password = file: {
+    share = true;
+    files.${file} = { };
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.openssl
+    ];
+    script = ''
+      openssl rand -base64 30 | tr -d '\n=/+' > "$out/${file}"
+    '';
+  };
 
   odooType = types.submodule {
     options = {
@@ -34,6 +52,29 @@ let
         type = types.nullOr types.str;
         default = null;
         description = "The one database Odoo serves (no manager listing). null = the app's name.";
+      };
+      databases = mkOption {
+        type = types.nullOr (
+          types.attrsOf (
+            types.submodule {
+              options.modules = mkOption {
+                type = types.nullOr (types.listOf types.str);
+                default = null;
+                description = "What provisioning this database installs besides base. null: <stateDir>/modules.txt, if a deployment writes one.";
+              };
+            }
+          )
+        );
+        default = null;
+        example = {
+          acme = { };
+          globex.modules = [ "sale_management" ];
+        };
+        description = ''
+          Several separate databases served by this app, instead of dbName, each
+          provisioned when first declared and offered on the sign-in screen
+          (services.odoo-nix.databases).
+        '';
       };
       workers = mkOption {
         type = types.int;
@@ -75,6 +116,8 @@ in
           pv = config.preview;
           isPreview = pv.of != null;
           dbName = if o.dbName != null then o.dbName else pv.base;
+          multi = o.databases != null;
+          neutralize = "${o.package}/bin/odoo neutralize -d";
         in
         {
           options.odoo = mkOption {
@@ -102,20 +145,47 @@ in
                       set -eu
                       marker=/var/lib/odoo/.preview-neutralized
                       [ -e "$marker" ] && exit 0
-                      ${o.package}/bin/odoo neutralize -d ${lib.escapeShellArg dbName}
+                      ${
+                        if multi then
+                          ''
+                            # Every database the copy holds, not only the declared ones:
+                            # one dropped from the list is still a copy of production's.
+                            # A database this preview adds is not here yet, and is
+                            # provisioned after, with nothing of production's in it. Any
+                            # failed query stops the preview.
+                            query() { psql -XtAc "$2" -d "$1"; }
+                            names=$(query postgres "select datname from pg_database where not datistemplate and datname <> 'postgres'")
+                            for db in $names; do
+                              schema=$(query "$db" "select to_regclass('ir_module_module') is not null")
+                              if [ "$schema" = t ]; then ${neutralize} "$db"; fi
+                            done
+                          ''
+                        else
+                          "${neutralize} ${lib.escapeShellArg dbName}"
+                      }
                       ${pkgs.coreutils}/bin/touch "$marker"
                     '')
                   ];
                 }
               ))
+              # Absent, not empty, on a single-database app: an odoo-nix
+              # release before `databases` has no such option.
+              (lib.optionalAttrs multi {
+                services.odoo-nix = {
+                  inherit (o) databases;
+                  initialPasswordFile = "/run/secrets/initial-passwd";
+                };
+              })
               {
                 imports = [ inputs.odoo-nix.nixosModules.default ];
                 services.odoo-nix = {
                   enable = true;
                   inherit (o) package workers maxCronThreads;
-                  inherit dbName;
+                  dbName = if multi then null else dbName;
                   # Pinned database, no manager listing; the master password
                   # still guards backup/restore/drop through the manager.
+                  # With `databases`, odoo-nix switches list_db on for the
+                  # selector and refuses the rest of the manager at nginx.
                   listDb = false;
                   withoutDemo = true;
                   database.createLocally = true;
@@ -173,6 +243,10 @@ in
               generator = pv.base;
               file = "admin-passwd";
             };
+            secrets.initial-passwd = lib.mkIf multi {
+              generator = "${pv.base}-initial";
+              file = "initial-passwd";
+            };
 
             # Conditions on the leaves, not on `tunnel`: a condition on the
             # whole option would need tunnel.id to decide tunnel.id.
@@ -195,15 +269,16 @@ in
   # The database manager's master password. Not a database password: the
   # local PostgreSQL uses socket peer auth, so there is none. share = true:
   # one value for the fleet, so it follows the app to any node.
-  config.cluster.secrets.generators = lib.mapAttrs (_: _: {
-    share = true;
-    files.admin-passwd = { };
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.openssl
-    ];
-    script = ''
-      openssl rand -base64 30 | tr -d '\n=/+' > "$out/admin-passwd"
-    '';
+  config.cluster.secrets.generators =
+    lib.mapAttrs (_: _: password "admin-passwd") apps
+    # The `admin` password of a database provisioned from `databases`, so that
+    # none is ever public as admin/admin.
+    // lib.mapAttrs' (n: _: lib.nameValuePair "${n}-initial" (password "initial-passwd")) (
+      lib.filterAttrs (_: a: a.odoo.databases != null) apps
+    );
+
+  config.assertions = lib.mapAttrsToList (n: a: {
+    assertion = a.odoo.databases == null || (a.odoo.dbName == null && a.odoo.databases != { });
+    message = "clusterApps.${n}.odoo: set dbName (one database) or a non-empty databases (several), not both.";
   }) apps;
 }
