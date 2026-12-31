@@ -157,6 +157,22 @@ in
             ];
             # `odoo db migrate --rollback` restores its pre-migrate snapshot before it exits
             # with an error (odoo-nix, services.odoo-nix.migrate).
+            # A development copy (modules/dev-data.nix): switched off as a preview's is, then
+            # the real values out (odoo-nix, "Fork and sanitize a database"), by the rules of
+            # the modules this package has.
+            devData = {
+              database = dbName;
+              sanitize = ''
+                cat > odoo.conf <<EOF
+                [options]
+                addons_path = ${o.package.passthru.addonsPath "${o.package}"}
+                data_dir = $PWD/data-dir
+                EOF
+                export ODOO_RC=$PWD/odoo.conf
+                ${o.package}/bin/odoo neutralize -d ${lib.escapeShellArg dbName}
+                ${o.package}/bin/odoo db sanitize ${lib.escapeShellArg dbName} --yes
+              '';
+            };
             revertOnFailed = lib.optional (!isPreview) "odoo-migrate.service";
             e2eSupported = true;
 

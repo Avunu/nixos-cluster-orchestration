@@ -45,7 +45,7 @@ updates:
     cooldown:
       default-days: 7
       # Our own releases (their `release` branches): proposed at the next run.
-      exclude: ["samba-nix", "nixos-common"]
+      exclude: ["samba-nix", "nixos-common", "nix-devops"]
     labels:
       - dependencies
     commit-message:

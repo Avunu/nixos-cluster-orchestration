@@ -17,5 +17,6 @@ net
   inherit githubRepos;
   appSources = import ./app-sources.nix { inherit lib githubRepos; };
   wordpress = import ./wordpress.nix { inherit lib; };
+  devData = import ./dev-data.nix { inherit lib; };
   projectInputs = import ./project-inputs.nix { inherit lib; };
 }

@@ -1571,6 +1571,30 @@
     "nix-devops_3": {
       "inputs": {
         "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798691228,
+        "narHash": "sha256-S3gTQsCV+AhaF/ID+7Q1zU/mAvPn8F2Qcm3EhefJTQs=",
+        "owner": "Avunu",
+        "repo": "nix-devops",
+        "rev": "c658b265825d81923f407ebc6dad9381da32d849",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Avunu",
+        "ref": "release",
+        "repo": "nix-devops",
+        "type": "github"
+      }
+    },
+    "nix-devops_4": {
+      "inputs": {
+        "flake-parts": [
           "nixos-common",
           "flake-parts"
         ],
@@ -1594,49 +1618,23 @@
         "type": "github"
       }
     },
-    "nix-devops_4": {
-      "inputs": {
-        "flake-parts": [
-          "odoo-nix",
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "odoo-nix",
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1798296853,
-        "narHash": "sha256-W4wanMT1iJNnapP5n5cVCEsXD7CETNiVCdXdBaW6Hy8=",
-        "owner": "Avunu",
-        "repo": "nix-devops",
-        "rev": "7d98f12bf53cd512b67f7598e0276d390bcd5258",
-        "type": "github"
-      },
-      "original": {
-        "owner": "Avunu",
-        "ref": "release",
-        "repo": "nix-devops",
-        "type": "github"
-      }
-    },
     "nix-devops_5": {
       "inputs": {
         "flake-parts": [
-          "rakazo-nix",
+          "odoo-nix",
           "flake-parts"
         ],
         "nixpkgs": [
-          "rakazo-nix",
+          "odoo-nix",
           "nixpkgs"
         ]
       },
       "locked": {
-        "lastModified": 1797866554,
-        "narHash": "sha256-xcyIVSU84AVtaDZVdwW7EP3nHjduM7edQvtFaRroz6k=",
+        "lastModified": 1798576986,
+        "narHash": "sha256-ACzFTUSxP9sGhOmUOjEu1D5/FQt7zbTWJXnkPkfyjQ4=",
         "owner": "Avunu",
         "repo": "nix-devops",
-        "rev": "dd62474cbbc6c38f528fbd97975226d65bf7ea52",
+        "rev": "b4074c9fe327f8cc6024a35f87de6a25e7338e43",
         "type": "github"
       },
       "original": {
@@ -1649,11 +1647,11 @@
     "nix-devops_6": {
       "inputs": {
         "flake-parts": [
-          "samba-nix",
+          "rakazo-nix",
           "flake-parts"
         ],
         "nixpkgs": [
-          "samba-nix",
+          "rakazo-nix",
           "nixpkgs"
         ]
       },
@@ -1673,6 +1671,32 @@
       }
     },
     "nix-devops_7": {
+      "inputs": {
+        "flake-parts": [
+          "samba-nix",
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "samba-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797866554,
+        "narHash": "sha256-xcyIVSU84AVtaDZVdwW7EP3nHjduM7edQvtFaRroz6k=",
+        "owner": "Avunu",
+        "repo": "nix-devops",
+        "rev": "dd62474cbbc6c38f528fbd97975226d65bf7ea52",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Avunu",
+        "ref": "release",
+        "repo": "nix-devops",
+        "type": "github"
+      }
+    },
+    "nix-devops_8": {
       "inputs": {
         "flake-parts": [
           "wordpress-nix",
@@ -2168,7 +2192,7 @@
         "disko": "disko",
         "flake-parts": "flake-parts_4",
         "lanzaboote": "lanzaboote",
-        "nix-devops": "nix-devops_3",
+        "nix-devops": "nix-devops_4",
         "nixpkgs": "nixpkgs_3"
       },
       "locked": {
@@ -2648,7 +2672,7 @@
         "agenix-shell": "agenix-shell_2",
         "devenv": "devenv_2",
         "flake-parts": "flake-parts_6",
-        "nix-devops": "nix-devops_4",
+        "nix-devops": "nix-devops_5",
         "nix2container": "nix2container_2",
         "nixpkgs": [
           "nixpkgs"
@@ -2664,11 +2688,11 @@
         "uv2nix": "uv2nix_3"
       },
       "locked": {
-        "lastModified": 1798321892,
-        "narHash": "sha256-4x91oSK6MOIzYZiHe9iE0bzoeVDKTQA4hJ4fqW4I+xY=",
+        "lastModified": 1798673289,
+        "narHash": "sha256-0dDkcnJBUjByzeS1zFfW+JiESX6bTVXzCSljPaPx54g=",
         "owner": "Avunu",
         "repo": "odoo-nix",
-        "rev": "87c39fd816fe2426f872468cc7a40d5d72b767e0",
+        "rev": "f91775eb440e99fdee6590af20545e29f51ab877",
         "type": "github"
       },
       "original": {
@@ -3001,7 +3025,7 @@
         "flake-parts": [
           "flake-parts"
         ],
-        "nix-devops": "nix-devops_5",
+        "nix-devops": "nix-devops_6",
         "nixos-common": "nixos-common_3",
         "nixpkgs": [
           "nixpkgs"
@@ -3043,6 +3067,7 @@
           "nixos-common",
           "lanzaboote"
         ],
+        "nix-devops": "nix-devops_3",
         "nixos-common": "nixos-common",
         "nixos-install-helper": "nixos-install-helper",
         "nixpkgs": [
@@ -3219,7 +3244,7 @@
         "flake-parts": [
           "flake-parts"
         ],
-        "nix-devops": "nix-devops_6",
+        "nix-devops": "nix-devops_7",
         "nixpkgs": [
           "nixpkgs"
         ]
@@ -3552,7 +3577,7 @@
         "devenv": "devenv_5",
         "flake-parts": "flake-parts_10",
         "flake-utils": "flake-utils_2",
-        "nix-devops": "nix-devops_7",
+        "nix-devops": "nix-devops_8",
         "nixpkgs": [
           "nixpkgs"
         ]
