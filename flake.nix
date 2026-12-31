@@ -117,7 +117,8 @@
     # Avunu/nix-hardening's NixOS module, imported on every node: DISA's rules as options a
     # node checks itself against. Off here; a site turns them on with its organization's
     # choices (checks.hardening).
-    # Pinned to a commit: `nix flake update` leaves it where it is.
+    # Pinned to a commit, so a change to a rule reaches nodes only through a pull request
+    # here. A site reads its choices with this same pin: `follows = "cluster/nix-hardening"`.
     nix-hardening = {
       url = "github:Avunu/nix-hardening/aee5bbd38d2aeae82310f168c92166b4088aa4f2";
       inputs.nixpkgs.follows = "nixpkgs";

@@ -51,7 +51,18 @@ let
       ];
     };
 
-    testAHostFileAddingAWeakCipherIsRefused = {
+    testAReportedRuleStillBuilds = {
+      expr = refusals (site [
+        choices
+        {
+          hardening.rules.V-268089.level = lib.mkForce "report";
+          services.openssh.settings.Ciphers = lib.mkForce [ "3des-cbc" ];
+        }
+      ]);
+      expected = [ ];
+    };
+
+    testAHostFileSettingAWeakCipherIsRefused = {
       expr = refusals (site [
         choices
         { services.openssh.settings.Ciphers = lib.mkForce [ "3des-cbc" ]; }
