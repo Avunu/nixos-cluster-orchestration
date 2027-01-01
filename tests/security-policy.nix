@@ -466,11 +466,13 @@ let
                       {
                         boot.kernelPackages = lib.mkForce pkgs.linuxPackages_6_12;
                       };
-                    # A kernel rebuilds its modules and the initrd that carries them.
+                    # A kernel rebuilds its modules and the initrd that carries them. The command
+                    # line is NixOS' zswap: it names the allocator only to a kernel before 6.18.
                     keys = [
                       "initrd"
                       "kernel"
                       "kernelModules"
+                      "kernelParams"
                     ];
                   }
                   {
