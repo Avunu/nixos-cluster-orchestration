@@ -296,5 +296,10 @@ in
   config.assertions = lib.mapAttrsToList (n: a: {
     assertion = a.odoo.databases == null || (a.odoo.dbName == null && a.odoo.databases != { });
     message = "clusterApps.${n}.odoo: set dbName (one database) or a non-empty databases (several), not both.";
+  }) apps
+  # A development copy is of one database (modules/dev-data.nix).
+  ++ lib.mapAttrsToList (n: a: {
+    assertion = a.odoo.databases == null || a.devData.groups == [ ];
+    message = "clusterApps.${n}: devData.groups copies one database, and this app serves several (odoo.databases): leave one of the two unset.";
   }) apps;
 }

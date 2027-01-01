@@ -544,6 +544,7 @@ One `odoo` app can serve several separate databases from its one codebase, at it
 - **Deploys** migrate all of them or none: one failure restores the rest, and the app goes back to the version it ran.
 - **Backups** already take every database in the container, each to its own dump.
 - **Previews** neutralize every database in their copy.
+- **Development copies** ([Development data](#development-data)) are of one database, so `devData.groups` is refused beside `databases`.
 - **The database manager** stays off the public side: only the selector is served.
 - **Browser tests** have to open `/web/login?db=<name>`.
 - **Size** `workers` and `resources` for all of them together.

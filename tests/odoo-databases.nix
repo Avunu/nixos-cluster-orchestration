@@ -41,6 +41,7 @@ let
   neutralize = (lib.head slotGuest.systemd.services.odoo-migrate.serviceConfig.ExecStartPre).text;
 
   both = withDatabases { clusterApps.demo-odoo.odoo.dbName = "acme"; };
+  copied = withDatabases { clusterApps.demo-odoo.devData.groups = [ "dev-demo" ]; };
 
   checks = [
     {
@@ -73,6 +74,10 @@ let
     {
       name = "dbName beside databases is refused";
       ok = lib.any (a: !a.assertion && lib.hasInfix "not both" a.message) both.assertions;
+    }
+    {
+      name = "development copies beside databases are refused";
+      ok = lib.any (a: !a.assertion && lib.hasInfix "copies one database" a.message) copied.assertions;
     }
     {
       name = "an app without databases is unchanged";
