@@ -24,7 +24,8 @@ from pathlib import Path
 
 from avc.flows import workers
 
-code, spec = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text())
+code, accounts = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text())
+spec = accounts["default"]["workers"]
 env = dict(os.environ, WRANGLER_SEND_METRICS="false", CI="1", NO_COLOR="1")
 SECRET = os.urandom(16).hex()
 
@@ -38,7 +39,7 @@ def ask(url: str, data: bytes | None = None, headers: dict[str, str] | None = No
 
 
 @contextmanager
-def running(key: str, port: int, secrets: dict[str, str]):
+def running(key: str, port: int, secrets: dict[str, str], spec: dict = spec):
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "tenants.json").write_text(json.dumps(spec[key]["tenants"]))
@@ -72,22 +73,28 @@ def running(key: str, port: int, secrets: dict[str, str]):
             p.wait()
 
 
-relay = spec["emailRelay"]
-slug = next(t["slug"] for t in relay["tenants"] if t["platform"] == "wordpress")
-with running("emailRelay", 8791, {name: json.dumps({"secret": SECRET}) for name in relay["secrets"]}) as url:
+def check_relay(spec: dict, port: int) -> None:
+    row = next(t["slug"] for t in spec["emailRelay"]["tenants"] if t["platform"] == "wordpress")
+    with running("emailRelay", port, {workers.secret_name(row): json.dumps({"secret": SECRET})}, spec) as url:
 
-    def verify(secret: str) -> int:
-        # The relay's outbound contract (Avunu/cloudflare-email, docs/reference/outbound-contract.md).
-        at, message = str(int(time.time())), "0123456789abcdef"
-        signed = hmac.new(secret.encode(), f"send.{at}.{message}.".encode(), hashlib.sha256).hexdigest()
-        return ask(
-            f"{url}/send/{slug}/verify",
-            b"",
-            {"X-Email-Relay-Id": message, "X-Email-Relay-Timestamp": at, "X-Email-Relay-Signature": f"v1={signed}"},
-        )[0]
+        def verify(secret: str) -> int:
+            # The relay's outbound contract (Avunu/cloudflare-email, docs/reference/outbound-contract.md).
+            at, message = str(int(time.time())), "0123456789abcdef"
+            signed = hmac.new(secret.encode(), f"send.{at}.{message}.".encode(), hashlib.sha256).hexdigest()
+            return ask(
+                f"{url}/send/{row}/verify",
+                b"",
+                {"X-Email-Relay-Id": message, "X-Email-Relay-Timestamp": at, "X-Email-Relay-Signature": f"v1={signed}"},
+            )[0]
 
-    assert verify(SECRET) == 200, "the app's own secret is refused"
-    assert verify(os.urandom(16).hex()) == 401, "another secret is accepted"
+        assert verify(SECRET) == 200, "the app's own secret is refused"
+        assert verify(os.urandom(16).hex()) == 401, "another secret is accepted"
+
+
+check_relay(spec, 8791)
+# A client's account, where the relay has no bucket.
+assert not accounts["client"]["workers"]["emailRelay"]["config"]["r2_buckets"]
+check_relay(accounts["client"]["workers"], 8793)
 
 auth = spec["signIn"]
 client = auth["tenants"][0]

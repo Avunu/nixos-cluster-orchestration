@@ -186,6 +186,21 @@
           }
         ];
       };
+      # A client's own account, with a relay that only sends: nothing of it in R2.
+      accounts.client = {
+        accountId = "11111111111111111111111111111111";
+        emailRelay = {
+          hostname = "email-relay.client.example";
+          bucket = null;
+          tenants = [
+            {
+              slug = "their-shop";
+              platform = "wordpress";
+              sendDomains = [ "client.example" ];
+            }
+          ];
+        };
+      };
     };
   };
 

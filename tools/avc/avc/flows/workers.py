@@ -7,6 +7,14 @@ is the library's `cluster-workers` package, and so is the wrangler that deploys 
     avc workers plan      what would change, and nothing done
     avc workers deploy    the same, then done
 
+`topology.cloud.workers.accounts` puts Workers in other Cloudflare accounts as well, each with
+its own token; `--account` keeps to one of them (`default` is the topology's own).
+
+A Worker that is there is used, and one that is not is made. Before one is made, the account
+is asked whether the same Worker is there under another name, and before one is taken over,
+whether it keeps its data where the topology says. Either one stops the deploy and says what to
+write in the topology: a second Worker, or an empty database, would look like a good deploy.
+
 A deploy makes the bucket or the database if it is not there, switches on sending for the
 domains the apps send from, migrates the database, and uploads the code with the list and the
 apps' relay secrets, the same values the apps read.
@@ -30,6 +38,8 @@ import secrets as random
 import shutil
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +56,7 @@ if TYPE_CHECKING:
     from avc.context import Ctx
 
 TENANT = "TENANT_"
+DEFAULT = "default"
 
 
 @dataclass
@@ -53,6 +64,8 @@ class Worker:
     key: str
     spec: dict[str, Any]
     values: dict[str, str]  # secret name -> value, from this site's secrets
+    wr: Wrangler
+    account: str = DEFAULT
     tag: str = ""
     # What Cloudflare has, None for a Worker that is not there yet.
     live: list[str] | None = None
@@ -62,6 +75,14 @@ class Worker:
     @property
     def name(self) -> str:
         return self.spec["config"]["name"]
+
+    @property
+    def label(self) -> str:
+        return self.name if self.account == DEFAULT else f"{self.name} ({self.account})"
+
+    @property
+    def hostname(self) -> str:
+        return self.spec["config"]["routes"][0]["pattern"]
 
     @property
     def tenants(self) -> list[str]:
@@ -87,6 +108,11 @@ def gone(w: Worker) -> list[str]:
         return []
     wanted = {secret_name(s) for s in w.tenants}
     return sorted(s for s in w.live or [] if s.startswith(TENANT) and s not in wanted)
+
+
+def drop_name(w: Worker, secret: str) -> str:
+    """How --drop names it: two accounts may each have a tenant of one name."""
+    return secret if w.account == DEFAULT else f"{w.account}/{secret}"
 
 
 def unset(w: Worker) -> list[str]:
@@ -120,8 +146,11 @@ def config_for(spec: dict[str, Any], code: Path, tenants: Path, database_id: str
 
 
 class Wrangler:
+    """One account: wrangler, and the API for what wrangler does not tell."""
+
     def __init__(self, binary: Path, account: str, token: str) -> None:
         self.binary = binary
+        self.account, self.token = account, token
         self.env = dict(
             os.environ,
             CLOUDFLARE_ACCOUNT_ID=account,
@@ -151,20 +180,87 @@ class Wrangler:
             raise AvcError(f"wrangler {' '.join(args)} gave no JSON:\n{said}")
         return json.JSONDecoder().raw_decode(said[start:])[0]
 
+    def api(self, path: str) -> list[dict[str, Any]]:
+        """All of a list of the account's, over its pages."""
+        got: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            req = urllib.request.Request(
+                f"https://api.cloudflare.com/client/v4/accounts/{self.account}/{path}?per_page=100&page={page}",
+                headers={"Authorization": f"Bearer {self.token}", "User-Agent": "avc"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as res:
+                    body = json.load(res)
+            except urllib.error.HTTPError as e:
+                raise AvcError(f"Cloudflare GET {path}: HTTP {e.code} {e.read(300).decode(errors='replace')}") from e
+            except OSError as e:
+                raise AvcError(f"Cloudflare GET {path}: {e}") from e
+            new = [x for x in body.get("result") or [] if x not in got]
+            got += new
+            # A list that has no pages gives the same one again, or says so.
+            if not new or page >= ((body.get("result_info") or {}).get("total_pages") or 1):
+                return got
+            page += 1
+
 
 # What wrangler says of a Worker, and a bucket, that does not exist.
 NO_WORKER = '" not found.'
 NO_BUCKET = "code: 10006"
 
 
-def live_tag(wr: Wrangler, name: str) -> str | None:
-    """The tag of what serves now. Asked only of a Worker that is there."""
+def serving(wr: Wrangler, name: str) -> tuple[str | None, list[dict[str, Any]]]:
+    """The tag and the bindings of what serves now. Asked only of a Worker that is there."""
     status = wr.json("deployments", "status", "--name", name, "--json")
     versions = status.get("versions") or []
-    if len(versions) != 1:
-        return None  # not deployed, or split between two versions: not what a deploy leaves
+    if not versions:
+        return None, []
     version = wr.json("versions", "view", versions[0]["version_id"], "--name", name, "--json")
-    return (version.get("annotations") or {}).get("workers/tag")
+    bindings = (version.get("resources") or {}).get("bindings") or []
+    if len(versions) > 1:
+        return None, bindings  # split between two versions: not what a deploy leaves
+    return (version.get("annotations") or {}).get("workers/tag"), bindings
+
+
+def storage(wr: Wrangler, bindings: list[dict[str, Any]]) -> dict[str, str]:
+    """Where a live Worker keeps its data, in the topology's words."""
+    found = {}
+    for b in bindings:
+        if b.get("type") == "r2_bucket" and b.get("name") == "INBOX":
+            found["bucket"] = b["bucket_name"]
+        if b.get("type") == "d1" and b.get("name") == "DB":
+            uuid = b.get("database_id") or b.get("id")
+            found["database"] = next((d["name"] for d in wr.json("d1", "list", "--json") if d["uuid"] == uuid), uuid)
+    return found
+
+
+def refusals(w: Worker, bindings: list[dict[str, Any]]) -> list[str]:
+    """Why this Worker must not be deployed as the topology has it."""
+    at = "topology.cloud.workers" + (f".accounts.{w.account}" if w.account != DEFAULT else "") + f".{w.key}"
+
+    def lines(name: str, kept: dict[str, str]) -> str:
+        return "".join(f'\n    {at}.{k} = "{v}";' for k, v in {"name": name, **kept}.items())
+
+    holder = next((d["service"] for d in w.wr.api("workers/domains") if d["hostname"] == w.hostname and d["service"] != w.name), None)
+    if w.live is None:
+        twins = {n["script"] for n in w.wr.api("workers/durable_objects/namespaces") if n.get("class") in w.spec["classes"] and n.get("script")}
+        if holder and holder not in twins:
+            return [f"{w.hostname} leads to another Worker, {holder}: give {at} another hostname, or take it from that one first"]
+        if twins:
+            # The one at the hostname first: it is the one meant.
+            several = sorted(twins, key=lambda n: (n != holder, n))
+            said = [lines(n, storage(w.wr, serving(w.wr, n)[1])) for n in several]
+            return [f"{w.label} is not there, and the account has the same Worker under another name. To use it:" + "\n  or".join(said)]
+        return []
+    if holder:
+        return [f"{w.hostname} leads to another Worker, {holder}: give {at} another hostname, or take it from that one first"]
+    config = w.spec["config"]
+    wanted = {
+        "bucket": next((b["bucket_name"] for b in config.get("r2_buckets", [])), None),
+        "database": next((d["database_name"] for d in config.get("d1_databases", [])), None),
+    }
+    kept = {k: v for k, v in storage(w.wr, bindings).items() if v != wanted[k]}
+    return [f"{w.label} keeps its data elsewhere than the topology says, and would leave it behind:{lines(w.name, kept)}"] if kept else []
 
 
 def sending(wr: Wrangler) -> set[str]:
@@ -180,6 +276,7 @@ def sending(wr: Wrangler) -> set[str]:
 
 
 def load(ctx: Ctx) -> dict[str, Any]:
+    """`workers`: account -> its token's secret, its id and its Workers (lib/workers.nix)."""
     cloud = json.loads(proc.out(["nix", "eval", "--json", f"{ctx.root}#cloud", "--apply", "c: { workers = c.workers or { }; machine = c.writeback.machine; }"], cwd=ctx.root))
     if not cloud["workers"]:
         raise AvcError("topology.cloud.workers names neither an emailRelay nor a signIn, so there is no Worker to deploy")
@@ -191,8 +288,10 @@ def package(ctx: Ctx) -> Path:
         return Path(proc.out(["nix", "build", "--no-link", "--print-out-paths", f"{ctx.root}#cluster-workers"], cwd=ctx.root).strip())
 
 
-def survey(ctx: Ctx) -> tuple[Path, Wrangler, list[Worker]]:
+def survey(ctx: Ctx, only: str | None = None) -> tuple[Path, list[Worker]]:
     cloud = load(ctx)
+    if only and only not in cloud["workers"]:
+        raise AvcError(f"no Workers in an account named {only}: there are {', '.join(sorted(cloud['workers']))}")
     code = package(ctx)
 
     def var(var_id: str) -> str:
@@ -202,40 +301,49 @@ def survey(ctx: Ctx) -> tuple[Path, Wrangler, list[Worker]]:
         return value
 
     key = var("cloud-state/passphrase")
-    account = next(iter(cloud["workers"].values()))["config"]["account_id"]
-    wr = Wrangler(code / "bin/wrangler", account, var("cloudflare/provision-token"))
-    found = []
-    on = sending(wr)
-    for k, spec in sorted(cloud["workers"].items()):
-        w = Worker(k, spec, {name: var(v) for name, v in sorted(spec["secrets"].items())})
-        # A relay secret is the JSON the Worker reads, not the bare value.
-        w.values = {n: json.dumps({"secret": v}) for n, v in w.values.items()}
-        w.tag = fingerprint(key, str(code / spec["source"]), spec, w.values)
-        listed = wr.json("secret", "list", "--name", w.name, "--format", "json", absent=NO_WORKER)
-        w.live = None if listed is None else sorted(s["name"] for s in listed)
-        w.live_tag = live_tag(wr, w.name) if w.live is not None else None
-        w.enable = [d for d in spec["sendDomains"] if d.lower() not in on]
-        found.append(w)
-    return code, wr, found
+    found: list[Worker] = []
+    refused: list[str] = []
+    # The topology's own account first.
+    for account, a in sorted(cloud["workers"].items(), key=lambda kv: (kv[0] != DEFAULT, kv[0])):
+        if only and account != only:
+            continue
+        wr = Wrangler(code / "bin/wrangler", a["accountId"], var(a["token"]))
+        on = sending(wr)
+        for k, spec in sorted(a["workers"].items()):
+            w = Worker(k, spec, {name: var(v) for name, v in sorted(spec["secrets"].items())}, wr, account)
+            # A relay secret is the JSON the Worker reads, not the bare value.
+            w.values = {n: json.dumps({"secret": v}) for n, v in w.values.items()}
+            w.tag = fingerprint(key, str(code / spec["source"]), spec, w.values)
+            listed = wr.json("secret", "list", "--name", w.name, "--format", "json", absent=NO_WORKER)
+            w.live = None if listed is None else sorted(s["name"] for s in listed)
+            bindings: list[dict[str, Any]] = []
+            if w.live is not None:
+                w.live_tag, bindings = serving(wr, w.name)
+            w.enable = [d for d in spec["sendDomains"] if d.lower() not in on]
+            refused += refusals(w, bindings)
+            found.append(w)
+    if refused:
+        raise AvcError("nothing was deployed:\n  " + "\n  ".join(refused))
+    return code, found
 
 
 def show(found: list[Worker]) -> None:
     for w in found:
         if not w.changed and not gone(w):
-            ui.ok(f"{w.name}: as it should be, with {len(w.tenants)} in its list")
+            ui.ok(f"{w.label}: as it should be, with {len(w.tenants)} in its list")
             continue
         rows = []
         if w.live is None:
-            rows.append(["create", f"the Worker, at {w.spec['config']['routes'][0]['pattern']}"])
+            rows.append(["create", f"the Worker, at {w.hostname}"])
         elif w.live_tag is None or not w.live_tag.startswith("avc-"):
             rows.append(["take over", "a Worker avc has not deployed before"])
         elif w.tag != w.live_tag:
             rows.append(["update", "its code, settings, list or secrets"])
         rows += [["switch on sending", d] for d in w.enable]
         rows += [["set", n] for n in w.missing]
-        rows += [["drop", n] for n in gone(w)]
+        rows += [["drop", drop_name(w, n)] for n in gone(w)]
         rows.append(["list", ", ".join(w.tenants) or "nobody"])
-        ui.table(w.name, ["", ""], rows)
+        ui.table(w.label, ["", ""], rows)
         for s in unset(w):
             ui.warn(f"{s} is in the relay's list and has no secret there: it can neither send nor receive until you set {secret_name(s)}")
 
@@ -263,11 +371,12 @@ def database(wr: Wrangler, name: str) -> str:
     return have
 
 
-def deploy_one(wr: Wrangler, code: Path, w: Worker) -> None:
+def deploy_one(code: Path, w: Worker) -> None:
+    wr = w.wr
     new = {}
     for name, how in w.missing.items():
         # Kept nowhere else, like a secret set with `wrangler secret put`.
-        new[name] = random.token_hex(32) if how == "random" else ui.secret(f"{name} for {w.name}")
+        new[name] = random.token_hex(32) if how == "random" else ui.secret(f"{name} for {w.label}")
     for domain in w.enable:
         wr.run("email", "sending", "enable", domain)
         ui.info(f"{domain} may send now. Cloudflare's records for it, which must be in its DNS before its mail is trusted:")
@@ -288,31 +397,34 @@ def deploy_one(wr: Wrangler, code: Path, w: Worker) -> None:
         wr.run("deploy", "-c", "wrangler.json", "--tag", w.tag, "--message", "avc", "--secrets-file", "secrets.json", cwd=d, capture=False)
     for name in gone(w):
         wr.run("secret", "delete", name, "--name", w.name)
-    ui.ok(f"{w.name}: deployed, with {len(w.tenants)} in its list")
+    ui.ok(f"{w.label}: deployed, with {len(w.tenants)} in its list")
 
 
-def apply(ctx: Ctx, drop: list[str]) -> None:
-    code, wr, found = survey(ctx)
+def apply(ctx: Ctx, drop: list[str], only: str | None = None) -> None:
+    code, found = survey(ctx, only)
     show(found)
-    doomed = [f"{n} of {w.name}" for w in found for n in gone(w) if n not in drop]
+    doomed = [f"{drop_name(w, n)} of {w.label}" for w in found for n in gone(w) if drop_name(w, n) not in drop]
     if doomed:
         raise AvcError(
             "the relay serves tenants this site does not name, and a deploy would cut them off:\n  "
             + "\n  ".join(doomed)
-            + "\nAdd each to topology.cloud.workers.emailRelay.tenants, or name it with --drop if it is meant."
+            + "\nAdd each to that relay's tenants in topology.cloud.workers, or name it with --drop if it is meant."
         )
     todo = [w for w in found if w.changed or gone(w)]
     if not todo:
         return
-    if not ui.confirm(f"Deploy {' and '.join(w.name for w in todo)}?"):
+    if not ui.confirm(f"Deploy {' and '.join(w.label for w in todo)}?"):
         return
     for w in todo:
-        deploy_one(wr, code, w)
+        deploy_one(code, w)
 
 
-@action("workers", "plan", "What a deploy of the email relay and the sign-in service would change")
-def plan(ctx: Ctx) -> None:
-    _code, _wr, found = survey(ctx)
+ACCOUNT = Arg("account", "Only this account's: a name in topology.cloud.workers.accounts, or default", option=True)
+
+
+@action("workers", "plan", "What a deploy of the email relay and the sign-in service would change", ACCOUNT)
+def plan(ctx: Ctx, account: str | None = None) -> None:
+    _code, found = survey(ctx, account)
     show(found)
 
 
@@ -320,7 +432,8 @@ def plan(ctx: Ctx) -> None:
     "workers",
     "deploy",
     "Deploy the email relay and the sign-in service, with the apps' rows and secrets",
-    Arg("drop", "Secrets of relay tenants to cut off (TENANT_…), comma-separated", option=True),
+    Arg("drop", "Secrets of relay tenants to cut off (TENANT_…), comma-separated; in another account, <account>/TENANT_…", option=True),
+    ACCOUNT,
 )
-def deploy(ctx: Ctx, drop: str | None) -> None:
-    apply(ctx, [d.strip() for d in (drop or "").split(",") if d.strip()])
+def deploy(ctx: Ctx, drop: str | None, account: str | None = None) -> None:
+    apply(ctx, [d.strip() for d in (drop or "").split(",") if d.strip()], account)

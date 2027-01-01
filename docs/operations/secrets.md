@@ -48,6 +48,7 @@ Generators run offline, so anything a third party issues is a `prompt`, filled o
 | `cloud-ovh/{application-key,application-secret,consumer-key}` | The operator's OVH API application, for `avc cloud`, only with `cloud.ovh`; never deployed to a node | Prompt |
 | `cloud-minio/{access-key,secret-key}` | The operator's admin account on the MinIO server, for `avc cloud`, only with `cloud.minio`; it needs `consoleAdmin` or a policy as wide; never deployed to a node | Prompt |
 | `cloud-state/passphrase` | What `cloud/terraform.tfstate` is encrypted with, only with `cloud`; never deployed to a node. Never regenerate it: a new one reads none of the state | Generated |
+| `cloudflare-<account>/provision-token` | One for each of `topology.cloud.workers.accounts`: a token of that Cloudflare account, for `avc workers`; never deployed to a node | Prompt |
 | `<app>-email-relay/{secret,env}` | An app with `mail.from`: the secret it shares with the email relay, as `avc workers deploy` reads it (never deployed to a node) and as the app does | Generated |
 | `<app>-cf/cloudflared` | Each app's tunnel | Prompt, from `cloudflared tunnel create` (or `wordpress-nix edge provision`) |
 | `<app>-smtp/smtp-url` | A Rakazo app's outbound mail (`rakazo.mail`): the relay's URL, with a token a person issued in it | Prompt, `smtps://api_token:<token>@smtp.mx.cloudflare.net:465` for Cloudflare's SMTP submission |

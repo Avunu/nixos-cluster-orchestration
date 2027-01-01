@@ -71,19 +71,42 @@ avc workers deploy         # asks, then does it
 
 A deploy makes the bucket and the database if they are not there, switches on Email Sending for the domains the apps send from (and prints the DNS records Cloudflare wants for a new one), migrates the sign-in database before its new code, and uploads. Each carries a tag made from all that is in it, so a Worker is deployed again only when something differs.
 
-- **The domain must be in the Workers' account.** Cloudflare lets a Worker send only from domains of its own account.
+- **The domain must be in the Workers' account.** Cloudflare lets a Worker send only from domains of its own account. A client whose domains are in the client's own account has Workers there ([below](#workers-in-a-clients-account)).
 - **Who is no app here** goes in `emailRelay.tenants` and `signIn.tenants`, written as the Workers' READMEs have it. The relay's secret for such a row is set by hand (`wrangler secret put TENANT_<SLUG>`), and avc leaves it alone.
 - **Odoo and Frappe** keep the relay's address and secret in their own database, so for them the app's side is entered once by hand: `https://<hostname>/send/<app>` and the value of `<app>-email-relay/secret`. Mail they receive is set up as a row in `emailRelay.tenants`.
 
-**A Worker that is already there is taken over,** with its data and its secrets. Before the first deploy:
+**A Worker that is already there is used, and one that is not is made.** One that avc has not deployed before is taken over with its data and its secrets. Before the first deploy:
 
-1. Name it: `name`, and `bucket` or `database`, as they are now. The sign-in service also needs its own `migrations` list if it began on version 4, as its `wrangler.jsonc` has it.
+1. Name it: `name`, and `bucket` or `database`, as they are now. avc checks this against the account. If the same Worker is there under another name, or keeps its data elsewhere than the topology says, or its hostname leads to some other Worker, nothing is deployed and avc prints the lines to write. The sign-in service also needs its own `migrations` list if it began on version 4, as its `wrangler.jsonc` has it.
 2. Bring its whole list. For the relay avc checks: a tenant the Worker has a secret for, and the site does not name, stops the deploy until `--drop TENANT_<SLUG>` says it is meant. The sign-in service's list cannot be read back, so compare it yourself: a site left out can no longer sign in.
 3. Switch off whatever deployed it before, such as Workers Builds, or the next push there puts the old list back.
 
 `AUTH_SECRET`, `TURNSTILE_SECRET_KEY` and the sign-in providers' secrets are never changed on a Worker that has them. A new sign-in Worker gets an `AUTH_SECRET` of its own and avc asks for the Turnstile one.
 
 The token, `cloudflare/provision-token`, needs Workers Scripts, D1, R2 and Email Sending write on the account, and Zone read and Workers Routes write on the zones of the two hostnames and the sending domains.
+
+### Workers in a client's account
+
+```nix
+# topology.nix
+cloud.workers.accounts.client = {
+  accountId = "…";
+  emailRelay = {
+    hostname = "email-relay.client.example.com";
+    bucket = null;                          # it only sends: no R2 needed in the account
+  };
+};
+
+# apps/shop.nix
+mail.from = "shop@client.example.com";
+mail.account = "client";
+```
+
+Each account has its own Workers, lists and token: `avc secrets provision` asks for `cloudflare-client/provision-token`, with the permissions above (D1 only for a sign-in service, R2 only for a relay with a bucket). An account takes an `emailRelay`, a `signIn` or both, with the same settings as the topology's own, and an app picks with `mail.account` and `signIn.account`. What names none uses the topology's own, which `avc` calls `default`.
+
+`avc workers plan` and `deploy` go over every account, and change nothing in any of them while one has something to refuse. `--account client` keeps to one. A tenant to cut off there is `--drop client/TENANT_<SLUG>`.
+
+A relay stores the mail it receives in R2, so `bucket = null` is only for one that receives none: a row with `domains` does not evaluate with it.
 
 ## DNS
 

@@ -271,7 +271,7 @@ in
           # in /run/secrets/email-relay.
           // lib.optionalAttrs sendsMail (
             {
-              CLOUDFLARE_EMAIL_RELAY_URL = clusterLib.workers.relayUrl topology config.mail.slug;
+              CLOUDFLARE_EMAIL_RELAY_URL = clusterLib.workers.relayUrl topology config.mail;
               CLOUDFLARE_EMAIL_FROM = config.mail.from;
               # Over the sender a shop or a form sets: the relay refuses any other domain.
               CLOUDFLARE_EMAIL_FORCE_FROM = "true";
@@ -281,7 +281,7 @@ in
             }
           )
           // lib.optionalAttrs (config.signIn != null) {
-            JWT_AUTH_ISSUER = clusterLib.workers.issuer topology;
+            JWT_AUTH_ISSUER = clusterLib.workers.issuer topology config.signIn.account;
             JWT_AUTH_CLIENT_ID = config.signIn.clientId;
           }
           # A slot answers under whatever hostname its preview was given, which is

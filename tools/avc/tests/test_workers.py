@@ -25,6 +25,7 @@ RELAY = {
     "secrets": {"TENANT_MY_SHOP": "my-shop-email-relay/secret"},
     "held": {},
     "sendDomains": ["example.com"],
+    "classes": ["InboxQueue"],
 }
 SIGN_IN = {
     "source": "jwt-auth",
@@ -39,8 +40,9 @@ SIGN_IN = {
     "secrets": {},
     "held": {"AUTH_SECRET": "random"},
     "sendDomains": ["example.com"],
+    "classes": ["LoginGuard", "LoginFlow"],
 }
-VALUES = {"cloud-state/passphrase": "p" * 32, "cloudflare/provision-token": "token", "my-shop-email-relay/secret": "the shop"}
+VALUES = {"cloud-state/passphrase": "p" * 32, "cloudflare-client/provision-token": "theirs", "cloudflare/provision-token": "token", "my-shop-email-relay/secret": "the shop"}
 TABLE = """
 ┌─────────────┬─────────────┬─────────┬─────┐
 │ zone        │ name        │ enabled │ tag │
@@ -63,6 +65,15 @@ class Cloudflare(workers.Wrangler):
         self.databases: dict[str, str] = {}
         self.configs: dict[str, dict] = {}
         self.table = TABLE
+        self.bindings: dict[str, list[dict]] = {}
+        self.domains: dict[str, str] = {}
+        self.classes: dict[str, str] = {}  # Worker -> its Durable Object class
+
+    def api(self, path):
+        if path == "workers/domains":
+            return [{"hostname": h, "service": n} for h, n in self.domains.items()]
+        assert path == "workers/durable_objects/namespaces"
+        return [{"class": c, "script": n} for n, c in self.classes.items()]
 
     def run(self, *args, cwd=None, capture=True, absent=None):
         self.calls.append(args)
@@ -77,7 +88,7 @@ class Cloudflare(workers.Wrangler):
             case ("deployments", "status", "--name", name, *_):
                 return "a notice\n" + json.dumps({"versions": [{"version_id": name, "percentage": 100}]})
             case ("versions", "view", name, *_):
-                return json.dumps({"annotations": {"workers/tag": self.tags[name]} if self.tags.get(name) else {}})
+                return json.dumps({"annotations": {"workers/tag": self.tags[name]} if self.tags.get(name) else {}, "resources": {"bindings": self.bindings.get(name, [])}})
             case ("r2", "bucket", "info", b):
                 return "{}" if b in self.buckets else None
             case ("r2", "bucket", "create", b):
@@ -105,13 +116,14 @@ def cf(ctx, monkeypatch, tmp_path):
     cloud = Cloudflare()
     spec = {"emailRelay": json.loads(json.dumps(RELAY)), "signIn": json.loads(json.dumps(SIGN_IN))}
     cloud.spec = spec
-    monkeypatch.setattr(workers, "load", lambda _ctx: {"workers": spec, "machine": "node1"})
+    cloud.accounts = {"default": {"accountId": "acct", "token": "cloudflare/provision-token", "workers": spec}}
+    cloud.others = {}
+    monkeypatch.setattr(workers, "load", lambda _ctx: {"workers": cloud.accounts, "machine": "node1"})
     monkeypatch.setattr(workers, "package", lambda _ctx: Path("/nix/store/x-cluster-workers"))
-    monkeypatch.setattr(workers, "Wrangler", lambda *_a: cloud)
+    monkeypatch.setattr(workers, "Wrangler", lambda _bin, account, token: cloud.others[account, token] if account != "acct" else cloud)
     monkeypatch.setattr(secretstore, "get_value", lambda _root, _machine, var_id: VALUES[var_id])
     monkeypatch.setattr(secretstore, "runtime_dir", lambda: tmp_path)
     return cloud
-
 
 
 def test_a_first_deploy_makes_everything_and_the_second_nothing(ctx, cf):
@@ -162,11 +174,11 @@ def test_an_app_that_stops_sending_loses_its_access(ctx, cf):
 def test_a_new_secret_or_anothers_deploy_is_a_change(ctx, cf, monkeypatch):
     with ui.scripted([True]):
         workers.apply(ctx, [])
-    _c, _w, found = workers.survey(ctx)
+    _c, found = workers.survey(ctx)
     assert [w.changed for w in found] == [False, False]
     monkeypatch.setitem(VALUES, "my-shop-email-relay/secret", "another one")
     cf.tags["sign-in"] = ""  # deployed by something else since
-    _c, _w, found = workers.survey(ctx)
+    _c, found = workers.survey(ctx)
     assert [w.changed for w in found] == [True, True]
 
 
@@ -200,4 +212,102 @@ def test_a_failure_says_what_wrangler_said_and_absence_is_not_one(tmp_path):
     assert wr.json("secret", "list", absent=workers.NO_WORKER) is None
     with pytest.raises(AvcError, match="not found") as e:
         wr.run("secret", "list")
+    assert "tok3n" not in str(e.value)
+
+
+@pytest.fixture
+def client(cf):
+    """A second account, with a relay of its own and the same names in it."""
+    theirs = Cloudflare()
+    relay = json.loads(json.dumps(RELAY))
+    relay["config"] |= {"account_id": "theirs", "r2_buckets": [], "routes": [{"pattern": "relay.client.example", "custom_domain": True}]}
+    relay["tenants"], relay["secrets"] = [{"slug": "my-shop", "platform": "wordpress"}], {"TENANT_MY_SHOP": "my-shop-email-relay/secret"}
+    cf.accounts["client"] = {"accountId": "theirs", "token": "cloudflare-client/provision-token", "workers": {"emailRelay": relay}}
+    cf.others["theirs", "theirs"] = theirs
+    return theirs
+
+
+def test_each_account_gets_its_own_workers_with_its_own_token(ctx, cf, client):
+    cf.secrets = {"email-relay": {"TENANT_ELSEWHERE": "live"}}
+    with ui.scripted([True]):
+        workers.apply(ctx, [])
+    # Used where there was one, made where there was none, and nothing in R2 for it.
+    assert set(cf.secrets["email-relay"]) == {"TENANT_ELSEWHERE", "TENANT_MY_SHOP"}
+    assert json.loads(client.secrets["email-relay"]["TENANT_MY_SHOP"]) == {"secret": "the shop"}
+    assert client.configs["email-relay"]["account_id"] == "theirs" and not client.buckets
+    assert "sign-in" not in client.configs
+
+
+def test_one_account_can_be_deployed_alone(ctx, cf, client):
+    with ui.scripted([True]):
+        workers.apply(ctx, [], "client")
+    assert client.configs and not cf.calls
+    with pytest.raises(AvcError, match="client, default"):
+        workers.apply(ctx, [], "nobody")
+
+
+def test_a_drop_is_for_the_account_it_names(ctx, cf, client):
+    cf.secrets = {"email-relay": {"TENANT_OLD": "ours"}}
+    client.secrets = {"email-relay": {"TENANT_OLD": "theirs"}}
+    with pytest.raises(AvcError, match=r"TENANT_OLD of email-relay\n") as e, ui.scripted([True]):
+        workers.apply(ctx, ["client/TENANT_OLD"])
+    assert "client/" not in str(e.value)
+    assert "TENANT_OLD" in client.secrets["email-relay"]  # nothing was done
+    with ui.scripted([True]):
+        workers.apply(ctx, ["client/TENANT_OLD", "TENANT_OLD"])
+    assert "TENANT_OLD" not in client.secrets["email-relay"] and "TENANT_OLD" not in cf.secrets["email-relay"]
+
+
+def test_the_same_worker_under_another_name_is_found_not_doubled(ctx, cf):
+    cf.secrets = {"their-relay": {}}
+    cf.classes = {"their-relay": "InboxQueue", "something-else": "Counter"}
+    cf.bindings = {"their-relay": [{"type": "r2_bucket", "name": "INBOX", "bucket_name": "their-mail"}]}
+    with pytest.raises(AvcError) as e:
+        workers.apply(ctx, [])
+    assert 'topology.cloud.workers.emailRelay.name = "their-relay";' in str(e.value)
+    assert 'topology.cloud.workers.emailRelay.bucket = "their-mail";' in str(e.value)
+    assert "something-else" not in str(e.value) and not cf.configs and not cf.buckets
+    # As it says: the one that is there is used.
+    cf.spec["emailRelay"]["config"] |= {"name": "their-relay", "r2_buckets": [{"binding": "INBOX", "bucket_name": "their-mail"}]}
+    with ui.scripted([True]):
+        workers.apply(ctx, [])
+    assert set(cf.configs) == {"their-relay", "sign-in"}
+
+
+def test_data_kept_elsewhere_stops_the_deploy(ctx, cf):
+    cf.secrets = {"sign-in": {"AUTH_SECRET": "live"}}
+    cf.databases = {"people": "u1"}
+    cf.bindings = {"sign-in": [{"type": "d1", "name": "DB", "id": "u1"}]}
+    with pytest.raises(AvcError, match='signIn.database = "people";'):
+        workers.apply(ctx, [])
+    assert not cf.configs and set(cf.databases) == {"people"}
+
+
+def test_a_hostname_another_worker_has_is_not_taken(ctx, cf):
+    cf.domains = {"relay.example.com": "their-site"}
+    with pytest.raises(AvcError, match="leads to another Worker, their-site"):
+        workers.apply(ctx, [])
+    assert not cf.configs
+
+
+def test_the_api_reads_every_page_and_says_what_failed(monkeypatch, tmp_path):
+    import io
+
+    asked = []
+
+    def urlopen(req, timeout):
+        asked.append(req.full_url)
+        page = len(asked)
+        return io.BytesIO(json.dumps({"result": [{"id": page}], "result_info": {"total_pages": 2}}).encode())
+
+    monkeypatch.setattr(workers.urllib.request, "urlopen", urlopen)
+    assert workers.Wrangler(tmp_path, "acct", "tok3n").api("workers/domains") == [{"id": 1}, {"id": 2}]
+    assert "/accounts/acct/workers/domains?" in asked[0]
+
+    def refused(req, timeout):
+        raise workers.urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(b"not allowed"))
+
+    monkeypatch.setattr(workers.urllib.request, "urlopen", refused)
+    with pytest.raises(AvcError, match="403 not allowed") as e:
+        workers.Wrangler(tmp_path, "acct", "tok3n").api("workers/domains")
     assert "tok3n" not in str(e.value)

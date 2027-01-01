@@ -9,6 +9,9 @@
 # relay, with a row that lets the app send from that domain and no other. Without the line there
 # is no row, and the relay refuses the app whatever it still holds.
 #
+# Where a client's own Cloudflare account has the Workers, `mail.account` and `signIn.account`
+# name it (topology.cloud.workers.accounts).
+#
 # The wordpress kind configures the site for both. Odoo and Frappe keep their relay and sign-in
 # settings in their own database, so there the row and the secret are made and the app's side is
 # entered once by hand.
@@ -26,8 +29,14 @@ let
   own = lib.filterAttrs (_: a: a.preview.of == null) config.clusterApps;
   mailApps = lib.filterAttrs (_: a: a.mail.from != null) own;
   signInApps = lib.filterAttrs (_: a: a.signIn != null) own;
-  relay = wk.emailRelayOf topology;
-  auth = wk.signInOf topology;
+  accounts = wk.accountsOf topology;
+  others = removeAttrs accounts [ "default" ];
+  using = account: lib.filterAttrs (_: a: a.account == account);
+  mailIn = account: using account (lib.mapAttrs (_: a: a.mail) mailApps);
+  signInIn = account: using account (lib.mapAttrs (_: a: a.signIn) signInApps);
+  where =
+    account:
+    "topology.cloud.workers${lib.optionalString (account != "default") ".accounts.${account}"}";
   # Two rows with one name fail the Worker's deploy; say so here, where the apps are named.
   twice = names: lib.attrNames (lib.filterAttrs (_: l: lib.length l > 1) (lib.groupBy (n: n) names));
 in
@@ -54,7 +63,16 @@ in
               example = "shop@example.com";
               description = ''
                 The address the app sends from, through the email relay. Its domain must be in
-                the Cloudflare account of `topology.cloud.workers.accountId`.
+                the Cloudflare account the relay runs in (`account`).
+              '';
+            };
+            account = mkOption {
+              type = types.str;
+              default = "default";
+              example = "client";
+              description = ''
+                Whose relay: a name in `topology.cloud.workers.accounts`, or `default` for
+                the one of `topology.cloud.workers` itself.
               '';
             };
             replyTo = mkOption {
@@ -91,6 +109,15 @@ in
             type = types.nullOr (
               types.submodule {
                 options = {
+                  account = mkOption {
+                    type = types.str;
+                    default = "default";
+                    example = "client";
+                    description = ''
+                      Whose sign-in service: a name in `topology.cloud.workers.accounts`, or `default` for
+                      the one of `topology.cloud.workers` itself.
+                    '';
+                  };
                   clientId = mkOption {
                     type = types.str;
                     default = name;
@@ -135,55 +162,92 @@ in
   };
 
   config = {
-    cluster.secrets.generators = lib.mapAttrs' (
-      n: _:
-      lib.nameValuePair (wk.mailGenerator n) {
-        share = true;
-        # The Worker's half is read by avc on the operator's machine, never by a node.
-        files.secret.deploy = false;
-        files.env = { };
-        runtimeInputs = [
-          pkgs.coreutils
-          pkgs.openssl
-        ];
-        script = ''
-          openssl rand -hex 32 | tr -d '\n' > "$out/secret"
-          printf "CLOUDFLARE_EMAIL_RELAY_SECRET='%s'\n" "$(cat "$out/secret")" > "$out/env"
-        '';
-      }
-    ) mailApps;
+    cluster.secrets.generators =
+      # The operator's token for each other account; the first one's is modules/vars.nix's.
+      lib.mapAttrs' (
+        account: w:
+        lib.nameValuePair (wk.tokenGenerator account) {
+          share = true;
+          prompts.provision-token = {
+            description = "cloudflare: an API token of the account ${account} (${w.accountId}), for `avc workers` (Account: Workers Scripts, Email Sending, and D1 and R2 Storage where its Workers use them -- write. Zone: Zone read, Workers Routes write)";
+            type = "hidden";
+            persist = true;
+          };
+          files.provision-token.deploy = false;
+        }
+      ) others
+      // lib.mapAttrs' (
+        n: _:
+        lib.nameValuePair (wk.mailGenerator n) {
+          share = true;
+          # The Worker's half is read by avc on the operator's machine, never by a node.
+          files.secret.deploy = false;
+          files.env = { };
+          runtimeInputs = [
+            pkgs.coreutils
+            pkgs.openssl
+          ];
+          script = ''
+            openssl rand -hex 32 | tr -d '\n' > "$out/secret"
+            printf "CLOUDFLARE_EMAIL_RELAY_SECRET='%s'\n" "$(cat "$out/secret")" > "$out/env"
+          '';
+        }
+      ) mailApps;
 
     assertions = [
       {
-        assertion = mailApps == { } || relay != null;
-        message = "clusterApps.${lib.concatStringsSep ", " (lib.attrNames mailApps)}: mail.from is set, and topology.cloud.workers.emailRelay is not: there is no relay to send through.";
-      }
-      {
-        assertion = signInApps == { } || auth != null;
-        message = "clusterApps.${lib.concatStringsSep ", " (lib.attrNames signInApps)}: signIn is set, and topology.cloud.workers.signIn is not: there is no service to sign in with.";
+        assertion =
+          lib.all (a: !(a ? accounts)) (lib.attrValues others)
+          && !(topology.cloud.workers.accounts or { } ? default);
+        message = "topology.cloud.workers.accounts: `default` is the name of topology.cloud.workers itself, and an account holds no others.";
       }
     ]
+    ++ map (id: {
+      assertion = false;
+      message = "topology.cloud.workers: two accounts have the id ${id}. Give the Workers of one account in one place, or each deploy would undo the other's.";
+    }) (twice (map (a: a.accountId) (lib.attrValues accounts)))
+    ++ lib.mapAttrsToList (n: a: {
+      assertion = wk.emailRelayOf topology a.mail.account != null;
+      message = "clusterApps.${n}: mail.from is set, and ${where a.mail.account}.emailRelay is not: there is no relay to send through.";
+    }) mailApps
+    ++ lib.mapAttrsToList (n: a: {
+      assertion = wk.signInOf topology a.signIn.account != null;
+      message = "clusterApps.${n}: signIn is set, and ${where a.signIn.account}.signIn is not: there is no service to sign in with.";
+    }) signInApps
     ++ lib.mapAttrsToList (n: a: {
       assertion = a.signIn.redirectUris != [ ];
       message = "clusterApps.${n}: signIn.redirectUris is empty, so no sign-in could return to the app.";
     }) signInApps
-    ++
-      map
-        (s: {
-          assertion = false;
-          message = "The email relay would have two rows named ${s}: give one app another mail.slug, or take it out of topology.cloud.workers.emailRelay.tenants.";
-        })
-        (twice (map (t: t.slug) (relay.tenants or [ ]) ++ lib.mapAttrsToList (_: a: a.mail.slug) mailApps))
-    ++
-      map
-        (s: {
-          assertion = false;
-          message = "The sign-in service would have two clients named ${s}: give one app another signIn.clientId, or take it out of topology.cloud.workers.signIn.tenants.";
-        })
-        (
-          twice (
-            map (t: t.clientId) (auth.tenants or [ ]) ++ lib.mapAttrsToList (_: a: a.signIn.clientId) signInApps
+    ++ lib.concatLists (
+      lib.mapAttrsToList (
+        account: w:
+        map
+          (s: {
+            assertion = false;
+            message = "The email relay would have two rows named ${s}: give one app another mail.slug, or take it out of ${where account}.emailRelay.tenants.";
+          })
+          (
+            twice (
+              map (t: t.slug) (w.emailRelay.tenants or [ ]) ++ lib.mapAttrsToList (_: m: m.slug) (mailIn account)
+            )
           )
-        );
+        ++
+          map
+            (s: {
+              assertion = false;
+              message = "The sign-in service would have two clients named ${s}: give one app another signIn.clientId, or take it out of ${where account}.signIn.tenants.";
+            })
+            (
+              twice (
+                map (t: t.clientId) (w.signIn.tenants or [ ])
+                ++ lib.mapAttrsToList (_: c: c.clientId) (signInIn account)
+              )
+            )
+        ++ map (t: {
+          assertion = (w.emailRelay.bucket or "") != null;
+          message = "${where account}.emailRelay: ${t.slug} receives mail (`domains`), which the relay stores first, and `bucket` is null.";
+        }) (lib.filter (t: (t.domains or [ ]) != [ ]) (w.emailRelay.tenants or [ ]))
+      ) accounts
+    );
   };
 }

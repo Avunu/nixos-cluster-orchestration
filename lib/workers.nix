@@ -5,6 +5,8 @@
 #     accountId = "…";
 #     emailRelay = { hostname = "email-relay.example.com"; };
 #     signIn = { hostname = "auth.example.com"; from = "login@example.com"; turnstileSiteKey = "…"; };
+#     # A client's own Cloudflare account, with Workers of its own there.
+#     accounts.client = { accountId = "…"; emailRelay = { hostname = "email-relay.client.example"; }; };
 #   };
 #
 # An app uses one by saying so (modules/workers.nix): `mail.from`, `signIn`. Its row in the
@@ -13,30 +15,59 @@
 # a relay secret for such a row is set by hand, and avc leaves it as it is.
 { lib }:
 rec {
-  emailRelayOf = topology: topology.cloud.workers.emailRelay or null;
-  signInOf = topology: topology.cloud.workers.signIn or null;
+  # The accounts by name: the topology's own is `default`, and the rest are named there.
+  accountsOf =
+    topology:
+    let
+      w = topology.cloud.workers or { };
+    in
+    lib.optionalAttrs (w ? accountId) { default = removeAttrs w [ "accounts" ]; } // w.accounts or { };
+
+  emailRelayOf = topology: account: (accountsOf topology).${account}.emailRelay or null;
+  signInOf = topology: account: (accountsOf topology).${account}.signIn or null;
+
+  # The generator of the token avc uses in an account.
+  tokenGenerator = account: if account == "default" then "cloudflare" else "cloudflare-${account}";
 
   # The secret of an app's row, on the app's side and on the Worker's.
   mailGenerator = app: "${app}-email-relay";
 
-  relayUrl = topology: slug: "https://${(emailRelayOf topology).hostname}/send/${slug}";
-  issuer = topology: "https://${(signInOf topology).hostname}";
+  relayUrl =
+    topology: mail: "https://${(emailRelayOf topology mail.account).hostname}/send/${mail.slug}";
+  issuer = topology: account: "https://${(signInOf topology account).hostname}";
 
   # As the relay's own secretNameFor.
   tenantSecret = slug: "TENANT_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] slug)}";
 
   domainOf = address: lib.last (lib.splitString "@" address);
 
-  # What avc reads (the flake's `cloud.workers`): per Worker, its wrangler configuration, its
-  # list, and which of its secrets come from where.
+  # What avc reads (the flake's `cloud.workers`): per account, its token's secret and its Workers.
   deployments =
     { topology, apps }:
+    lib.filterAttrs (_: a: a.workers != { }) (
+      lib.mapAttrs (account: w: {
+        inherit (w) accountId;
+        token = "${tokenGenerator account}/provision-token";
+        workers = workersOf { inherit topology apps account; };
+      }) (accountsOf topology)
+    );
+
+  # Per Worker of one account: its wrangler configuration, its list, and which of its secrets
+  # come from where.
+  workersOf =
+    {
+      topology,
+      apps,
+      account,
+    }:
     let
-      w = topology.cloud.workers or { };
-      relay = emailRelayOf topology;
-      auth = signInOf topology;
-      mailApps = lib.filterAttrs (_: a: (a.mail.from or null) != null) apps;
-      signInApps = lib.filterAttrs (_: a: (a.signIn or null) != null) apps;
+      w = (accountsOf topology).${account};
+      relay = emailRelayOf topology account;
+      auth = signInOf topology account;
+      mailApps = lib.filterAttrs (_: a: (a.mail.from or null) != null && a.mail.account == account) apps;
+      signInApps = lib.filterAttrs (_: a: (a.signIn or null) != null && a.signIn.account == account) apps;
+      # null: a relay that only sends stores nothing, and needs no R2 in its account.
+      bucket = relay.bucket or "email-relay-inbox";
       shared = hostname: {
         account_id = w.accountId;
         observability = {
@@ -61,12 +92,10 @@ rec {
           compatibility_date = "2026-08-22";
           # Kept on: a tenant set up by hand may send to the workers.dev address.
           workers_dev = true;
-          r2_buckets = [
-            {
-              binding = "INBOX";
-              bucket_name = relay.bucket or "email-relay-inbox";
-            }
-          ];
+          r2_buckets = lib.optional (bucket != null) {
+            binding = "INBOX";
+            bucket_name = bucket;
+          };
           durable_objects.bindings = [
             {
               name = "INBOX_QUEUE";
@@ -88,6 +117,8 @@ rec {
           }) mailApps
         );
         key = "slug";
+        # What tells this Worker from any other in the account, whatever its name there.
+        classes = [ "InboxQueue" ];
         # Worker secret -> the secret of this site that holds its value.
         secrets = lib.mapAttrs' (
           app: a: lib.nameValuePair (tenantSecret a.mail.slug) "${mailGenerator app}/secret"
@@ -145,7 +176,7 @@ rec {
             }
           ];
           vars = {
-            ISSUER = issuer topology;
+            ISSUER = issuer topology account;
             FROM_EMAIL = auth.from;
             TURNSTILE_SITE_KEY = auth.turnstileSiteKey;
             SESSION_IDLE_DAYS = toString (auth.sessionIdleDays or 14);
@@ -163,6 +194,10 @@ rec {
           ) signInApps
         );
         key = "clientId";
+        classes = [
+          "LoginGuard"
+          "LoginFlow"
+        ];
         secrets = { };
         # Secrets avc never changes, only sets on a Worker that has none.
         # AUTH_SECRET encrypts the signing keys in the database: another one signs everyone out

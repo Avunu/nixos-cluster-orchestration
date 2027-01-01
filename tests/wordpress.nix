@@ -145,10 +145,11 @@ let
       name = "the site is on the shared email relay and sign-in service, on both sides";
       ok =
         let
-          made = wordpressWorkers.deployments {
-            inherit topology;
-            apps = c.cluster.nomadApps;
-          };
+          made =
+            (wordpressWorkers.deployments {
+              inherit topology;
+              apps = c.cluster.nomadApps;
+            }).default.workers;
         in
         wp.settings.CLOUDFLARE_EMAIL_RELAY_URL == "https://email-relay.example.com/send/demo-site"
         && wp.settings.CLOUDFLARE_EMAIL_FROM == "demo-site@example.com"
@@ -173,6 +174,37 @@ let
             "https://staging.demo-site.example.org/?jwt_auth_callback=1"
           ];
         } made.signIn.tenants;
+    }
+    {
+      # An app that names another account is in that one's Workers, and in no other's.
+      name = "an app sends through the relay of the account it names, with that account's token";
+      ok =
+        let
+          mail = app.mail // {
+            account = "client";
+            slug = "moved";
+          };
+          made = wordpressWorkers.deployments {
+            inherit topology;
+            apps.moved = {
+              inherit mail;
+              signIn = null;
+            };
+          };
+          slugs = a: map (t: t.slug) made.${a}.workers.emailRelay.tenants;
+        in
+        wordpressWorkers.relayUrl topology mail == "https://email-relay.client.example/send/moved"
+        &&
+          slugs "client" == [
+            "moved"
+            "their-shop"
+          ]
+        && !(lib.elem "moved" (slugs "default"))
+        && made.client.token == "cloudflare-client/provision-token"
+        && made.client.workers.emailRelay.config.account_id == "11111111111111111111111111111111"
+        && made.client.workers.emailRelay.config.r2_buckets == [ ]
+        && !(made.client.workers ? signIn)
+        && !gens.cloudflare-client.files.provision-token.deploy;
     }
     {
       # The backup's keys are the host's: nothing in the container could reach the
