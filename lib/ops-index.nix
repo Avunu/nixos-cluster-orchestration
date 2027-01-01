@@ -31,6 +31,7 @@ let
     "stalwart"
     "asterisk"
     "vaultwarden"
+    "devDataServer"
     "githubRunner"
   ];
 
