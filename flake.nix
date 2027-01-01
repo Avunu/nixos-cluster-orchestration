@@ -224,6 +224,8 @@
         # A sanitized database copy each night, and the service developers get it from.
         devData = ./modules/dev-data.nix;
         devDataServer = ./modules/kinds/dev-data-server.nix;
+        # The shared email relay and sign-in service, as each app uses them.
+        workers = ./modules/workers.nix;
         # GitHub Actions runners, so that the site gates its own merges.
         githubRunner = ./modules/kinds/github-runner.nix;
         nomadBootstrap = ./modules/nomad-bootstrap.nix;
@@ -604,6 +606,9 @@
           # 0.6.0, ahead of the nixpkgs pin: what makes a hybrid (`age1tagpq1`) identity on
           # a YubiKey (lib/age.nix). `nix run .#age-plugin-yubikey -- --generate`.
           packages.age-plugin-yubikey = ages.age-plugin-yubikey;
+          # The two shared Workers' code and the wrangler that deploys it, which avc builds
+          # when it needs them (tools/avc/avc/flows/workers.py).
+          packages.cluster-workers = pkgs.callPackage ./lib/workers-package.nix { };
           packages.default = self'.packages.avc;
 
           # Its tests (policy gate, ship ordering, registry) run in the build.
@@ -871,6 +876,22 @@
                 node --test test/*.test.ts
                 touch $out
               ''
+          );
+
+          # The email relay and the sign-in service, built and started as avc deploys them,
+          # with the lists and settings the fixture site gives them (tests/workers.py).
+          checks.workers = detach (
+            _:
+            import ./tests/workers.nix {
+              inherit pkgs;
+              clusterWorkers = self'.packages.cluster-workers;
+              avc = self'.packages.avc;
+              workers =
+                (mkCloud {
+                  site = fixtureCluster;
+                  topology = fixtureTopology;
+                }).workers;
+            }
           );
 
           # A node's read access to GitHub (modules/github-access.py), as a process,

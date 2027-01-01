@@ -18,6 +18,7 @@ let
   wp = guest.services.wordpress-nix;
   gens = c.cluster.secrets.generators;
   wordpressLib = (import ../lib { inherit lib; }).wordpress;
+  wordpressWorkers = (import ../lib { inherit lib; }).workers;
   os = topology.objectStorage;
 
   # The same site as a preview slot (modules/apps.nix makes these from preview.slots,
@@ -28,7 +29,7 @@ let
         { lib, ... }:
         {
           clusterApps.demo-site-pv1 = {
-            inherit (app) wordpress;
+            inherit (app) wordpress mail;
             preview.of = "demo-site";
             backup.enable = false;
           };
@@ -111,6 +112,7 @@ let
         wp.environmentFiles == [
           "/run/secrets/env"
           "/run/secrets/cloud-files"
+          "/run/secrets/email-relay"
         ]
         && wp.settings.WP_ENV == "production"
         && wp.settings.WP_HOME == "https://demo-site.example.org"
@@ -137,6 +139,42 @@ let
         && app.secrets.cloud-files.generator == "demo-site-cloud-files";
     }
     {
+      # modules/workers.nix: one secret, whose other half only avc reads, and a row in each
+      # shared Worker's list that lets the site send from its own domain and sign in at its
+      # own names.
+      name = "the site is on the shared email relay and sign-in service, on both sides";
+      ok =
+        let
+          made = wordpressWorkers.deployments {
+            inherit topology;
+            apps = c.cluster.nomadApps;
+          };
+        in
+        wp.settings.CLOUDFLARE_EMAIL_RELAY_URL == "https://email-relay.example.com/send/demo-site"
+        && wp.settings.CLOUDFLARE_EMAIL_FROM == "demo-site@example.com"
+        && wp.settings.CLOUDFLARE_EMAIL_FORCE_FROM == "true"
+        && wp.settings.WORDPRESS_NIX_MAIL_REPLY_TO == "office@demo-site.example.org"
+        && !(wp.settings ? CLOUDFLARE_EMAIL_RELAY_SECRET)
+        && gens.demo-site-email-relay.files.env.owner == "980"
+        && !gens.demo-site-email-relay.files.secret.deploy
+        && made.emailRelay.secrets == { TENANT_DEMO_SITE = "demo-site-email-relay/secret"; }
+        && lib.elem {
+          slug = "demo-site";
+          platform = "wordpress";
+          sendDomains = [ "example.com" ];
+        } made.emailRelay.tenants
+        && wp.settings.JWT_AUTH_ISSUER == "https://auth.example.com"
+        && wp.settings.JWT_AUTH_CLIENT_ID == "demo-site"
+        && lib.elem {
+          clientId = "demo-site";
+          displayName = "Demo Site";
+          redirectUris = [
+            "https://demo-site.example.org/?jwt_auth_callback=1"
+            "https://staging.demo-site.example.org/?jwt_auth_callback=1"
+          ];
+        } made.signIn.tenants;
+    }
+    {
       # The backup's keys are the host's: nothing in the container could reach the
       # mirror, or the bucket's read-only copy.
       name = "the mirror's keys are on the host and in no container";
@@ -147,6 +185,7 @@ let
         &&
           lib.attrNames app.secrets == [
             "cloud-files"
+            "email-relay"
             "env"
           ]
         && !(lib.hasInfix "media-ro" (builtins.toJSON container.bindMounts))
@@ -390,6 +429,10 @@ let
         && slot.preview.origin == "unix:/run/wordpress/wp.sock"
         && slot.preview.healthPath == "/wp-json/"
         && slot.backup.hostPostCommand == null
+        # A copy of production's customers: it has no way to mail them.
+        && !(slotWp.settings ? CLOUDFLARE_EMAIL_RELAY_URL)
+        && !(slot.secrets ? email-relay)
+        && !(ec.cluster.secrets.generators ? demo-site-pv1-email-relay)
         && !(ec.cluster.secrets.generators ? demo-site-pv1)
         && !(ec.cluster.secrets.generators ? demo-site-pv1-cloud-files);
     }

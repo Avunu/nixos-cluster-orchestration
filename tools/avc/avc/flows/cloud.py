@@ -13,7 +13,8 @@ because it holds every key the providers issued; it is committed like any other 
                         where the site reads it: S3 key pairs into their secrets, a new
                         tunnel's id into apps/<app>.json and its credentials into the
                         app's secret, each rekeyed for the nodes that read it. Then
-                        shipped, like every change.
+                        shipped, like every change. Then the shared Workers, where the
+                        topology has any (`avc workers deploy`, flows/workers.py).
     avc cloud tofu "…"  OpenTofu itself, with the same configuration, state and
                         credentials: `import`, `state list`, `output`.
 
@@ -35,6 +36,7 @@ from avc import ui
 from avc.actions import Arg, action
 from avc.core import proc, secretstore, ship
 from avc.errors import AvcError
+from avc.flows import workers
 
 if TYPE_CHECKING:
     from avc.context import Ctx
@@ -290,12 +292,15 @@ def show(ch: dict[str, list[str]]) -> None:
 
 @action("cloud", "plan", "What would change at the providers")
 def plan(ctx: Ctx) -> None:
-    _d, _env, ch = make_plan(ctx, load(ctx))
+    cloud = load(ctx)
+    _d, _env, ch = make_plan(ctx, cloud)
     show(ch)
     for address in refused(ch, []):
         ui.warn(f"{address} would be destroyed: `avc cloud apply` refuses that unless it is named with --destroy")
     for address in remade(ch):
         ui.warn(f"{address} would be made anew, not imported: `avc cloud apply` refuses that")
+    if cloud.get("workers"):
+        workers.plan(ctx)
 
 
 @action(
@@ -336,6 +341,8 @@ def apply(ctx: Ctx, destroy: str | None) -> None:
     for line in write_back(ctx, cloud, outputs):
         ui.ok(line)
     ship.ship(ctx, "chore(cloud): what the providers hold, and what they issued", paths=[f"{DIR}/", "apps/", "secrets/"])
+    if cloud.get("workers"):
+        workers.apply(ctx, [])
 
 
 @action("cloud", "tofu", "Run OpenTofu itself (import, state, output)", Arg("args", 'Arguments, as one string: "state list"'))

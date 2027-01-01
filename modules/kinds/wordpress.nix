@@ -247,6 +247,7 @@ in
           # On a preview slot these name the app it copies (modules/app-container.nix).
           pv = config.preview;
           isPreview = pv.of != null;
+          sendsMail = !isPreview && config.mail.from != null;
           home = "https://${w.domain}";
           hostnames = [
             w.domain
@@ -264,6 +265,24 @@ in
             WP_HOME = home;
             WORDPRESS_NIX_APPLICATION_PASSWORDS = lib.boolToString w.applicationPasswords;
             WORDPRESS_NIX_ACCESS_ADMIN_PATHS = lib.boolToString w.access.adminPaths;
+          }
+          # The shared email relay and sign-in service (modules/workers.nix): what
+          # avunu/wordpress-cloudflare-email and avunu/jwt-auth read. The relay's secret is
+          # in /run/secrets/email-relay.
+          // lib.optionalAttrs sendsMail (
+            {
+              CLOUDFLARE_EMAIL_RELAY_URL = clusterLib.workers.relayUrl topology config.mail.slug;
+              CLOUDFLARE_EMAIL_FROM = config.mail.from;
+              # Over the sender a shop or a form sets: the relay refuses any other domain.
+              CLOUDFLARE_EMAIL_FORCE_FROM = "true";
+            }
+            // lib.optionalAttrs (config.mail.replyTo != null) {
+              WORDPRESS_NIX_MAIL_REPLY_TO = config.mail.replyTo;
+            }
+          )
+          // lib.optionalAttrs (config.signIn != null) {
+            JWT_AUTH_ISSUER = clusterLib.workers.issuer topology;
+            JWT_AUTH_CLIENT_ID = config.signIn.clientId;
           }
           # A slot answers under whatever hostname its preview was given, which is
           # known only when the preview is made: WordPress takes its home from the
@@ -354,6 +373,8 @@ in
           config = lib.mkIf (config.wordpress != null) {
             tier = lib.mkDefault "monolith";
 
+            mail.platform = lib.mkDefault "wordpress";
+
             module = {
               imports = [ inputs.wordpress-nix.nixosModules.default ];
               services.wordpress-nix = {
@@ -364,7 +385,11 @@ in
                 # The salts; and, outside a preview, the S3 key and mail token. A slot's
                 # database is production's, a moment ago: with no key it cannot change
                 # production's bucket, and its mail and cron stay off (WP_ENV=staging).
-                environmentFiles = [ "/run/secrets/env" ] ++ lib.optional (!isPreview) "/run/secrets/cloud-files";
+                environmentFiles = [
+                  "/run/secrets/env"
+                ]
+                ++ lib.optional (!isPreview) "/run/secrets/cloud-files"
+                ++ lib.optional sendsMail "/run/secrets/email-relay";
                 inherit settings;
                 cron.enable = !isPreview;
                 migrate.enable = true;
@@ -464,6 +489,9 @@ in
             };
             files.cloud-files = wpOwned;
           };
+        }
+        // lib.optionalAttrs (a.mail.from != null) {
+          ${clusterLib.workers.mailGenerator name}.files.env = wpOwned;
         }
         // lib.optionalAttrs (a.wordpress.media != null && a.wordpress.media.backup) {
           # A read-only key to the site's bucket, for the nightly mirror. The host's

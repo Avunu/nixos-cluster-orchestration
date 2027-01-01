@@ -1,0 +1,8 @@
+{
+  "name": "cluster-jwt-auth",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@avunu/jwt-auth-worker": "5.1.0"
+  }
+}

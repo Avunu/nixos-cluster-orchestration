@@ -44,10 +44,11 @@ Generators run offline, so anything a third party issues is a `prompt`, filled o
 | `cache-<cache>-s3/{access-key,secret-key}` | A `niks3` cache's bucket, its own pair. In the caches' container | `avc cloud apply`, or prompt |
 | `alerting/cf-email-token` | Alert emails | Prompt, a Cloudflare token with Email Sending only |
 | `alerting-watchdog/token` | The dead-man heartbeat | Generated |
-| `cloudflare/provision-token` | The operator's own Cloudflare token, for site provisioning and for `avc cloud`; never deployed to a node | Prompt |
+| `cloudflare/provision-token` | The operator's own Cloudflare token, for site provisioning, `avc cloud` and `avc workers`; never deployed to a node | Prompt |
 | `cloud-ovh/{application-key,application-secret,consumer-key}` | The operator's OVH API application, for `avc cloud`, only with `cloud.ovh`; never deployed to a node | Prompt |
 | `cloud-minio/{access-key,secret-key}` | The operator's admin account on the MinIO server, for `avc cloud`, only with `cloud.minio`; it needs `consoleAdmin` or a policy as wide; never deployed to a node | Prompt |
 | `cloud-state/passphrase` | What `cloud/terraform.tfstate` is encrypted with, only with `cloud`; never deployed to a node. Never regenerate it: a new one reads none of the state | Generated |
+| `<app>-email-relay/{secret,env}` | An app with `mail.from`: the secret it shares with the email relay, as `avc workers deploy` reads it (never deployed to a node) and as the app does | Generated |
 | `<app>-cf/cloudflared` | Each app's tunnel | Prompt, from `cloudflared tunnel create` (or `wordpress-nix edge provision`) |
 | `<app>-smtp/smtp-url` | A Rakazo app's outbound mail (`rakazo.mail`): the relay's URL, with a token a person issued in it | Prompt, `smtps://api_token:<token>@smtp.mx.cloudflare.net:465` for Cloudflare's SMTP submission |
 | `wordpress-media-mirror/{access-key,secret-key}` | The WordPress sites' media mirror bucket, only with a `wordpress` app whose `media.backup` is on. On every node, in no container: the backup's host step copies with it | `avc cloud apply`, or prompt |

@@ -159,6 +159,34 @@
       auditBucket = "fixture-audit";
       auditLockDays = 365;
     };
+    # The Workers the apps share (the library's lib/workers.nix): `avc workers deploy`.
+    # An app uses them with `mail.from` and `signIn`; `tenants` is for what is no app here.
+    workers = {
+      accountId = "00000000000000000000000000000000";
+      emailRelay = {
+        hostname = "email-relay.example.com";
+        tenants = [
+          {
+            slug = "elsewhere";
+            platform = "frappe";
+            domains = [ "elsewhere.example.com" ];
+          }
+        ];
+      };
+      signIn = {
+        hostname = "auth.example.com";
+        from = "login@example.com";
+        # Cloudflare's own test key, which always passes.
+        turnstileSiteKey = "1x00000000000000000000AA";
+        tenants = [
+          {
+            clientId = "elsewhere";
+            displayName = "Elsewhere";
+            redirectUris = [ "https://elsewhere.example.com/?jwt_auth_callback=1" ];
+          }
+        ];
+      };
+    };
   };
 
   nodes = {

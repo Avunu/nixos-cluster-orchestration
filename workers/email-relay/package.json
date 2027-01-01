@@ -1,0 +1,8 @@
+{
+  "name": "cluster-email-relay",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@avunu/email-relay-worker": "2.1.0"
+  }
+}
