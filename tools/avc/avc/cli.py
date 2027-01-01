@@ -8,7 +8,7 @@ from typing import Any
 
 from avc import actions, flows, ui  # noqa: F401 — flows registers the actions
 from avc.context import Ctx, find_root
-from avc.errors import Aborted, AvcError
+from avc.errors import Aborted, AvcError, CommandFailed
 from avc.flows import status
 
 
@@ -29,6 +29,9 @@ def build_parser() -> argparse.ArgumentParser:
                     ap.add_argument(f"--{arg.name.replace('_', '-')}", dest=arg.name, action="store_true", help=arg.help)
                 elif arg.option:
                     ap.add_argument(f"--{arg.name.replace('_', '-')}", dest=arg.name, help=arg.help)
+                elif arg.rest:
+                    # Nothing given is an empty list, so it is not asked for.
+                    ap.add_argument(arg.name, nargs=argparse.REMAINDER, help=arg.help)
                 else:
                     # Positionals are optional on the command line: a missing
                     # one is asked for, the same as in the menu.
@@ -95,6 +98,8 @@ def main(argv: list[str] | None = None) -> None:
     except Aborted:
         ui.warn("aborted")
         sys.exit(130)
+    except CommandFailed as e:
+        sys.exit(e.status)
     except AvcError as e:
         ui.err(str(e))
         sys.exit(1)

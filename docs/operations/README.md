@@ -22,6 +22,21 @@ It works from any operator's machine, whatever their `~/.ssh/config` says: it ta
 
 If your `~/.ssh/config` has a `ControlPath` for the node, the connection is opened there, so a plain `ssh root@<node>` uses it too. Otherwise it is at `~/.ssh/avc-<address>`, and `ssh -S ~/.ssh/avc-<address> root@<address>` uses it. With `AVC_NODE_SSH` set (a bastion or an alias), your `~/.ssh/config` decides how to connect.
 
+## A command in an app
+
+```sh
+avc app exec erp bench list-apps
+avc app exec erp                          # a shell
+avc app exec erp bench mariadb < fix.sql  # input and output can be files or pipes
+```
+
+`avc app exec <app>` asks Nomad which node runs the app and runs the command in its container there, as the container's root. Everything after the app's name is the command's, flags included, and arrives as you typed it: write `sh -c '...'` for a pipe or a variable inside the container. `avc` exits with the command's status. A `bench` run this way becomes the site's own user by itself.
+
+- **It is for operators, and it is production.** It goes over the same SSH as everything else `avc` does, as the node's root, and it reaches the app's live data.
+- **The app's code is read-only.** `bench install-app` installs an app that the deployed bench already contains; a new one goes into the bench's repository first.
+- **Keep passwords off the command line.** `avc` keeps the command out of the journal, but a program may log its own arguments, and the process list shows them. Give a secret on standard input.
+- **A restart ends it.** A deploy that only reloads the container leaves the command running; one that restarts it, or a move to another node, does not.
+
 ## First install
 
 Minimum before the first node: both operators' YubiKey identities in `masterIdentities`, your SSH keys in `admins`, the topology filled in, and the `ovh-s3` generator. A site whose repository or inputs are private also needs the cluster-ci Worker and its GitHub App before the first node pulls ([Previews and continuous deployment](previews.md), steps 1 to 4): the install itself is pushed, but the node's pull loop reads GitHub with tokens that Worker hands it. Then [Installing a node](../nodes/installing.md), S0 to S8:

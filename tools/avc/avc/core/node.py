@@ -133,6 +133,10 @@ class Node:
         """Run with the operator's terminal attached (logs, long jobs)."""
         return subprocess.run(self._argv(command, tty=True)).returncode
 
+    def attach(self, command: str, tty: bool) -> int:
+        """Run with `avc`'s own stdin, stdout and stderr: a terminal, or a pipe or file."""
+        return subprocess.run(["ssh", *self.ssh_opts, "-t" if tty else "-T", f"root@{self.host}", command]).returncode
+
     # ── deploy ──────────────────────────────────────────────────────────────
 
     def health(self) -> Health:
