@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@avunu/email-relay-worker": "2.1.0"
+    "@avunu/email-relay-worker": "2.2.0"
   }
 }
