@@ -830,6 +830,7 @@
               inherit pkgs;
               lib = nixpkgs.lib;
               nixDevops = inputs.nix-devops;
+              inherit (inputs.frappe-nix.lib) sanitizeCopy;
             }
           );
 
