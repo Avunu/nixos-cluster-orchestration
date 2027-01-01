@@ -140,10 +140,18 @@ in
 
   system.stateVersion = topology.stateVersion;
 
-  nix.settings.experimental-features = [
-    "nix-command"
-    "flakes"
-  ];
+  nix.settings = {
+    experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
+    # Determinate Nix is not in cache.nixos.org: without its cache, a machine that moves to it
+    # compiles it. Once there, its daemon adds the cache by itself.
+    extra-substituters = [ "https://install.determinate.systems" ];
+    extra-trusted-public-keys = [
+      "cache.flakehub.com-3:hJuILl5sVK4iKm86JzgdXW12Y2Hwd5G07qKtHTOcDCM="
+    ];
+  };
 
   # Nomad is BSL-licensed (unfree).
   nixpkgs.config.allowUnfree = true;

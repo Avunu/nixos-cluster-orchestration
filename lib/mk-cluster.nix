@@ -162,7 +162,7 @@ let
     }
   ) machineModules;
   # ── installing a node ──────────────────────────────────────────────────────
-  # One nixos-install-helper project per node, all through this one call, which holds
+  # One installer project (nixos-common's) per node, all through this one call, which holds
   # what they share. Of the project, a site uses the `deploy` app and nothing else:
   # nixos-anywhere to a rescue system, with `avc boot stage` between the kexec and
   # the partitioning (tools/avc/avc/flows/boot.py). `avc boot install` is what runs it.
@@ -181,15 +181,12 @@ let
   # The hook is `avc`, from the PATH or as `avc boot install` names itself ($AVC): the
   # tool the operator is already running, not a second copy built from this library.
   system = "x86_64-linux";
-  installHelper =
-    libraryInputs.nixos-install-helper
-      or (throw "mkCluster: installers need the library's nixos-install-helper input");
   installers = lib.mapAttrs (
     name: _:
     let
       pkgs = nixpkgs.legacyPackages.${system};
     in
-    installHelper.lib.mkProject {
+    libraryInputs.nixos-common.lib.mkProject {
       inherit
         nixpkgs
         system

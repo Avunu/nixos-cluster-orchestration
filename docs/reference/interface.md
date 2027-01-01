@@ -79,7 +79,7 @@ Other exports:
 | `apps` | `apps.x86_64-linux.install-<node>` for each node: its installer, which `avc boot install` runs. Export it as your flake's `apps`. |
 | `appInputs` | The flake inputs `apps/*.json` declare, as the text `avc app inputs` writes into your `flake.nix`. Export it under that name. |
 | `checks` | `checks.x86_64-linux.app-inputs` and `github-repos`, which hold `flake.nix` and `github-repos.json` to the configuration. Export both, and build them in your merge gate. |
-| `installers` | The same per node as the whole [nixos-install-helper](https://github.com/Avunu/nixos-install-helper) project (`mkProject`'s result), for a site that wants more of it than the `deploy` app. |
+| `installers` | The same per node as the whole [nixos-common](https://github.com/Avunu/nixos-common) installer project (`mkProject`'s result), for a site that wants more of it than the `deploy` app. |
 
 Three things are easy to get wrong:
 

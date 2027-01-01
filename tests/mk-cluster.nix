@@ -231,7 +231,7 @@ let
           == "secrets/per-machine/node1/nomad-tls/agent.key.age";
     }
     {
-      # One installer per node, each nixos-install-helper's `deploy` for the site's own
+      # One installer per node, each nixos-common's `deploy` for the site's own
       # system of that name, and nothing of the installer a cluster does not use.
       name = "mkCluster returns an installer per node: its deploy app, for the node's own system, with avc's step as its hook";
       ok =
