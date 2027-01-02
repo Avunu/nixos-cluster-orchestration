@@ -261,6 +261,7 @@
           inputs.lanzaboote.nixosModules.lanzaboote
           inputs.nixos-common.nixosModules.bootSecurityCore
           inputs.nixos-common.nixosModules.console
+          inputs.nixos-common.nixosModules.nix
           inputs.disko.nixosModules.default
         ];
       };
@@ -838,6 +839,7 @@
               inherit pkgs;
               lib = nixpkgs.lib;
               nodeSystem = self.nixosConfigurations.node1;
+              nixModule = inputs.nixos-common.nixosModules.nix;
             }
           );
 

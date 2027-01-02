@@ -9,6 +9,7 @@
   pkgs,
   lib,
   nodeSystem,
+  nixModule,
 }:
 let
   extended = modules: (nodeSystem.extendModules { inherit modules; }).config;
@@ -175,6 +176,9 @@ else
   pkgs.testers.runNixOSTest {
     name = "github-runner";
     nodes.node = {
+      # The daemon a node has (modules/cluster-common.nix).
+      imports = [ nixModule ];
+      nixosCommon.nix = c.nixosCommon.nix;
       virtualisation = {
         memorySize = 3072;
         cores = 4;
@@ -196,6 +200,7 @@ else
           "kvm"
           "nixos-test"
         ];
+        inherit (c.nix.settings) use-cgroups;
         substituters = lib.mkForce [ ];
       };
       systemd.slices.nixbuilds.sliceConfig = slice // {
@@ -245,6 +250,7 @@ else
               "after": "daemon-alive",
           }, got
           assert got["trusted"] in ("false", "0", "null"), got
+      node.succeed("systemctl show nix-daemon -p ExecStart | grep determinate-nixd")
       node.succeed("systemctl show nix-daemon -p Slice | grep nixbuilds.slice")
     '';
   }
