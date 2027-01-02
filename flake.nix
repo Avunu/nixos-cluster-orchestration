@@ -723,6 +723,16 @@
             }
           );
 
+          # The odoo kind's several databases, on the fixture node1.
+          checks.odoo-databases = detach (
+            _:
+            import ./tests/odoo-databases.nix {
+              inherit pkgs;
+              lib = nixpkgs.lib;
+              nodeSystem = self.nixosConfigurations.node1;
+            }
+          );
+
           # The rakazo kind's wiring on the fixture node1, and what incus.enable gives the
           # container, the nodes, and nothing else.
           checks.rakazo = detach (
