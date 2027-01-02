@@ -121,6 +121,15 @@
       url = "github:Avunu/cloudflare-email";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Avunu/nix-hardening's NixOS module, imported on every node: DISA's rules as options a
+    # node checks itself against. Off here; a site turns them on with its organization's
+    # choices (checks.hardening).
+    # Pinned to a commit, so a change to a rule reaches nodes only through a pull request
+    # here. A site reads its choices with this same pin: `follows = "cluster/nix-hardening"`.
+    nix-hardening = {
+      url = "github:Avunu/nix-hardening/aee5bbd38d2aeae82310f168c92166b4088aa4f2";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # Avunu/samba-nix provides the samba-dc kind's DC (nixosModules.server) and its
     # authentik wiring (nixosModules.authentik); nix-community/authentik-nix provides
     # authentik itself. Its nixpkgs is not followed, as samba-nix does not: the project
@@ -178,6 +187,7 @@
 
       # Everything mkCluster imports on every machine, and what `nixosModules` exports.
       clusterModuleSet = {
+        hardening = inputs.nix-hardening.nixosModules.default;
         zfsHost = ./modules/zfs-host.nix;
         # The filesystems a node supports: the ones it mounts (lib/filesystems.nix).
         filesystems = ./modules/filesystems.nix;
@@ -1282,6 +1292,15 @@
           # against dm-crypt, the bucket of a plaintext volume against the encrypted one, a
           # real zstd core that a grep cannot see into.
           checks.canary-scan = detach (_: canaryScan { });
+
+          # nix-hardening's rules on a node: off by default, and what turning one on says.
+          checks.hardening = detach (
+            _:
+            import ./tests/hardening.nix {
+              inherit pkgs lib;
+              node = fixtureCluster.nixosConfigurations.node1;
+            }
+          );
 
           # The boot security posture and its one opt-out: what evaluates, what is
           # refused, and that each refusal is for the reason it claims. Eval only.

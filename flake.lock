@@ -1898,6 +1898,27 @@
         "type": "github"
       }
     },
+    "nix-hardening": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798755764,
+        "narHash": "sha256-Bj/Uc7nqTZPvOruGny3lcgzpt4g71wflyWIPZhwdatE=",
+        "owner": "Avunu",
+        "repo": "nix-hardening",
+        "rev": "aee5bbd38d2aeae82310f168c92166b4088aa4f2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Avunu",
+        "repo": "nix-hardening",
+        "rev": "aee5bbd38d2aeae82310f168c92166b4088aa4f2",
+        "type": "github"
+      }
+    },
     "nix-vm-test": {
       "inputs": {
         "nixpkgs": [
@@ -3317,6 +3338,7 @@
           "lanzaboote"
         ],
         "nix-devops": "nix-devops_3",
+        "nix-hardening": "nix-hardening",
         "nixos-common": "nixos-common",
         "nixos-install-helper": "nixos-install-helper",
         "nixpkgs": [

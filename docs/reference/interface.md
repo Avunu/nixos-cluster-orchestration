@@ -68,6 +68,31 @@ Other exports:
 | `templates.default` | The consumer flake skeleton. |
 | `nixosConfigurations`, `agenix-rekey`, `clusterSecrets`, `opsIndex` | The **fixture** cluster's, for this repository's checks. Yours come from your own `mkCluster` call. |
 
+## Hardening rules
+
+Every node imports [nix-hardening](https://github.com/Avunu/nix-hardening)'s module (also exported as `nixosModules.hardening`). Each rule is `off` until your site turns it on, so nothing changes by default. A rule at `report` warns and still builds; at `enforce` it refuses to build. `config.hardening.results` says where each rule stands.
+
+Keep your organization's choices in a profile (a TOML file) and read it with the library's own pin of nix-hardening:
+
+```nix
+inputs = {
+  nix-hardening.follows = "cluster/nix-hardening";
+  hardening-profile = {
+    url = "github:OWNER/hardening-standards-profile";
+    flake = false;
+  };
+};
+
+# in mkCluster:
+extraModules = [
+  (inputs.nix-hardening.lib.fromProfile "${inputs.hardening-profile}/profile.toml")
+];
+```
+
+The nix-hardening README lists the rules. Only nodes are checked, not app containers.
+
+## What `mkCluster` returns
+
 `mkCluster` returns:
 
 | Attribute | What it is |
