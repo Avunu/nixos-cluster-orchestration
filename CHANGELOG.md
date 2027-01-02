@@ -1,5 +1,24 @@
 # Changelog
 
+## [6.10.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.9.0...v6.10.0) (2027-01-02)
+
+
+### Features
+
+* **avc:** app exec runs a command in an app's container ([#183](https://github.com/Avunu/nixos-cluster-orchestration/issues/183)) ([f87ba14](https://github.com/Avunu/nixos-cluster-orchestration/commit/f87ba14e065c612129a431c3079c3e765830f0e6))
+* deploy the shared email relay and sign-in Workers with the apps' settings ([#179](https://github.com/Avunu/nixos-cluster-orchestration/issues/179)) ([4c5dacf](https://github.com/Avunu/nixos-cluster-orchestration/commit/4c5dacf788bae8f6b6aa06e5cf5be9dd697f1b9e))
+* **dev-data:** make a development copy of now, when it is asked for ([#178](https://github.com/Avunu/nixos-cluster-orchestration/issues/178)) ([10af5f0](https://github.com/Avunu/nixos-cluster-orchestration/commit/10af5f079dade13766e9c210a1b4d6bf974ea21c))
+* **kinds:** sanitized database copies for an app's developers ([#173](https://github.com/Avunu/nixos-cluster-orchestration/issues/173)) ([87a120b](https://github.com/Avunu/nixos-cluster-orchestration/commit/87a120b084ddfb4d762cd332436bb23beb1ac06a))
+* **odoo:** serve several databases from one app ([#172](https://github.com/Avunu/nixos-cluster-orchestration/issues/172)) ([0b561f0](https://github.com/Avunu/nixos-cluster-orchestration/commit/0b561f0f9663003e0b9c90c6efa8150d4ba10669))
+* run Determinate Nix on every node ([#190](https://github.com/Avunu/nixos-cluster-orchestration/issues/190)) ([fc8fe0b](https://github.com/Avunu/nixos-cluster-orchestration/commit/fc8fe0b72a3dedb5c17f8714a476e14040cb6481))
+
+
+### Bug Fixes
+
+* **deps:** bump nixos-common ([#167](https://github.com/Avunu/nixos-cluster-orchestration/issues/167)) ([63e5a6a](https://github.com/Avunu/nixos-cluster-orchestration/commit/63e5a6ac74cc361816a69cab821ee043f465753f))
+* **deps:** bump samba-nix ([#174](https://github.com/Avunu/nixos-cluster-orchestration/issues/174)) ([c32ab86](https://github.com/Avunu/nixos-cluster-orchestration/commit/c32ab864cfa83a3b54f41d66721adf9a8326908f))
+* **deps:** wordpress-nix 3.5.0 ([#171](https://github.com/Avunu/nixos-cluster-orchestration/issues/171)) ([51ecea8](https://github.com/Avunu/nixos-cluster-orchestration/commit/51ecea8c2679d7d9249270ccb61aa22d79c32b6e))
+
 ## [6.9.0](https://github.com/Avunu/nixos-cluster-orchestration/compare/v6.8.0...v6.9.0) (2026-12-30)
 
 
