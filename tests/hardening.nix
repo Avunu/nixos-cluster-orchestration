@@ -30,6 +30,9 @@ let
       builtins.filter (a: !a.assertion && lib.hasPrefix "hardening:" a.message) config.assertions
     );
 
+  # A host file that sets a cipher no list allows.
+  weak.services.openssh.settings.Ciphers = lib.mkForce [ "3des-cbc" ];
+
   failures = lib.runTests {
     testANodeChecksNothingUntilItsSiteTurnsARuleOn = {
       expr = node.config.hardening.results;
@@ -51,21 +54,31 @@ let
       ];
     };
 
-    testAReportedRuleStillBuilds = {
-      expr = refusals (site [
-        choices
-        {
-          hardening.rules.V-268089.level = lib.mkForce "report";
-          services.openssh.settings.Ciphers = lib.mkForce [ "3des-cbc" ];
-        }
-      ]);
-      expected = [ ];
+    testAReportedRuleStillBuildsAndIsRecorded = {
+      expr =
+        let
+          config = site [
+            choices
+            { hardening.rules.V-268089.level = lib.mkForce "report"; }
+            weak
+          ];
+        in
+        [
+          (refusals config)
+          config.hardening.results.V-268089
+          (builtins.any (lib.hasInfix "3des-cbc") config.warnings)
+        ];
+      expected = [
+        [ ]
+        "failed: SSH offers ciphers that are not allowed: 3des-cbc"
+        true
+      ];
     };
 
     testAHostFileSettingAWeakCipherIsRefused = {
       expr = refusals (site [
         choices
-        { services.openssh.settings.Ciphers = lib.mkForce [ "3des-cbc" ]; }
+        weak
       ]);
       expected = [ "hardening: V-268089: SSH offers ciphers that are not allowed: 3des-cbc" ];
     };
