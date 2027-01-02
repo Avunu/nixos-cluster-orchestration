@@ -71,30 +71,28 @@ in
   # heap the rest of the RAM. ZFS would otherwise happily take half of it.
   boot.kernelParams = [
     "zfs.zfs_arc_max=8589934592"
-
-    # ── zswap ──────────────────────────────────────────────────────────────
-    # A RAM-resident compressed cache in front of the disk swap partitions
-    # (lib/mk-disk-layout.nix): pages get compressed into it first and only
-    # spill to disk once the pool is full, so the partitions are reached
-    # under real pressure rather than on every swap-out. No swap-on-zvol
-    # here — a swapfile on a zvol is deadlock-prone (the zvol's own write
-    # path can need to allocate memory), which is why this used to be
-    # zramSwap instead; a real partition avoids that without giving up
-    # zswap's benefit over plain zram (see nixos-micro-desktop's
-    # modules/system/storage.nix, where this same config is proven out).
-    #
-    # lz4 over the zstd default: cheap decompression matters more than
-    # ratio when CPU is shared with Nomad workloads.
-    #
-    # zsmalloc is the only allocator left as of 6.10 (z3fold and zbud were
-    # both removed) — named explicitly rather than left to whatever the
-    # kernel still defaults to.
-    "zswap.enabled=1"
-    "zswap.compressor=lz4"
-    "zswap.zpool=zsmalloc"
-    "zswap.max_pool_percent=20"
-    "zswap.shrinker_enabled=1"
   ];
+
+  # ── zswap ────────────────────────────────────────────────────────────────────
+  # A RAM-resident compressed cache in front of the disk swap partitions
+  # (lib/mk-disk-layout.nix): pages get compressed into it first and only
+  # spill to disk once the pool is full, so the partitions are reached
+  # under real pressure rather than on every swap-out. No swap-on-zvol
+  # here — a swapfile on a zvol is deadlock-prone (the zvol's own write
+  # path can need to allocate memory), which is why this used to be
+  # zramSwap instead; a real partition avoids that without giving up
+  # zswap's benefit over plain zram.
+  #
+  # A changed value is sure to apply only after a reboot: NixOS sets it in the
+  # running kernel too, but one switch late (boot.kernel.sysfs).
+  boot.zswap = {
+    # Every node has swap. A VM test has none, and NixOS refuses zswap without it.
+    enable = config.swapDevices != [ ];
+    # Over the zstd default: cheap decompression matters more than ratio when CPU is
+    # shared with Nomad workloads.
+    compressor = "lz4";
+    maxPoolPercent = 20;
+  };
 
   # zswap benefits from eager swapping: a page sent to swap lands in its
   # RAM-resident compressed pool first, which is nearly as cheap as not
