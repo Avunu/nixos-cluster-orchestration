@@ -495,7 +495,7 @@ in
     assertions =
       lib.mapAttrsToList (n: a: {
         assertion = a.devData.sanitize != null;
-        message = "clusterApps.${n}: devData.groups is set, and nothing can sanitize this app's database: only the odoo kind can (devData.sanitize).";
+        message = "clusterApps.${n}: devData.groups is set, and nothing can sanitize this app's database: only the odoo and frappe kinds can (devData.sanitize), and frappe needs a frappe-nix that has lib.sanitizeCopy.";
       }) sources
       ++ lib.mapAttrsToList (n: _: {
         assertion = config.cluster.state.enable && dataOf n != null;

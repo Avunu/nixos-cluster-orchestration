@@ -208,6 +208,29 @@ in
               };
             };
 
+            # A development copy (modules/dev-data.nix): switched off and the people taken out of
+            # it, in one transaction, by frappe-nix's rules and those of the bench's apps
+            # (frappe-nix, "Sanitize a copy of production"). Null, and refused there, with a
+            # frappe-nix of the site's own from before it had this.
+            devData = {
+              # frappe-nix's default for database.name.
+              database = lib.mkDefault (lib.replaceStrings [ "." "-" ] [ "_" "_" ] f.site);
+              sanitize =
+                if inputs.frappe-nix.lib ? sanitizeCopy then
+                  ''
+                    ${
+                      lib.getExe (
+                        inputs.frappe-nix.lib.sanitizeCopy {
+                          inherit pkgs;
+                          inherit (f) package;
+                        }
+                      )
+                    } ${lib.escapeShellArg config.devData.database} --socket "$MYSQL_UNIX_PORT" --user devdata --yes
+                  ''
+                else
+                  null;
+            };
+
             preview.origin = "unix:${nginxSocket}";
             preview.socketGroups = [ "frappe" ];
             preview.healthPath = lib.mkDefault "/api/method/ping";

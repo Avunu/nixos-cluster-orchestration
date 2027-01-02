@@ -16,6 +16,7 @@
 #   - it needs neither the app's container nor its dataset mounted: a replica will do;
 #   - however it ends, killed too, nothing of the work is left on the node, and the app has
 #     gone on with its data as it was;
+#   - frappe-nix's sanitizer, the real one, does its work in there, on a small site;
 #   - the service can ask as it is run: without rights, the socket mounted read-only.
 #
 # Run: nix build .#checks.x86_64-linux.dev-data-vm -L   (needs KVM)
@@ -23,6 +24,8 @@
   pkgs,
   lib,
   nixDevops,
+  # frappe-nix's lib.sanitizeCopy.
+  sanitizeCopy,
 }:
 let
   clusterLib = import ../lib { inherit lib; };
@@ -128,6 +131,14 @@ let
     print("copy", said["copy"]["name"], said["copy"]["suffix"])
   '';
 
+  # It reads a bench's interpreter and its apps' rules, and nothing else of it.
+  frappeSanitize = sanitizeCopy {
+    inherit pkgs;
+    package = pkgs.runCommand "bench" {
+      passthru.pythonEnv = pkgs.python3.withPackages (ps: [ ps.mysqlclient ]);
+    } "mkdir -p $out/bench/apps";
+  };
+
   # What a hostile sanitizer would try. None of it may work, and it is said in the table, so
   # that the test reads it in the copy.
   tryAll = other: ''
@@ -232,7 +243,10 @@ pkgs.testers.runNixOSTest {
               log_bin = "binlog";
               event_scheduler = "ON";
             };
-            ensureDatabases = [ "site" ];
+            ensureDatabases = [
+              "site"
+              "erp"
+            ];
           };
           system.stateVersion = "25.11";
         };
@@ -272,12 +286,17 @@ pkgs.testers.runNixOSTest {
             sql "update people set name = concat('person ', id)"
             sql "create table reached (what text)"
             sql "insert into reached values ('reached:$reached')"
+            # The frappe kind's command (modules/kinds/frappe.nix), on a database of its own.
+            ${lib.getExe frappeSanitize} erp --socket "$MYSQL_UNIX_PORT" --user devdata --yes
+            sql "create table erp as select name from erp.tabCustomer union all
+              select concat('scheduler ', value) from erp.tabSingles"
           '';
         };
       };
     };
 
   testScript = ''
+    import re
     import shlex
 
     BUCKET = "/srv/s3/fixture-dev-data"
@@ -343,6 +362,7 @@ pkgs.testers.runNixOSTest {
     pg("alter system set shared_preload_libraries = 'nowhere'")
     machine.succeed("nixos-container run pgapp -- su postgres -c 'psql -XAtl' | grep '^pgapp|' | grep -q en_US.UTF-8")
     my("create table people (id int, name text) engine=innodb; insert into people values (1, 'Ezekiel Canary')")
+    machine.succeed("nixos-container run myapp -- mariadb erp < ${./fixtures/frappe-site.sql}")
     my("create event later on schedule every 1 day starts current_timestamp + interval 1 day do delete from people")
 
     with subtest("PostgreSQL, as it is now, sanitized"):
@@ -365,6 +385,9 @@ pkgs.testers.runNixOSTest {
         assert "person 1" in text and "Canary" not in text, text
         assert "('reached:')" in text, text
         assert "EVENT `later`" in text, text
+        # frappe-nix's sanitizer ran: a record named after its customer has another name.
+        erp = re.search(r"INSERT INTO `erp` VALUES\s*(.*?);", text, re.S)
+        assert erp and "scheduler 0" in erp[1] and erp[1].count("(") == 2, text
         assert "CREATE DATABASE" not in text and "devdata" not in text, text
 
     with subtest("in the bucket it is encrypted"):

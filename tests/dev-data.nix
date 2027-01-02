@@ -111,6 +111,24 @@ let
           ) != null;
     }
     {
+      name = "the Frappe copy is made by frappe-nix's sanitizer, in the site's own database";
+      ok =
+        let
+          cfg = extended [
+            server
+            { clusterApps.demo-erp.devData.groups = [ "dev-erp" ]; }
+          ];
+          erp = cfg.clusterApps.demo-erp;
+        in
+        copied cfg == [ "demo-erp" ]
+        && erp.devData.database == "erp_example_com"
+        &&
+          erp.devData.database
+          == cfg.containers.demo-erp.config.services.frappe-nix.sites."erp.example.com".database.name
+        && lib.hasInfix "/bin/frappe-sanitize-copy erp_example_com --socket \"$MYSQL_UNIX_PORT\" --user devdata --yes" erp.devData.sanitize
+        && !(lib.any (lib.hasInfix "devData") (refusals cfg));
+    }
+    {
       name = "the site's own provider has the client and lets everyone through to the service, which decides";
       ok =
         let
