@@ -18,6 +18,8 @@
       "https://cache.avunu.io/samba-nix"
       "https://cache.avunu.io/wordpress-nix"
       "https://nix-community.cachix.org"
+      # Determinate Nix, which cache.nixos.org does not have.
+      "https://install.determinate.systems"
     ];
     extra-trusted-public-keys = [
       "nixos-cluster-orchestration-1:WR9SSghY2+qDqduKI9O0fUBJHriBxff7rM0SKuuLpCE="
@@ -30,6 +32,7 @@
       "samba-nix-1:YjkBkLKgO+vtUUNbSpvQrshTsV4+TpTC0PuFQX2xgOU="
       "wordpress-nix-1:EToVf3ThLFVzlmNra8y1RvxkDG3yiTdnEZYtIiyUe+E="
       "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
+      "cache.flakehub.com-3:hJuILl5sVK4iKm86JzgdXW12Y2Hwd5G07qKtHTOcDCM="
     ];
   };
 
@@ -38,6 +41,10 @@
     # and what those tests ran on: the inputs that follow it are its own, so they hold for the
     # nodes and are not run again here. A bump of any of them is a release of nixos-common
     # (checks.shared-pins, docs/maintaining/testing.md).
+    #
+    # Also the installer (lib/mk-cluster.nix, `installers`): nixos-anywhere with a step between
+    # the kexec and the partitioning, where `avc boot install` makes the node's TPM identity and
+    # hands over the partitioning secrets.
     nixos-common.url = "github:Avunu/nixos-common/release";
     nixpkgs.follows = "nixos-common/nixpkgs";
     disko.follows = "nixos-common/disko";
@@ -56,16 +63,6 @@
       url = "github:oddlama/agenix-rekey/87e5d5f2ca5de294eb5386c2773b94d58ec9773b";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
-    };
-
-    # The installer (lib/mk-cluster.nix, `installers`): nixos-anywhere with a step
-    # between the kexec and the partitioning, where `avc boot install` makes the node's
-    # TPM identity and hands over the partitioning secrets. Not part of what a node
-    # boots, so not in the boot stack.
-    nixos-install-helper = {
-      url = "github:Avunu/nixos-install-helper";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.disko.follows = "disko";
     };
 
     # Payload modules, imported by the kinds (modules/kinds/). A consumer can set
@@ -1373,7 +1370,7 @@
           # mechanism withstands is nixos-common's to test, on the pins below.
           checks.boot-fallback = detach (_: bootTest ./tests/boot-fallback.nix { });
           checks.boot-install = detach (_: bootTest ./tests/boot-install.nix { });
-          # A node installed through the real installer: nixos-install-helper's deploy,
+          # A node installed through the real installer: nixos-common's deploy,
           # nixos-anywhere's kexec, `avc boot stage` between it and the partitioning, the
           # identity made on the machine's TPM, the recovery key, and a TPM that is not the
           # node's (tests/install-node.nix).
@@ -1381,7 +1378,7 @@
             _:
             bootTest ./tests/install-node.nix {
               inherit nixpkgs sealedAge secretsModule;
-              installHelper = inputs.nixos-install-helper;
+              nixosCommon = inputs.nixos-common;
               avc = self'.packages.avc;
             }
           );

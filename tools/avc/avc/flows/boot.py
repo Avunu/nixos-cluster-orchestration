@@ -172,7 +172,7 @@ def preflight(ctx: Ctx, node: str) -> None:
 #
 # `install` verifies the rescue system's SSH host key, asks, then runs the site's installer
 # for the node (`nix run .#install-<node>`, lib/mk-cluster.nix): nixos-anywhere from
-# nixos-install-helper, in two runs with `stage` between them.
+# nixos-common, in two runs with `stage` between them.
 #
 #   0. The rescue system's host key, read from it and compared by the operator with what
 #      the server's console shows (or with --host-key-fingerprint), then pinned: every

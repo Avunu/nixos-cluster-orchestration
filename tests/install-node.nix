@@ -2,7 +2,7 @@
 # path replaced that a VM lets run.
 #
 #   operator  The operator's machine: avc (its `stage_node`, the function `avc boot stage`
-#             is), nixos-install-helper's `deploy` app as mkProject builds it with a
+#             is), nixos-common's `deploy` app as mkProject builds it with a
 #             pre-install hook, nixos-anywhere, age, and a site whose secrets are real
 #             ciphertext under a master key (the fixture's: a file, where a site's is a
 #             YubiKey). No TPM.
@@ -55,8 +55,8 @@
   lanzabooteModule,
   secretsModule,
   sealedAge,
-  # The library's nixos-install-helper input, and the nixpkgs flake it builds with.
-  installHelper,
+  # The library's nixos-common input, for its installer, and the nixpkgs flake it builds with.
+  nixosCommon,
   nixpkgs,
   # The operations tool (lib/avc.nix).
   avc,
@@ -85,7 +85,7 @@ let
   # (a site's install downloads nixos-images' release). Built here from nixos-images'
   # own modules, on this flake's nixpkgs, with one of them replaced: see
   # ./lib/kexec-restore-remote-access.nix.
-  nixosImages = installHelper.inputs.nixos-anywhere.inputs.nixos-images;
+  nixosImages = nixosCommon.inputs.nixos-anywhere.inputs.nixos-images;
   #
   # makeInitrdNG is a callPackage of a function with `symlinks ? { }` (nixpkgs 3f1259cf,
   # "systemd-initrd: use a merged /usr layout"), so callPackage fills it with the
@@ -270,7 +270,7 @@ let
 
   project =
     nodes:
-    installHelper.lib.mkProject {
+    nixosCommon.lib.mkProject {
       inherit nixpkgs system;
       # Never evaluated: the system is handed over built (IH_STORE_PATHS).
       self = {

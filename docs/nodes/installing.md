@@ -67,7 +67,7 @@ avc boot install <node> root@<rescue-address>
 
 From the provider's rescue system, booted with your SSH key, with outbound network and Secure Boot not enforcing, **and with the server's console open** (OVH: the IPMI/KVM of the server, in the Manager): the first thing `avc` asks is something only the console can answer.
 
-`avc` runs the preflight again, verifies the rescue system's SSH host key, asks you to type the node's name, and runs the site's installer for the node, `nix run .#install-<node>`: [nixos-install-helper](https://github.com/Avunu/nixos-install-helper)'s network install, which is nixos-anywhere in two runs with a step of `avc`'s between them.
+`avc` runs the preflight again, verifies the rescue system's SSH host key, asks you to type the node's name, and runs the site's installer for the node, `nix run .#install-<node>`: [nixos-common](https://github.com/Avunu/nixos-common)'s network install, which is nixos-anywhere in two runs with a step of `avc`'s between them.
 
 0. **The host key.** A rescue system has an SSH host key nobody has seen before, and this install sends that address the node's recovery key and takes from it the recipient every secret the node reads is encrypted to. So `avc` reads the key the address presents, prints its fingerprint, and asks whether the console shows the same one. At the console, logged in to the rescue system:
 
