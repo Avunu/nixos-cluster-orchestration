@@ -1,16 +1,18 @@
 """Apps: what runs where, and the everyday operations on one app — status,
-logs, restart, backup, restore — without knowing which node Nomad put it on,
+logs, a command, restart, backup, restore — without knowing which node Nomad put it on,
 which job name, or the nomad ACL incantation."""
 
 from __future__ import annotations
 
 import json
 import shlex
+import sys
 from typing import TYPE_CHECKING
 
 from avc import ui
 from avc.actions import Arg, action
-from avc.errors import AvcError
+from avc.core import guest
+from avc.errors import AvcError, CommandFailed
 
 if TYPE_CHECKING:
     from avc.context import Ctx
@@ -81,6 +83,22 @@ def logs(ctx: Ctx, app: str, follow: bool) -> None:
     # the app, its tunnel and its units log.
     cmd = f"journalctl -M {shlex.quote(app)} --no-pager " + ("-f" if follow else "-n 200")
     _where(ctx, app).stream(cmd)
+
+
+@action(
+    "app",
+    "exec",
+    "Run a command in the app's container, as root there",
+    Arg("app", "App", choices=app_names),
+    Arg("command", "Command (blank = a shell)", rest=True),
+)
+def exec_(ctx: Ctx, app: str, command: list[str]) -> None:
+    # `avc app exec erp -- bench migrate`: the separator is avc's, any later one the command's.
+    argv = command[1:] if command[:1] == ["--"] else command
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    rc = _where(ctx, app).attach(guest.exec_command(app, argv, tty), tty)
+    if rc != 0:
+        raise CommandFailed(rc)
 
 
 @action("app", "restart", "Restart (nomad job restart)", Arg("app", "App", choices=app_names))

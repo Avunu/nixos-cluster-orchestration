@@ -18,6 +18,7 @@
 #   - links the container's root leaves in its root file system do not lead the node's start
 #     script, which runs as the node's root, out of it;
 #   - the node never mounts what the container made, whatever mountpoint it gave it;
+#   - `avc app exec` runs a command in either kind of container as it was typed;
 #   - a guest's reboot is delegated to anew, and a stop leaves nothing delegated or mounted.
 #
 # Run: nix build .#checks.x86_64-linux.app-user-namespace -L   (needs KVM)
@@ -138,7 +139,11 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import runpy
     import shlex
+
+    # What `avc app exec` sends to the node.
+    GUEST = runpy.run_path("${../tools/avc/avc/core/guest.py}")
 
     APP = "${app}"
     MINE = "rpool/state/scratch/${app}"
@@ -156,6 +161,36 @@ pkgs.testers.runNixOSTest {
         code, out = node.execute(inside(cmd) + " 2>&1", timeout=60)
         print(f"==> {cmd}  ->  {code} {out.strip()[-160:]}")
         assert code != 0, (cmd, out)
+
+    def execs():
+        def run(*argv, tty=False, stdin="</dev/null"):
+            line = GUEST["exec_command"](APP, list(argv), tty)
+            if tty:
+                line = f"script -qec {shlex.quote(line)} /dev/null"
+            return node.execute(f"{line} {stdin}", timeout=60)
+
+        # every argument as it was typed, whatever a shell or systemd would make of it
+        words = ["a b", "$HOME", "$" + "{HOME}", "%n", "it's", "", "*", "--", "-x"]
+        assert run("printf", "%s\n", *words) == (0, "".join(w + "\n" for w in words))
+        assert run("sh", "-c", 'echo "$(hostname) $(id -un) $HOME $PWD"')[1].split() == [
+            sh("hostname").strip(), "root", "/root", "/root",
+        ]
+        assert run("sh", "-c", "exit 7")[0] == 7
+        assert run("no-such-command", stdin="2>/dev/null </dev/null")[0] == 127
+        node.succeed("printf 'one\ntwo\n' > /tmp/in")
+        assert run("wc", "-l", stdin="</tmp/in")[1].strip() == "2"
+        assert run("sh", "-c", "echo out; echo err >&2", stdin="2>/dev/null")[1] == "out\n"
+        # no command is a shell, with the login environment and nothing of its own in the output
+        node.succeed("echo 'echo $HOME; command -v zfs > /dev/null && exit 3' > /tmp/in")
+        shell = run(stdin="2>&1 </tmp/in")
+        assert shell == (3, "/root\n"), shell
+        code, out = run("sh", "-c", "test -t 0 && test -t 1 && echo terminal; exit 4", tty=True)
+        assert code == 4 and "terminal" in out, (code, out)
+        # it leaves no unit, and no argument in the journal
+        run("echo", "a-secret-argument")
+        assert "a-secret-argument" not in node.succeed(f"journalctl -M {APP} --no-pager")
+        assert "a-secret-argument" not in node.succeed("journalctl -u container@* --no-pager")
+        assert "run-" not in sh("systemctl list-units --all --plain --no-legend --type=service | grep '^run-' || true")
 
     def become(which):
         node.succeed(f"/run/booted-system/specialisation/{which}/bin/switch-to-configuration test")
@@ -184,6 +219,7 @@ pkgs.testers.runNixOSTest {
     with subtest("the app runs without a namespace, and writes"):
         become("plain")
         assert sh("cat /proc/1/uid_map").split() == ["0", "0", "4294967295"]
+        execs()
         sh(
             "install -d -o svc -g svc -m 700 ${guestState}/data && echo one > ${guestState}/data/f"
             " && chown svc:svc ${guestState}/data/f && echo root > ${guestState}/r && chmod 600 ${guestState}/r"
@@ -206,6 +242,7 @@ pkgs.testers.runNixOSTest {
         pid = node.succeed(f"machinectl show {APP} -p Leader --value").strip()
         assert node.succeed(f"stat -c %u /proc/{pid}").strip() == base
         files_are_whole()
+        execs()
         # and what it writes there is owned on disk as before
         sh("su -s /bin/sh svc -c 'echo two > ${guestState}/data/g' && touch ${guestState}/new")
         assert owners(f"{STATE}/data/g") == "990:990" and owners(f"{STATE}/new") == "0:0"

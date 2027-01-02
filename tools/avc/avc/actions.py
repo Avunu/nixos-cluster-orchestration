@@ -9,6 +9,7 @@ there is a fixed set (apps, nodes, generators), typed otherwise.
 
 from __future__ import annotations
 
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -28,6 +29,7 @@ class Arg:
     flag: bool = False  # a boolean --switch instead of a value
     optional: bool = False  # positional that may be left out (default None)
     option: bool = False  # a --name VALUE that may be left out (default None)
+    rest: bool = False  # the rest of the command line, flags and all, as a list: the last Arg
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,11 @@ class Action:
                 values[a.name] = bool(values.get(a.name))
             elif a.optional or a.option:
                 values[a.name] = None
+            elif a.rest:
+                try:
+                    values[a.name] = shlex.split(ui.text(a.help))
+                except ValueError as e:  # an unclosed quote
+                    raise AvcError(f"{a.name}: {e}") from e
             elif a.choices is not None:
                 options = a.choices(ctx)
                 if not options:
