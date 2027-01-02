@@ -63,12 +63,16 @@ let
     S3_KEY='fixture-key'
     S3_SECRET='fixture-secret'
   '';
+  emailRelay = pkgs.writeText "fixture-wordpress-email-relay" ''
+    CLOUDFLARE_EMAIL_RELAY_SECRET='fixture-relay-secret'
+  '';
 
   harness = import ./lib/cluster-harness.nix {
     inherit pkgs lib topology;
     extraFixtureSources = {
       "demo-site/env" = salts;
       "demo-site-cloud-files/cloud-files" = cloudFiles;
+      "demo-site-email-relay/env" = emailRelay;
     };
   };
 
@@ -111,6 +115,7 @@ let
         # The fixture's demo-site, whose secrets the fixture has (tests/fixtures/secrets).
         demo-site = {
           inherit wordpress;
+          mail.from = "demo-site@example.com";
           module =
             { pkgs, ... }:
             {
@@ -123,6 +128,8 @@ let
         demo-site-pv1 = {
           inherit wordpress;
           preview.of = "demo-site";
+          # As the app it copies has it: the slot is what must not use it.
+          mail.from = "demo-site@example.com";
           backup.enable = false;
           module =
             { pkgs, ... }:
@@ -302,6 +309,12 @@ pkgs.testers.runNixOSTest {
           up("demo-site-pv1")
           install("demo-site-pv1", f"https://{DOMAIN}")
           guest("demo-site-pv1", "test ! -e /run/secrets/cloud-files")
+          guest("demo-site-pv1", "test ! -e /run/secrets/email-relay")
+          # The relay's settings and secret, as WordPress reads them: the site's, not the slot's.
+          relay = shlex.quote('echo getenv("CLOUDFLARE_EMAIL_RELAY_URL"), " ", getenv("CLOUDFLARE_EMAIL_RELAY_SECRET");')
+          sends = wp("demo-site", f"eval {relay}")
+          assert sends == "https://email-relay.example.com/send/demo-site fixture-relay-secret", sends
+          assert wp("demo-site-pv1", f"eval {relay}") == ""
           guest("demo-site-pv1", "test -e /run/secrets/env")
           node1.fail("nixos-container run demo-site-pv1 -- systemctl is-active wordpress-cron.timer")
           assert wp("demo-site-pv1", "eval 'echo WP_ENV;'") == "staging"

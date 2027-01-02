@@ -40,6 +40,74 @@ No user may delete an object version, so on the versioned bucket a node that is 
 
 **A tunnel made by hand is adopted.** An app that already has a `tunnel.id` gets an import of it, and its secret and its name stay as they are. A DNS record made by hand is under [DNS](#dns). An OVH bucket that exists already is adopted without asking: the provider lists the project's buckets in `cloud.ovh.region` at every plan, and one it lists is imported, its encryption, owner and tags (and an unversioned bucket's versioning) taken as they are. A user and key pair are made for it as for any bucket; one made by hand is then yours to remove once the new pair is deployed. The backup bucket on a MinIO server that exists already, empty or not, is adopted the same way, once, before the first apply: `avc cloud tofu "import minio_s3_bucket.backup <bucket>"` (`state_backup` for the state backup's). Its objects stay; the apply turns versioning on and sets the lifecycle, which replace what the bucket had. There is no `import` block for it, because one fails every plan where the bucket does not exist yet. Do not import a user made by hand: its secret is not something OpenTofu can read back, so there would be no key to write. Remove it, or leave it, and let the apply make `<site>-backup`.
 
+## The shared Workers
+
+Two Cloudflare Workers serve all the apps: the [email relay](https://github.com/Avunu/email-relay-worker), which sends their mail, and the [sign-in service](https://github.com/Avunu/jwt-auth-worker). Their code is pinned in the library (`workers/email-relay`, `workers/jwt-auth`), and avc deploys them with wrangler:
+
+```nix
+# topology.nix
+cloud.workers = {
+  accountId = "…";                          # the account they run in
+  emailRelay.hostname = "email-relay.example.com";
+  signIn = {
+    hostname = "auth.example.com";
+    from = "login@example.com";
+    turnstileSiteKey = "0x…";               # of a Turnstile widget for that hostname
+  };
+};
+
+# apps/shop.nix
+mail.from = "shop@example.com";
+signIn.displayName = "The Shop";
+```
+
+```sh
+avc secrets provision      # makes shop-email-relay
+avc workers plan           # what would change; nothing done
+avc workers deploy         # asks, then does it
+```
+
+`mail.from` makes one secret, and it goes to both sides: the app reads it in its container, and the deploy gives it to the relay with a row that lets the app send from that domain and no other. Take the line out, and the next deploy takes the row and the secret away. `signIn` does the same for the sign-in service's list, which needs no secret. `avc cloud plan` and `apply` end with the Workers, so there is one command for everything.
+
+A deploy makes the bucket and the database if they are not there, switches on Email Sending for the domains the apps send from (and prints the DNS records Cloudflare wants for a new one), migrates the sign-in database before its new code, and uploads. Each carries a tag made from all that is in it, so a Worker is deployed again only when something differs.
+
+- **The domain must be in the Workers' account.** Cloudflare lets a Worker send only from domains of its own account. A client whose domains are in the client's own account has Workers there ([below](#workers-in-a-clients-account)).
+- **Who is no app here** goes in `emailRelay.tenants` and `signIn.tenants`, written as the Workers' READMEs have it. The relay's secret for such a row is set by hand (`wrangler secret put TENANT_<SLUG>`), and avc leaves it alone.
+- **Odoo and Frappe** keep the relay's address and secret in their own database, so for them the app's side is entered once by hand: `https://<hostname>/send/<app>` and the value of `<app>-email-relay/secret`. Mail they receive is set up as a row in `emailRelay.tenants`.
+
+**A Worker that is already there is used, and one that is not is made.** One that avc has not deployed before is taken over with its data and its secrets. Before the first deploy:
+
+1. Name it: `name`, and `bucket` or `database`, as they are now. avc checks this against the account. If the same Worker is there under another name, or keeps its data elsewhere than the topology says, or its hostname leads to some other Worker, nothing is deployed and avc prints the lines to write. The sign-in service also needs its own `migrations` list if it began on version 4, as its `wrangler.jsonc` has it.
+2. Bring its whole list. For the relay avc checks: a tenant the Worker has a secret for, and the site does not name, stops the deploy until `--drop TENANT_<SLUG>` says it is meant. The sign-in service's list cannot be read back, so compare it yourself: a site left out can no longer sign in.
+3. Switch off whatever deployed it before, such as Workers Builds, or the next push there puts the old list back.
+
+`AUTH_SECRET`, `TURNSTILE_SECRET_KEY` and the sign-in providers' secrets are never changed on a Worker that has them. A new sign-in Worker gets an `AUTH_SECRET` of its own and avc asks for the Turnstile one.
+
+The token, `cloudflare/provision-token`, needs Workers Scripts, D1, R2 and Email Sending write on the account, and Zone read and Workers Routes write on the zones of the two hostnames and the sending domains.
+
+### Workers in a client's account
+
+```nix
+# topology.nix
+cloud.workers.accounts.client = {
+  accountId = "…";
+  emailRelay = {
+    hostname = "email-relay.client.example.com";
+    bucket = null;                          # it only sends: no R2 needed in the account
+  };
+};
+
+# apps/shop.nix
+mail.from = "shop@client.example.com";
+mail.account = "client";
+```
+
+Each account has its own Workers, lists and token: `avc secrets provision` asks for `cloudflare-client/provision-token`, with the permissions above (D1 only for a sign-in service, R2 only for a relay with a bucket). An account takes an `emailRelay`, a `signIn` or both, with the same settings as the topology's own, and an app picks with `mail.account` and `signIn.account`. What names none uses the topology's own, which `avc` calls `default`.
+
+`avc workers plan` and `deploy` go over every account, and change nothing in any of them while one has something to refuse. `--account client` keeps to one. A tenant to cut off there is `--drop client/TENANT_<SLUG>`.
+
+A relay stores the mail it receives in R2, so `bucket = null` is only for one that receives none: a row with `domains` does not evaluate with it.
+
 ## DNS
 
 Every name an app has in a zone of `cloud.cloudflare.zones` is made here, so a new app needs nothing set by hand in the dashboard. A zone is usually older than the cluster, though, and a record in it may be what a live service somewhere else is found by. So each plan reads the zones and sorts what is already at the names it wants:
@@ -66,4 +134,4 @@ Reverse names are made only once the name leads to the address, as OVH refuses t
 
 To turn it on: `cloud` in the topology; `avc secrets provision` for `cloud-state` (it leaves the key pairs `avc cloud apply` issues, such as `ovh-s3`, to that command while they are missing), and for `cloud-ovh` an API application of your own (`https://<endpoint>/createToken`, with GET, POST, PUT and DELETE on `/cloud/project/<project>/*` and on `/publicCloud/project/<project>/*`, the API v2 routes the buckets are made with; a rule names no API version, so `/publicCloud/...` covers `/v2/publicCloud/...`); for `cloud-minio` the server's admin account, as above; `cloudflare/provision-token` needs Cloudflare Tunnel, DNS and R2 write, and Zone read for a zone whose id is `null`. Then `avc cloud plan`.
 
-Not made here: the Workers' own code and secrets (`wrangler deploy`), API tokens, Access applications and their policies, a WordPress site's R2 bucket, tunnel, DNS and edge rules (`wordpress-nix media provision` and `edge provision`, in the site's zone's account), the nightly backup's target unless it is on a MinIO server of `cloud.minio` (it is meant to be elsewhere, and only there is it ours to make), and the servers themselves.
+Not made here: the cluster's own two Workers, `cluster-ci` and `cluster-watchdog` (`wrangler deploy`), API tokens, Access applications and their policies, a WordPress site's R2 bucket, tunnel, DNS and edge rules (`wordpress-nix media provision` and `edge provision`, in the site's zone's account), the nightly backup's target unless it is on a MinIO server of `cloud.minio` (it is meant to be elsewhere, and only there is it ours to make), and the servers themselves.

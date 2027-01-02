@@ -70,7 +70,7 @@ in
     cloudflare = {
       share = true;
       prompts.provision-token = {
-        description = "cloudflare: the operator's API token for site provisioning (Account: R2 Storage, Cloudflare Tunnel, Access Apps and Policies, API Tokens -- write; Account Settings read. Zone: DNS write, Zone read)";
+        description = "cloudflare: the operator's API token for site provisioning (Account: R2 Storage, Cloudflare Tunnel, Access Apps and Policies, API Tokens -- write; Account Settings read; for `avc workers` also Workers Scripts, D1 and Email Sending write, and Workers Routes write on the zones. Zone: DNS write, Zone read)";
         type = "hidden";
         persist = true;
       };

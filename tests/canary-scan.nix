@@ -229,7 +229,7 @@ pkgs.testers.runNixOSTest {
           }
         ];
         # Swapped-out pages go to the device, not to a compressed pool in RAM.
-        boot.kernelParams = [ "zswap.enabled=0" ];
+        boot.zswap.enable = lib.mkForce false;
 
         system.stateVersion = testTopology.stateVersion;
         cluster.secrets = {
