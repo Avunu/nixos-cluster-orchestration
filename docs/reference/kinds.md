@@ -420,7 +420,7 @@ The `vaultwarden` kind is a password manager for the directory's users, for the 
 
 ## Development data
 
-A developer gets last night's production database without anyone's real data in it, by signing in: no key, no S3 credential, no access to a node. Two settings do it. The service, once per site:
+A developer gets the production database as it is now, without anyone's real data in it, by signing in: no key, no S3 credential, no access to a node. Two settings do it. The service, once per site:
 
 ```nix
 # apps/dev-data.nix
@@ -443,14 +443,16 @@ devData.groups = [ "dev-shop" "dev-shop-external" ];
 
 In the project's dev shell, `odoo db pull` does the rest (odoo-nix's `odoo-nix.devData.url`, and `.project`, which is the app's name here).
 
-- **How a copy is made.** After the app's nightly backup, the node that made it restores the dump into a throwaway PostgreSQL, neutralizes it and runs `odoo db sanitize`, by the rules in the project's modules. That runs as a user of its own with no network, no secret and no view of the node, since it is the app's code over real data. The rules need odoo-nix 4.3 or later, which this library's is; a project that does not follow `cluster/odoo-nix` brings its own. Only the `odoo` kind has a sanitizer; `devData.groups` on another is refused.
-- **When it refuses.** The sanitizer fails if a real value is left in what the rules keep. Nothing is uploaded, the copies from before stay, and the backup is marked partial (`BackupPartial`), its snapshot written all the same. `journalctl -u cluster-backup-<app>` names the column, not the value.
+- **How a copy is made.** When a developer asks for one, on the node the service is on. Every node has each app's state, and a snapshot of it from the last minute or two ([Where an app runs](../architecture.md#where-an-app-runs)). The node clones the newest, which copies nothing, starts a throwaway server on the clone, PostgreSQL or MariaDB as the app has it, runs the app's sanitizer there and stores the dump. The app's own server has no part in it. It takes as long as the sanitizer and the dump do; the developer's command waits. Copies are shared: whoever asks while one is made, or within 15 minutes of it, gets that one.
+- **What the sanitizer can reach.** The clone of the database's files, and nothing else: it runs as a user of its own with no network, no secret and no view of the node, since it is the app's code over real data. Odoo's is `odoo neutralize` and then `odoo db sanitize`, by the rules in the project's modules. The rules need odoo-nix 4.3 or later, which this library's is; a project that does not follow `cluster/odoo-nix` brings its own. Only the `odoo` kind has a sanitizer; `devData.groups` on another is refused.
+- **When it refuses.** The sanitizer fails if a real value is left in what the rules keep. Nothing is uploaded, the copies from before stay, the developer is told that it failed, and `dev-data-copy-<app>` is left failed on the node the service is on (`UnitFailed`). `journalctl -u dev-data-copy-<app>` there names the column, not the value. `systemctl start dev-data-copy-<app>` makes a copy by hand, on any node.
+- **What it needs of the node.** Room on the state pool for what the sanitizer writes, up to four times the app's data and 4 GiB, until the copy is made. The clone, `<pool>/dev-data/<app>`, is destroyed however it ends.
 - **Where it is.** In the bucket `<prefix>-dev-data`, one folder per app, 14 days, encrypted with age to `dev-data-key`, whose identity is given to the service alone. `avc cloud apply` makes the bucket and its key pair.
-- **Who gets it.** The service reads the groups in the ID token: a member of any of `devData.groups` may download that app's copies. Someone taken out of the group is refused at their next sign-in, and a session they already have ends within 15 minutes. Each download is in the app's log with the user, the app and the copy.
+- **Who gets it.** The service reads the groups in the ID token: a member of any of `devData.groups` may download that app's copies. Someone taken out of the group is refused at their next sign-in, and a session they already have ends within 15 minutes, or 15 minutes after the one copy it is waiting for is made. Each download is in the app's log with the user, the app and the copy.
 - **Developers from outside** need an account at the provider and a place in one of the groups, and nothing else. If the provider copies its groups from a directory, make outsiders a group of their own at the provider (`dev-shop-external`): a copied group has the directory's members and no others. With `oidc.idp`, leave `oidc.allowGroups` empty for the same reason: it can name only the directory's groups, and would lock them out.
 - **Turning it off.** Without `devData.groups` no copy is made, and nothing deletes the last ones: `rclone delete` the app's folder.
 
-`checks.dev-data` checks the wiring. `checks.dev-data-vm` makes a copy in a VM, tries the sandbox from inside, and reads the copy back with the service's own code.
+`checks.dev-data` checks the wiring. `checks.dev-data-vm` asks for copies of running apps in a VM with the service's own code, tries the sandbox from inside, and reads what comes back.
 
 ## GitHub runners
 

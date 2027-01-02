@@ -1,5 +1,5 @@
 # modules/kinds/dev-data-server.nix — clusterApps.<name>.devDataServer: hands developers the
-# sanitized database copies that modules/dev-data.nix makes.
+# sanitized database copies that modules/dev-data.nix makes, and asks for one of now.
 #
 #   devDataServer.hostname = "dev-data.example.com";
 #
@@ -15,8 +15,13 @@
 # With `oidc.idp`, that means no `oidc.allowGroups`: it can name only the directory's groups,
 # and would lock out a developer who is not in the directory.
 #
-# It keeps nothing: sessions are in memory and last 15 minutes. It holds the one key that
-# opens the copies.
+# It keeps nothing: sessions are in memory and last 15 minutes, or for as long as they wait
+# for a copy. It holds the one key that opens the copies.
+#
+# ── what it can ask of the node ─────────────────────────────────────────────
+# For a copy of one of those apps, by name, at the socket of modules/dev-data.nix, which is
+# mounted here. Nothing else: the node makes the copy, and the service never sees the data
+# before it is sanitized.
 {
   config,
   inputs,
@@ -55,6 +60,7 @@ let
       client_secret_file = credential "oidc-client-secret";
       identity_file = credential "identity";
       source = "devdata:${dd.bucket os}";
+      make = if dd.sources hostApps == { } then null else "${dd.guestAskDir}/${dd.askSocket}";
       s3 = {
         inherit (os) endpoint region;
         access_key_file = credential "bucket-access-key";
@@ -166,6 +172,11 @@ in
 
           config = lib.mkIf (config.devDataServer != null) {
             tier = lib.mkDefault "monolith";
+            # The directory, not the socket: a deploy that changes the unit makes a new one.
+            extraBindMounts.${dd.guestAskDir} = {
+              hostPath = dd.askDir;
+              isReadOnly = true;
+            };
             resources = {
               cpu = lib.mkDefault 200;
               memoryMB = lib.mkDefault 512;

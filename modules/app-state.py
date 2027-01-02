@@ -18,6 +18,8 @@ that runs the app (its holder) and kept as an unmounted, read-only replica on th
                       None, once a drain has moved them all (`avc boot reboot` waits
                       for that)
     backup-source <app>   the snapshot to back up off-site, if this node is the one to
+    newest <app>      the newest snapshot this node has of the app's state: its own of a
+                      minute ago where the app runs here, a replica's elsewhere
     init <app>        an empty dataset for a new app, when a peer cannot be asked
     restore <app> -- <command…>
                       cluster-state-restore's: take the app's state here, run the
@@ -107,8 +109,13 @@ def prop(name: str, key: str) -> str:
 
 def group(name: str) -> None:
     """A dataset that only holds others."""
-    if not exists(name):
-        zfs("create", "-o", "mountpoint=none", "-o", "canmount=off", "-o", "com.sun:auto-snapshot=false", name)
+    if exists(name):
+        return
+    new = ("create", "-o", "mountpoint=none", "-o", "canmount=off", "-o", "com.sun:auto-snapshot=false", name)
+    # Two apps that start at once on a new node both come here, and one is second.
+    made = zfs(*new, check=False)
+    if made.returncode != 0 and not exists(name):
+        raise RuntimeError(f"zfs create {name}: exit {made.returncode}: {made.stderr.strip()[-400:]}")
 
 
 def snaps(name: str) -> list[list]:
@@ -806,6 +813,16 @@ def backup_source(app: str) -> str | None:
     return f"{ds(app)}@{mine[-1]}" if mine else None
 
 
+def newest(app: str) -> str:
+    """What a copy of the app's state is cloned from (modules/dev-data.nix). Not one made
+    now: a snapshot of this node's own on a replica would stop the next from arriving."""
+    d = ds(app)
+    mine = [n for n, _g, _c in snaps(d) if n.startswith("repl-")] if exists(d) else []
+    if not mine:
+        raise Refused(f"this node has no copy of {app}'s state yet (`cluster-state status`)")
+    return f"{d}@{mine[-1]}"
+
+
 def taken(app: str, st: dict[str, dict | None]) -> bool:
     """Whether the snapshot this node released the app at is on a peer as well, so that
     this node going down costs the app nothing.
@@ -970,6 +987,8 @@ def main() -> int:
             print(ds(args[1]))
         elif verb == "backup-source" and len(args) == 2 and args[1] in APPS:
             print(backup_source(args[1]) or "")
+        elif verb == "newest" and len(args) == 2 and args[1] in APPS:
+            print(newest(args[1]))
         elif verb == "orphans":
             for name, used, _created in orphans():
                 print(f"{name}\t{int(used) >> 20} MiB")

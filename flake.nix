@@ -813,8 +813,9 @@
             }
           );
 
-          # The development copies' wiring on the fixture node1; and in a VM, a backup, the
-          # copy made from it in its sandbox, and nix-devops's service reading that.
+          # The development copies' wiring on the fixture node1; and in a VM on ZFS, a
+          # copy made in its sandbox of a running app's newest snapshot, for PostgreSQL and
+          # MariaDB, and nix-devops's service asking for it and reading it.
           checks.dev-data = detach (
             _:
             import ./tests/dev-data.nix {
