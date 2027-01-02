@@ -93,6 +93,23 @@ updates:
       cluster-watchdog-npm:
         patterns: ["*"]
 
+  # The email relay and the sign-in service as `avc workers` deploys them (lib/workers-package.nix).
+  # `fix(deps)`: a site takes them from a release.
+  - package-ecosystem: npm
+    directories:
+      - /workers/email-relay
+      - /workers/jwt-auth
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 7
+      # Our own releases.
+      exclude: ["@avunu/*"]
+    labels:
+      - dependencies
+    commit-message:
+      prefix: "fix(deps)"
+
 # No pip entry: tools/avc's dependencies are nixpkgs' Python packages (lib/avc.nix), and
 # its pyproject.toml names them without versions, so there is nothing for pip to bump.
 # They move with the nix entry's flake.lock.

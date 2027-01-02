@@ -15,6 +15,10 @@
       publicUrl = "https://media.demo-site.example.org";
     };
   };
+  # Through the shared Workers (topology.cloud.workers): mail, and people's sign-in.
+  mail.from = "demo-site@example.com";
+  mail.replyTo = "office@demo-site.example.org";
+  signIn.displayName = "Demo Site";
   tunnel = {
     id = "00000000-0000-4000-8000-000000000004";
     accountId = "11111111111111111111111111111111";

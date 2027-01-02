@@ -39,7 +39,11 @@
 #                records are made where the zone is (a WordPress site's, by
 #                `wordpress-nix edge provision`).
 #
-# Not here: the Workers' own code and secrets (wrangler deploys those), API tokens (the
+# Beside it, in `workers`: the email relay and the sign-in service (lib/workers.nix), which
+# avc deploys with wrangler.
+#
+# Not here: the cluster's own two Workers (workers/cluster-ci, workers/cluster-watchdog:
+# `wrangler deploy`), API tokens (the
 # permission groups are the account's to name), Access policies (who may sign in is not
 # in the topology), and a WordPress site's R2 bucket (the site provisioner's).
 #
@@ -754,6 +758,8 @@ in
         }
       ) tunneled;
   };
+
+  workers = clusterLib.workers.deployments { inherit topology apps; };
 
   # Where each output belongs. avc reads this, never the configuration.
   writeback = {
